@@ -62,6 +62,7 @@ def main():
     total_dry_orders = 0
     failures = []
     timeline = []
+    executed_keys = set()
 
     for symbol in symbols:
         try:
@@ -73,6 +74,9 @@ def main():
             total_signals += len(sigs)
             for s in sigs:
                 try:
+                    dedupe_key = (symbol, str(getattr(s, 'direction', '')).lower())
+                    if dedupe_key in executed_keys:
+                        continue
                     # compute risk distance
                     if getattr(s, 'sl', None) is None:
                         logging.info('Signal %s has no SL; skipping risk/exec', getattr(s, 'symbol', None))
@@ -98,6 +102,8 @@ def main():
                     if args.dry_run_orders:
                         res = execute_dry_order(s, risk_output, context_score=getattr(s, 'confidence_score', None), db=None, state_mgr=None)
                         total_dry_orders += 1 if res.get('ok') else 0
+                        if res.get('ok'):
+                            executed_keys.add(dedupe_key)
                         timeline.append({'symbol': symbol, 'signal': getattr(s, 'direction', None), 'sim_id': res.get('sim_id'), 'time': datetime.now(timezone.utc).isoformat()})
                     else:
                         logging.warning('Real order execution requested but disabled by policy; skipping')
