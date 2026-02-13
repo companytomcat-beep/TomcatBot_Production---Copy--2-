@@ -1,0 +1,48 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDEs and editors
+.vscode/
+.idea/
+
+# Logs and pid files
+logs/
+bot.pid
+
+# Runtime data and history (large files)
+data_history/
+output/
+
+# Test artifacts
+test_bot.db
+
+# Database and runtime artifacts
+bot_data.db
+bot_state.db
+*.db-shm
+*.db-wal
+
+# Environment files
+.env
+*.env
+.env.*
+.env.bak
+!.env.example
+
+# Test cache
+.pytest_cache/
+
+# Misc
+*.log

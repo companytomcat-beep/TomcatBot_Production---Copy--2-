@@ -1,0 +1,668 @@
+"""TomcatBot v1.0 Production Entry Point.
+
+Lightweight orchestrator delegating startup/shutdown to core.startup_manager.
+All core logic is modularized in:
+  - core.orchestrator: async loops (scan_and_signal_loop + trade_management_loop)
+  - signal_layers: signal generation + DB persistence
+  - execution_layer: trade guardian + risk management
+  - analytic_layers: SMC structure + gaps + liquidity
+  - ai_engine: volatility + context + scoring
+"""
+import os
+import sys
+import threading
+import argparse
+import logging
+import uuid
+from typing import Optional, Any, List
+from datetime import datetime, timezone
+
+# Production imports
+# notifier removed: replaced with logging-only notifications
+from database_manager import DatabaseManager
+from utils import NullEngine, NullDatabase
+from core import config_loader
+from core.mt5_manager import init_engine
+from core.orchestrator import run_orchestrator
+from execution_layer.trade_guardian import manage_open_positions as tg_manage
+from market_fetcher import ensure_volume, is_data_fresh
+
+# Dry-run executor and risk manager
+from execution_layer.dry_order_executor import execute_dry_order
+from execution_layer import risk_manager as risk_manager
+
+# ============================================================================
+# MODULE-LEVEL GLOBALS (required for graceful shutdown)
+# ============================================================================
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+engine: Optional[Any] = None
+db: Optional[DatabaseManager] = None
+state_mgr: Optional[Any] = None
+active_trades: List[dict] = []
+completed_trades: List[dict] = []
+shutdown_flag = False
+once_mode = False
+_ctrlc_count = 0
+_last_daily_report_date: Optional[datetime] = None
+
+
+def trim_log(log_path: str, max_lines: int = 10000) -> None:
+    """Trim log file to max_lines, keeping newest entries."""
+    if not os.path.exists(log_path):
+        return
+    try:
+        with open(log_path, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+        if len(lines) > max_lines:
+            lines = lines[-max_lines:]
+            with open(log_path, 'w', encoding='utf-8') as f:
+                f.writelines(lines)
+    except Exception:
+        pass
+
+
+def load_bot_state() -> None:
+    """Restore bot state (last_daily_report_date) from data_history/bot_state.json."""
+    global _last_daily_report_date
+    state_file = os.path.join(BASE_DIR, 'data_history', 'bot_state.json')
+    if not os.path.exists(state_file):
+        return
+    try:
+        import json
+        with open(state_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if 'last_daily_report_date' in data:
+            date_str = data['last_daily_report_date']
+            _last_daily_report_date = datetime.fromisoformat(date_str)
+    except Exception:
+        pass
+
+
+def save_bot_state() -> None:
+    """Persist bot state (last_daily_report_date) to data_history/bot_state.json."""
+    global _last_daily_report_date
+    try:
+        import json
+        state_file = os.path.join(BASE_DIR, 'data_history', 'bot_state.json')
+        os.makedirs(os.path.dirname(state_file), exist_ok=True)
+        with open(state_file, 'w', encoding='utf-8') as f:
+            json.dump({'last_daily_report_date': _last_daily_report_date.isoformat() if _last_daily_report_date else None}, f)
+    except Exception:
+        pass
+
+
+def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int:
+    """Run a single scan cycle: iterate symbols, detect SMC structures, emit signals.
+    
+    Returns the number of signals generated in this cycle (for keepalive tracking).
+    """
+    signals_count = 0
+    try:
+        logging.info('[HEARTBEAT] Starting scan for %d symbols...', len(symbols))
+        if verbose:
+            print(f'[SCAN START] {len(symbols)} symbols to analyze')
+        
+        from signal_layers.signal_generator import generate_signals
+        # execution mode read from config (main module-level config_loader)
+        try:
+            cfg_local = config_loader.config.load() or {}
+            exec_cfg = cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}
+            dry_mode = bool(exec_cfg.get('dry_run_orders', True))
+            enforce_data_freshness = bool(exec_cfg.get('enforce_data_freshness', True))
+        except Exception:
+            dry_mode = True
+            enforce_data_freshness = True
+        import pandas as pd
+        
+        for symbol in symbols:
+            try:
+                if verbose:
+                    logging.info('[SCAN] Analyzing %s', symbol)
+                
+                if engine_obj and hasattr(engine_obj, 'fetch_symbol_data'):
+                    df = engine_obj.fetch_symbol_data(symbol, 'H4')
+                else:
+                    import os
+                    csv_path = os.path.join(BASE_DIR, 'data_history', f'{symbol}_H4.csv')
+                    if os.path.exists(csv_path):
+                        df = pd.read_csv(csv_path)
+                        if 'time' in df.columns:
+                            df['time'] = pd.to_datetime(df['time'])
+                            df.set_index('time', inplace=True)
+                    else:
+                        df = None
+                
+                if df is not None and len(df) > 0:
+                    try:
+                        df = ensure_volume(df, symbol=symbol, engine=engine_obj)
+                    except Exception:
+                        logging.exception('[SCAN] Failed to normalize volume for %s', symbol)
+
+                    if enforce_data_freshness:
+                        try:
+                            # H4 scan cadence -> 240 minute candle period
+                            if not is_data_fresh(df, period_minutes=240):
+                                logging.warning('[SCAN] %s skipped: stale market data', symbol)
+                                continue
+                        except Exception:
+                            logging.exception('[SCAN] Freshness check failed for %s', symbol)
+
+                    candidate_signals = generate_signals(symbol, df)
+                    
+                    if candidate_signals and len(candidate_signals) > 0:
+                        signals_count += len(candidate_signals)
+                        for sig in candidate_signals:
+                            logging.info('[SIGNAL DETECTED] %s | Direction=%s | Entry=%.5f | Score=%.2f', 
+                                       symbol, sig.direction, sig.entry_price, sig.confidence_score)
+                            if verbose:
+                                print(f'[SIGNAL] {symbol} {sig.direction.upper()} @ {sig.entry_price:.5f} (conf={sig.confidence_score:.0f}%)')
+
+                            # Risk calculation
+                            try:
+                                # compute SL distance
+                                sl_val = getattr(sig, 'sl', None)
+                                entry_val = getattr(sig, 'entry_price', getattr(sig, 'entry', None))
+                                if sl_val is None or entry_val is None:
+                                    logging.warning('[EXEC] Skipping execution: missing SL or entry for %s', symbol)
+                                    continue
+                                risk_distance = abs(float(entry_val) - float(sl_val))
+
+                                # load risk percent from config and normalize decimals
+                                try:
+                                    cfg = config_loader.config.load() or {}
+                                    risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
+                                    rpercent = risk_cfg.get('risk_percent', 1.0)
+                                    rfloat = float(rpercent)
+                                    if rfloat <= 1.0:
+                                        rfloat = rfloat * 100.0
+                                except Exception:
+                                    rfloat = 1.0
+
+                                vol = risk_manager.compute_lot_size_top(engine_obj or NullEngine(), symbol, risk_distance, rfloat)
+                                if vol is None:
+                                    logging.warning('[EXEC] Risk calc returned no volume for %s; skipping execution', symbol)
+                                    continue
+                            except Exception:
+                                logging.exception('[EXEC] Risk calculation failed for %s', symbol)
+                                continue
+
+                            # Execute: DRY or LIVE
+                            try:
+                                action = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
+
+                                # Duplicate guard: do not open same-side position for same symbol twice.
+                                existing_local = any(
+                                    (t.get('symbol') == symbol) and (str(t.get('type', '')).upper() == action)
+                                    for t in active_trades
+                                )
+                                if existing_local:
+                                    logging.info('[EXEC] Skip duplicate local position for %s %s', symbol, action)
+                                    continue
+
+                                if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'check_open_positions'):
+                                    try:
+                                        if bool(engine_obj.check_open_positions(symbol)):
+                                            logging.info('[EXEC] Skip %s: broker already has open position(s)', symbol)
+                                            continue
+                                    except Exception:
+                                        logging.exception('[EXEC] check_open_positions failed for %s', symbol)
+
+                                if dry_mode:
+                                    # Dry-run execution: pass DB and state_mgr (may be null) for optional persistence
+                                    res = execute_dry_order(sig, {'volume': vol}, context_score=getattr(sig, 'confidence_score', None), db=db if isinstance(db, DatabaseManager) else None, state_mgr=state_mgr)
+                                    logging.info('[EXEC][DRY] mode=DRY symbol=%s signal_id=%s lot=%s risk_percent=%s score=%s result=%s', symbol, getattr(sig, 'signal_id', None), vol, rfloat, getattr(sig, 'confidence_score', None), res)
+                                    if res.get('ok'):
+                                        try:
+                                            sim_ticket = res.get('sim_id')
+                                            if sim_ticket is not None:
+                                                exists = any(str(t.get('position_ticket')) == str(sim_ticket) for t in active_trades)
+                                                if not exists:
+                                                    active_trades.append({
+                                                        'symbol': symbol,
+                                                        'type': str(getattr(sig, 'direction', 'buy')).upper(),
+                                                        'entry': float(entry_val),
+                                                        'sl': float(getattr(sig, 'sl', 0.0) or 0.0),
+                                                        'tp': float(getattr(sig, 'tp', 0.0) or 0.0),
+                                                        'signal_id': getattr(sig, 'signal_id', None),
+                                                        'tg_msg_id': None,
+                                                        'position_ticket': sim_ticket,
+                                                        'volume': float(vol),
+                                                        'partial_taken': False,
+                                                        'timestamp': datetime.now(timezone.utc).isoformat(),
+                                                    })
+                                        except Exception:
+                                            logging.exception('[EXEC][DRY] Failed to add active trade for %s', symbol)
+                                else:
+                                    # Safety guard: require real MT5 connection
+                                    connected = bool(getattr(engine_obj, 'connected', False))
+                                    if not connected:
+                                        raise RuntimeError('MT5 not connected but live execution requested')
+                                    # call engine.execute_trade synchronously
+                                    exec_res = engine_obj.execute_trade(symbol, action, vol, sl=getattr(sig, 'sl', None), tp=getattr(sig, 'tp', None))
+                                    # persist live execution to DB and StateManager
+                                    try:
+                                        if db is not None:
+                                            db.add_trade({'trade_id': exec_res.get('order') or exec_res.get('deal') or f'live-{uuid.uuid4()}', 'pair': symbol, 'entry_price': entry_val, 'status': 'open' if exec_res.get('success') else 'failed', 'opened_at': datetime.now(timezone.utc).isoformat(), 'metadata': {'exec': exec_res}})
+                                        if state_mgr is not None and exec_res.get('success'):
+                                            state_mgr.save_open_trade({'ticket': exec_res.get('order') or exec_res.get('deal') or None, 'symbol': symbol, 'entry': entry_val, 'sl': getattr(sig, 'sl', None), 'tp': getattr(sig, 'tp', None), 'volume': vol, 'reason': 'live_exec', 'status': 'open', 'metadata': exec_res, 'partial_taken': 0, 'opened_at': datetime.now(timezone.utc).isoformat()})
+                                    except Exception:
+                                        logging.exception('[EXEC] Persistence of live execution failed for %s', symbol)
+
+                                    if exec_res.get('success'):
+                                        try:
+                                            live_ticket = exec_res.get('order') or exec_res.get('deal')
+                                            if live_ticket is not None:
+                                                exists = any(str(t.get('position_ticket')) == str(live_ticket) for t in active_trades)
+                                                if not exists:
+                                                    active_trades.append({
+                                                        'symbol': symbol,
+                                                        'type': str(action).upper(),
+                                                        'entry': float(entry_val),
+                                                        'sl': float(getattr(sig, 'sl', 0.0) or 0.0),
+                                                        'tp': float(getattr(sig, 'tp', 0.0) or 0.0),
+                                                        'signal_id': getattr(sig, 'signal_id', None),
+                                                        'tg_msg_id': None,
+                                                        'position_ticket': live_ticket,
+                                                        'volume': float(vol),
+                                                        'partial_taken': False,
+                                                        'timestamp': datetime.now(timezone.utc).isoformat(),
+                                                    })
+                                        except Exception:
+                                            logging.exception('[EXEC][LIVE] Failed to add active trade for %s', symbol)
+                                    logging.info('[EXEC][LIVE] mode=LIVE symbol=%s lot=%s risk_percent=%s score=%s result=%s', symbol, vol, rfloat, getattr(sig, 'confidence_score', None), exec_res)
+                            except Exception:
+                                logging.exception('[EXEC] Execution failed for %s', symbol)
+                                continue
+                    else:
+                        if verbose:
+                            logging.debug('[SCAN] %s: No signals', symbol)
+                else:
+                    logging.warning('[SCAN] %s: No market data', symbol)
+            
+            except Exception as e:
+                logging.exception('[SCAN] Error analyzing %s', symbol)
+                continue
+        
+        logging.info('[HEARTBEAT] Scan complete: %d signals generated', signals_count)
+    
+    except Exception:
+        logging.exception('Error in run_cycle')
+    
+    return signals_count
+
+
+def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
+    """Manage active trade positions: check Take Profit, trailing Stop Loss, partial TP."""
+    try:
+        if len(active_trades) == 0:
+            if verbose:
+                logging.debug('[TRADE_MGR] No active trades')
+            return
+        
+        logging.info('[TRADE_MGR] Managing %d active trade(s)', len(active_trades))
+        from execution_layer.trade_guardian import manage_open_positions
+        
+        cfg = config_loader.config.load() or {}
+        execution_cfg = cfg.get('execution', {})
+        trail_atr_multiplier = float(execution_cfg.get('trail_atr_multiplier', 0.2))
+        atr_window = int(execution_cfg.get('atr_window', 14))
+        
+        if engine_obj and hasattr(engine_obj, 'fetch_symbol_data'):
+            by_symbol = {}
+            for t in active_trades:
+                sym = t.get('symbol')
+                if sym:
+                    by_symbol.setdefault(sym, []).append(t)
+
+            for symbol, symbol_trades in by_symbol.items():
+                df = engine_obj.fetch_symbol_data(symbol, 'H4')
+                if df is None or len(df) == 0:
+                    continue
+
+                updated_symbol_trades = manage_open_positions(
+                    symbol_trades, df,
+                    trail_atr_multiplier=trail_atr_multiplier,
+                    atr_window=atr_window,
+                    engine=engine_obj
+                )
+
+                for old_trade, new_trade in zip(symbol_trades, updated_symbol_trades):
+                    # Propagate SL/TP changes to broker before updating local state.
+                    try:
+                        old_sl = old_trade.get('sl')
+                        old_tp = old_trade.get('tp')
+                        new_sl = new_trade.get('sl')
+                        new_tp = new_trade.get('tp')
+                        changed = (old_sl != new_sl) or (old_tp != new_tp)
+                        ticket = new_trade.get('position_ticket') or old_trade.get('position_ticket')
+                        if changed and ticket is not None and hasattr(engine_obj, 'modify_position'):
+                            try:
+                                engine_obj.modify_position(ticket, sl=new_sl, tp=new_tp)
+                            except Exception:
+                                logging.exception('[TRADE_MGR] Failed to sync SL/TP for %s ticket %s', symbol, ticket)
+                    except Exception:
+                        logging.exception('[TRADE_MGR] Failed preparing SL/TP sync for %s', symbol)
+
+                    old_trade.clear()
+                    old_trade.update(new_trade)
+
+            if verbose:
+                logging.info('[TRADE_MGR] Updated trades')
+    
+    except Exception:
+        logging.exception('Error in manage_active_trades')
+
+
+def main() -> None:
+    """Lightweight entry point: parse args, setup subsystems, restore state, run orchestrator."""
+    global engine, db, state_mgr, active_trades, shutdown_flag, once_mode
+    
+    # Parse command-line arguments
+    parser = argparse.ArgumentParser(description='TomcatBot v1.0 Trading Engine')
+    parser.add_argument('--once', action='store_true', help='Run one scan cycle then exit')
+    parser.add_argument('--interval', type=int, default=60, help='Seconds between scan cycles')
+    parser.add_argument('--verbose', action='store_true', help='Verbose console output')
+    parser.add_argument('--dry-run', action='store_true', help='Skip Telegram notifications')
+    parser.add_argument('--dry-run-orders', dest='dry_run_orders', action='store_const', const=True, default=None, help='Force dry-run order execution (overrides config)')
+    parser.add_argument('--no-dry-run-orders', dest='dry_run_orders', action='store_const', const=False, help='Force live order execution (overrides config)')
+    parser.add_argument('--skip-mt5', action='store_true', help='Use cached data instead of MT5')
+    args = parser.parse_args()
+    once_mode = bool(args.once)
+    
+    try:
+        # Best-effort stale pidfile cleanup only (never kill external processes here).
+        try:
+            stale_pidfile = os.path.join(BASE_DIR, 'bot.pid')
+            if os.path.exists(stale_pidfile):
+                try:
+                    with open(stale_pidfile, 'r', encoding='utf-8') as f:
+                        raw_pid = f.read().strip()
+                    old_pid = int(raw_pid)
+                except Exception:
+                    old_pid = None
+
+                if old_pid is None or old_pid == os.getpid():
+                    try:
+                        os.remove(stale_pidfile)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        os.kill(old_pid, 0)
+                    except Exception:
+                        try:
+                            os.remove(stale_pidfile)
+                        except Exception:
+                            pass
+        except Exception:
+            logging.exception('Stale pidfile cleanup failed')
+
+        # Setup logging via startup_manager
+        from core.startup_manager import (
+            setup_logging, init_state_manager, restore_active_trades,
+            setup_shutdown_handlers, setup_pidfile, startup_notify
+        )
+        import threading
+        
+        log_path = setup_logging(BASE_DIR, trim_log_fn=trim_log)
+        print('[BOOT] Logging initialized')
+        
+        # Initialize engine with 30s timeout for MT5
+        print('[BOOT] [01/07] Initializing engine...')
+        logging.info('[BOOT] Starting engine initialization')
+        engine_result: List[Any] = [None]
+        def _init_engine_thread():
+            try:
+                engine_result[0] = init_engine(args.skip_mt5, BASE_DIR)
+            except Exception as e:
+                logging.exception('[BOOT] Engine init failed')
+                engine_result[0] = NullEngine()
+        
+        engine_thread = threading.Thread(target=_init_engine_thread, daemon=True)
+        engine_thread.start()
+        timeout = 5 if args.skip_mt5 else 30
+        engine_thread.join(timeout=timeout)
+        if engine_thread.is_alive():
+            logging.warning('[BOOT] Engine init timed out after %ds, using NullEngine', timeout)
+            engine = NullEngine()
+        else:
+            engine = engine_result[0] or NullEngine()
+        print('[BOOT] [02/07] Engine ready')
+        
+        # Notifier removed; using logging instead
+        print('[BOOT] [02/07] Notifier disabled; using logs')
+        
+        # Initialize database (10s timeout)
+        print('[BOOT] [03/07] Initializing database...')
+        logging.info('[BOOT] Starting database initialization')
+        db_result: List[Any] = [None]
+        def _init_db():
+            try:
+                db_result[0] = DatabaseManager(os.path.join(BASE_DIR, 'bot_data.db'))
+            except Exception:
+                db_result[0] = NullDatabase()
+        
+        db_thread = threading.Thread(target=_init_db, daemon=True)
+        db_thread.start()
+        db_thread.join(timeout=10)
+        db = db_result[0] or NullDatabase()
+        print('[BOOT] [04/07] Database ready')
+        
+        # Initialize state manager and restore persisted trades
+        print('[BOOT] [04/07] Initializing state manager...')
+        logging.info('[BOOT] Initializing state manager')
+        state_mgr = init_state_manager(BASE_DIR, config_loader)
+        restored = restore_active_trades(state_mgr)
+        if restored:
+            active_trades.extend(restored)
+        load_bot_state()  # Restore last_daily_report_date
+        logging.info('[BOOT] Restored %d active trades', len(restored) if restored else 0)
+        print('[BOOT] [05/07] State manager ready')
+        
+        # Setup graceful shutdown (registers atexit + signal handlers)
+        print('[BOOT] [05/07] Setting up shutdown handlers...')
+        logging.info('[BOOT] Registering signal handlers and atexit')
+        pidfile = setup_shutdown_handlers(BASE_DIR, engine, db, state_mgr, active_trades)
+        print('[BOOT] [06/07] Shutdown handlers registered')
+        
+        # Check single-instance lock
+        if not setup_pidfile(pidfile, args.interval):
+            return
+        
+        # Notify system online (skip if dry-run)
+        print('[BOOT] [06/07] Sending startup notification...')
+        logging.info('[BOOT] Sending system online notification (log only)')
+        startup_notify(args.dry_run)
+        
+        # Ensure config is re-read (support runtime toggles)
+        print('[BOOT] [07/07] Loading configuration...')
+        logging.info('[BOOT] Loading config and symbols')
+        try:
+            config_loader.config._loaded = False
+        except Exception:
+            pass
+        # Load symbols from config
+        cfg = config_loader.config.load() or {}
+        # CLI override of execution.dry_run_orders must take precedence
+        try:
+            if args.dry_run_orders is not None:
+                if not isinstance(cfg, dict):
+                    cfg = {}
+                exec_block = cfg.get('execution', {}) or {}
+                exec_block['dry_run_orders'] = bool(args.dry_run_orders)
+                cfg['execution'] = exec_block
+                # push override into singleton cache
+                try:
+                    config_loader.config._data = cfg
+                except Exception:
+                    pass
+        except Exception:
+            logging.exception('Failed to apply CLI override for dry_run_orders')
+        symbols: List[str] = cfg.get('symbols', [])
+        logging.info('[INIT] Loaded %d symbols from config', len(symbols))
+        print(f'[BOOT] [07/07] Ready! Loaded {len(symbols)} symbols')
+        logging.info('[BOOT] ========== STARTUP COMPLETE ==========')
+        logging.info('[INIT] Loaded %d symbols from config: %s', len(symbols), symbols[:5] if len(symbols) > 5 else symbols)
+        
+        # Run core loop(s)
+        if args.once:
+            # Start a watchdog that will hard-exit if the single-run hangs
+            def _force_exit_watchdog():
+                try:
+                    logging.warning('Single-run timeout reached; forcing hard exit')
+                    pidfile_local = os.path.join(BASE_DIR, 'bot.pid')
+                    try:
+                        if os.path.exists(pidfile_local):
+                            os.remove(pidfile_local)
+                    except Exception:
+                        pass
+                finally:
+                    os._exit(0)
+
+            watchdog = threading.Timer(60.0, _force_exit_watchdog)
+            watchdog.daemon = True
+            watchdog.start()
+            # Single cycle: run_cycle then exit
+            try:
+                run_cycle(engine, symbols, verbose=args.verbose)
+            except Exception as e:
+                logging.exception('[ONCE] Exception in run_cycle: %s', e)
+            finally:
+                try:
+                    watchdog.cancel()
+                except Exception:
+                    pass
+
+                # Perform explicit cleanup so process exits cleanly (engine, DB, pidfile)
+                try:
+                    try:
+                        print('[SHUTDOWN] Engine shutdown...')
+                        if engine:
+                            engine.shutdown()
+                    except Exception:
+                        pass
+
+                    try:
+                        print('[SHUTDOWN] DB close...')
+                        if db:
+                            db.close()
+                    except Exception:
+                        pass
+
+                    try:
+                        if os.path.exists(pidfile):
+                            os.remove(pidfile)
+                    except Exception:
+                        pass
+                except Exception:
+                    logging.exception('Error during single-run cleanup')
+
+            shutdown_flag = True
+            print('[SHUTDOWN] Finalizing and forcing process exit')
+            try:
+                try:
+                    sys.stdout.flush()
+                except Exception:
+                    pass
+
+                # Gracefully try to shut down async runtime
+                try:
+                    from core import async_runtime
+                    try:
+                        async_runtime.initiate_shutdown_from_signal(timeout=2.0)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
+                # Start one watchdog to forcibly exit after 3 seconds if still running
+                def _force_exit():
+                    try:
+                        logging.warning('[SHUTDOWN] Force exit triggered')
+                    except Exception:
+                        pass
+                    os._exit(0)
+
+                wt = threading.Timer(3.0, _force_exit)
+                wt.daemon = True
+                wt.start()
+
+                # Exit normally; watchdog will force if needed
+                sys.exit(0)
+            except SystemExit:
+                pass
+            except Exception:
+                logging.exception('[SHUTDOWN] Exception during exit sequence')
+                os._exit(1)
+        else:
+            # Continuous mode: delegate to orchestrator
+            run_orchestrator(
+                run_cycle, manage_active_trades, tg_manage,
+                engine, symbols, args,
+                active_trades, config_loader.config, log_path, trim_log
+            )
+    
+    except KeyboardInterrupt:
+        print('\n[STOP] Shutting down gracefully...')
+        try:
+            logging.info('KeyboardInterrupt: sending offline log and shutting down')
+        except Exception:
+            pass
+        try:
+            # If async runtime exists, request shutdown
+            from core import async_runtime
+            try:
+                async_runtime.initiate_shutdown_from_signal(timeout=2.0)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        # Start a watchdog to force exit if shutdown hangs
+        try:
+            import threading, os as _os
+            wt = threading.Timer(2.0, lambda: _os._exit(0))
+            wt.daemon = True
+            wt.start()
+        except Exception:
+            pass
+    except Exception:
+        try:
+            logging.exception('Unhandled exception (crash)')
+        except Exception:
+            pass
+        try:
+            from core import async_runtime
+            try:
+                async_runtime.initiate_shutdown_from_signal(timeout=2.0)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        try:
+            import threading, os as _os
+            wt = threading.Timer(2.0, lambda: _os._exit(0))
+            wt.daemon = True
+            wt.start()
+        except Exception:
+            pass
+        raise
+
+    # Final hard exit to ensure no lingering threads/processes
+    try:
+        pidfile = os.path.join(BASE_DIR, 'bot.pid')
+        try:
+            if os.path.exists(pidfile):
+                os.remove(pidfile)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    os._exit(0)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        logging.exception('Fatal error in main')
+        raise

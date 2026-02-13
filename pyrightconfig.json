@@ -1,0 +1,9 @@
+{
+  "typeCheckingMode": "basic",
+  "exclude": [
+    "typings",
+    "__pycache__",
+    "venv"
+  ],
+  "reportOptionalSubscript": false
+}
