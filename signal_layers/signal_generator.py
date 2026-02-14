@@ -12,6 +12,7 @@ from analytic_layers import gap_engine
 from ai_engine.scoring_matrix import apply_contextual_scoring
 from core.economic_calendar import is_high_impact_within
 from ai_engine.volatility_analyzer import analyze_volatility
+from core.config_loader import config
 
 
 @dataclass
@@ -22,6 +23,47 @@ class Signal:
     sl: float
     tp: float
     confidence_score: float
+
+
+def _atr_from_df(df: pd.DataFrame, period: int = 14) -> float:
+    try:
+        if df is None or df.empty:
+            return 0.0
+        high = df['high'].astype(float)
+        low = df['low'].astype(float)
+        close = df['close'].astype(float)
+        prev = close.shift(1)
+        tr = pd.concat([(high - low).abs(), (high - prev).abs(), (low - prev).abs()], axis=1).max(axis=1)
+        atr = tr.rolling(window=max(2, int(period)), min_periods=1).mean()
+        return float(atr.iloc[-1]) if not atr.empty else 0.0
+    except Exception:
+        return 0.0
+
+
+def _build_buy_levels(
+    df: pd.DataFrame,
+    entry: float,
+    level_price: float,
+    sweep_idx: Optional[int],
+    sl_multiplier: float,
+    atr_value: float,
+    sl_atr_buffer_mult: float,
+    rr_target: float,
+) -> Optional[tuple]:
+    """Build SL/TP for buy setups using sweep low + ATR buffer."""
+    try:
+        base_low = float(level_price)
+        if sweep_idx is not None and 0 <= int(sweep_idx) < len(df):
+            base_low = min(base_low, float(df['low'].iat[int(sweep_idx)]))
+        atr_buffer = max(0.0, float(atr_value) * float(sl_atr_buffer_mult))
+        sl = base_low - (atr_buffer * float(sl_multiplier))
+        risk = float(entry) - float(sl)
+        if risk <= 0:
+            return None
+        tp = float(entry) + (risk * float(rr_target))
+        return float(sl), float(tp)
+    except Exception:
+        return None
 
 
 def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
@@ -36,6 +78,25 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     signals: List[Signal] = []
     if df is None or df.empty:
         return signals
+
+    try:
+        cfg = config.load() or {}
+        strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
+    except Exception:
+        strategy_cfg = {}
+
+    try:
+        rr_target = float(strategy_cfg.get('rr_target', 2.0))
+    except Exception:
+        rr_target = 2.0
+    try:
+        sl_atr_buffer_mult = float(strategy_cfg.get('sl_atr_buffer_mult', 0.2))
+    except Exception:
+        sl_atr_buffer_mult = 0.2
+    try:
+        atr_window = int(strategy_cfg.get('atr_window', 14))
+    except Exception:
+        atr_window = 14
 
     try:
         swings = identify_swings(df)
@@ -73,6 +134,14 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         vol_info = analyze_volatility(df)
     except Exception:
         vol_info = None
+    atr_for_levels = 0.0
+    try:
+        if isinstance(vol_info, dict):
+            atr_for_levels = float(vol_info.get('atr', 0.0) or 0.0)
+    except Exception:
+        atr_for_levels = 0.0
+    if atr_for_levels <= 0:
+        atr_for_levels = _atr_from_df(df, period=atr_window)
     logging.info('[%s] [SCAN] Volatility Regime: %s', symbol, vol_info.get('regime', 'UNKNOWN') if vol_info else 'UNKNOWN')
 
     # find equal levels
@@ -172,8 +241,6 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
 
         # construct signal --- apply contextual scoring before accepting
         entry = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
-        # Base SL buffer as a percent of price (legacy 4%)
-        base_sl_buffer = 0.04 * eql['price']
         sl_buffer_multiplier = 1.0
         # Request sl_buffer_multiplier from scoring matrix by passing vol_info
         try:
@@ -194,8 +261,19 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         except Exception:
             logging.exception('[%s] [AI] Contextual scoring failed', symbol)
             ctx = None
-        sl = eql['price'] - (base_sl_buffer * float(sl_buffer_multiplier))
-        tp = entry + (entry - sl) * 2
+        levels = _build_buy_levels(
+            df=df,
+            entry=entry,
+            level_price=float(eql['price']),
+            sweep_idx=eql_idx,
+            sl_multiplier=sl_buffer_multiplier,
+            atr_value=atr_for_levels,
+            sl_atr_buffer_mult=sl_atr_buffer_mult,
+            rr_target=rr_target,
+        )
+        if levels is None:
+            continue
+        sl, tp = levels
         # If ctx exists, use its allowed flag; otherwise use technical score acceptance
         if ctx is not None:
             if ctx.get('allowed'):
@@ -234,7 +312,6 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         # fallback inducement check: assume no inducement unless discovered earlier
         inducement_swept = False
         entry = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
-        base_sl_buffer = 0.04 * fb['price']
         sl_buffer_multiplier = 1.0
         try:
             factor_scores = {
@@ -251,8 +328,19 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             sl_buffer_multiplier = ctx.get('sl_buffer_multiplier', 1.0)
         except Exception:
             ctx = None
-        sl = fb['price'] - (base_sl_buffer * float(sl_buffer_multiplier))
-        tp = entry + (entry - sl) * 2
+        levels = _build_buy_levels(
+            df=df,
+            entry=entry,
+            level_price=float(fb['price']),
+            sweep_idx=i,
+            sl_multiplier=sl_buffer_multiplier,
+            atr_value=atr_for_levels,
+            sl_atr_buffer_mult=sl_atr_buffer_mult,
+            rr_target=rr_target,
+        )
+        if levels is None:
+            continue
+        sl, tp = levels
         if ctx is not None:
             if ctx.get('allowed'):
                 signals.append(Signal(symbol=symbol, direction='buy', entry_price=entry, sl=sl, tp=tp, confidence_score=ctx.get('final_score', score)))

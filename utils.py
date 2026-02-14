@@ -41,6 +41,12 @@ class NullEngine:
     def check_open_positions(self, symbol: str) -> bool:
         return False
 
+    def get_open_positions(self, symbol: str = None) -> List[Dict[str, Any]]:
+        return []
+
+    def check_open_position_side(self, symbol: str, action: str) -> bool:
+        return False
+
     def execute_trade(self, symbol: str, action: str, volume: float, sl=None, tp=None, deviation=20) -> Dict[str, Any]:
         return {'success': False, 'error': 'NullEngine: no trading'}
 

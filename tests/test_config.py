@@ -68,3 +68,18 @@ def test_loader_merges_env_secrets(tmp_path, monkeypatch):
     loader._loaded = False
     data = loader.load(path=str(p))
     assert data['secrets']['MT5_LOGIN'] == 'ENV_LOGIN_TEST'
+
+
+def test_risk_max_open_trades_default(tmp_path):
+    p = tmp_path / "cfg_ok2.yaml"
+    raw = {
+        'mt5': {'host': '127.0.0.1'},
+        'risk': {'max_lot_cap': 1.0, 'min_stop_points': 10, 'risk_percent': 1.0},
+        'symbols': ['EURUSD'],
+        'strategy': {'atr_window': 14, 'swing_window': 5, 'session_times': {}},
+    }
+    write_yaml(str(p), raw)
+    loader = config_loader.ConfigLoader()
+    loader._loaded = False
+    data = loader.load(path=str(p))
+    assert int(data['risk']['max_open_trades']) == 5

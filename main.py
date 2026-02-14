@@ -91,6 +91,34 @@ def save_bot_state() -> None:
         pass
 
 
+def _resolve_risk_percent(cfg: dict) -> float:
+    """Resolve risk percent from config.
+
+    Default mode is percent (1.0 means 1%). Optional mode:
+      risk.risk_percent_mode = 'fraction'  -> 0.01 means 1%
+    """
+    try:
+        risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
+        raw = float(risk_cfg.get('risk_percent', 1.0))
+        mode = str(risk_cfg.get('risk_percent_mode', 'percent')).strip().lower()
+        if mode == 'fraction':
+            raw = raw * 100.0
+        if raw <= 0:
+            return 1.0
+        return raw
+    except Exception:
+        return 1.0
+
+
+def _resolve_max_open_trades(cfg: dict) -> int:
+    try:
+        risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
+        max_open = int(risk_cfg.get('max_open_trades', 5))
+        return max(1, max_open)
+    except Exception:
+        return 5
+
+
 def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int:
     """Run a single scan cycle: iterate symbols, detect SMC structures, emit signals.
     
@@ -109,9 +137,36 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             exec_cfg = cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}
             dry_mode = bool(exec_cfg.get('dry_run_orders', True))
             enforce_data_freshness = bool(exec_cfg.get('enforce_data_freshness', True))
+            risk_percent_cfg = _resolve_risk_percent(cfg_local)
+            max_open_trades = _resolve_max_open_trades(cfg_local)
         except Exception:
             dry_mode = True
             enforce_data_freshness = True
+            risk_percent_cfg = 1.0
+            max_open_trades = 5
+
+        if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
+            try:
+                broker_positions = engine_obj.get_open_positions()
+                open_tickets = {str(p.get('ticket')) for p in broker_positions if p.get('ticket') is not None}
+                stale = [
+                    t for t in list(active_trades)
+                    if t.get('position_ticket') is not None and str(t.get('position_ticket')) not in open_tickets
+                ]
+                for t in stale:
+                    try:
+                        active_trades.remove(t)
+                    except ValueError:
+                        pass
+                    try:
+                        if state_mgr is not None:
+                            state_mgr.remove_trade(str(t.get('position_ticket')))
+                    except Exception:
+                        logging.exception('[EXEC] Failed to remove stale trade %s from state DB', t.get('position_ticket'))
+                if stale:
+                    logging.info('[EXEC] Pruned %d stale local trade(s) before scanning', len(stale))
+            except Exception:
+                logging.exception('[EXEC] Failed pre-scan sync with broker open positions')
         import pandas as pd
         
         for symbol in symbols:
@@ -166,19 +221,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     logging.warning('[EXEC] Skipping execution: missing SL or entry for %s', symbol)
                                     continue
                                 risk_distance = abs(float(entry_val) - float(sl_val))
-
-                                # load risk percent from config and normalize decimals
-                                try:
-                                    cfg = config_loader.config.load() or {}
-                                    risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
-                                    rpercent = risk_cfg.get('risk_percent', 1.0)
-                                    rfloat = float(rpercent)
-                                    if rfloat <= 1.0:
-                                        rfloat = rfloat * 100.0
-                                except Exception:
-                                    rfloat = 1.0
-
-                                vol = risk_manager.compute_lot_size_top(engine_obj or NullEngine(), symbol, risk_distance, rfloat)
+                                vol = risk_manager.compute_lot_size_top(engine_obj or NullEngine(), symbol, risk_distance, risk_percent_cfg)
                                 if vol is None:
                                     logging.warning('[EXEC] Risk calc returned no volume for %s; skipping execution', symbol)
                                     continue
@@ -190,6 +233,10 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             try:
                                 action = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
 
+                                if len(active_trades) >= int(max_open_trades):
+                                    logging.info('[EXEC] Max open trades reached (%s); skipping %s %s', max_open_trades, symbol, action)
+                                    continue
+
                                 # Duplicate guard: do not open same-side position for same symbol twice.
                                 existing_local = any(
                                     (t.get('symbol') == symbol) and (str(t.get('type', '')).upper() == action)
@@ -199,18 +246,23 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     logging.info('[EXEC] Skip duplicate local position for %s %s', symbol, action)
                                     continue
 
-                                if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'check_open_positions'):
+                                if not dry_mode and engine_obj is not None:
                                     try:
-                                        if bool(engine_obj.check_open_positions(symbol)):
-                                            logging.info('[EXEC] Skip %s: broker already has open position(s)', symbol)
-                                            continue
+                                        if hasattr(engine_obj, 'check_open_position_side'):
+                                            if bool(engine_obj.check_open_position_side(symbol, action)):
+                                                logging.info('[EXEC] Skip %s: broker already has %s position', symbol, action)
+                                                continue
+                                        elif hasattr(engine_obj, 'check_open_positions'):
+                                            if bool(engine_obj.check_open_positions(symbol)):
+                                                logging.info('[EXEC] Skip %s: broker already has open position(s)', symbol)
+                                                continue
                                     except Exception:
-                                        logging.exception('[EXEC] check_open_positions failed for %s', symbol)
+                                        logging.exception('[EXEC] Broker duplicate-position check failed for %s', symbol)
 
                                 if dry_mode:
                                     # Dry-run execution: pass DB and state_mgr (may be null) for optional persistence
                                     res = execute_dry_order(sig, {'volume': vol}, context_score=getattr(sig, 'confidence_score', None), db=db if isinstance(db, DatabaseManager) else None, state_mgr=state_mgr)
-                                    logging.info('[EXEC][DRY] mode=DRY symbol=%s signal_id=%s lot=%s risk_percent=%s score=%s result=%s', symbol, getattr(sig, 'signal_id', None), vol, rfloat, getattr(sig, 'confidence_score', None), res)
+                                    logging.info('[EXEC][DRY] mode=DRY symbol=%s signal_id=%s lot=%s risk_percent=%s score=%s result=%s', symbol, getattr(sig, 'signal_id', None), vol, risk_percent_cfg, getattr(sig, 'confidence_score', None), res)
                                     if res.get('ok'):
                                         try:
                                             sim_ticket = res.get('sim_id')
@@ -269,7 +321,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                     })
                                         except Exception:
                                             logging.exception('[EXEC][LIVE] Failed to add active trade for %s', symbol)
-                                    logging.info('[EXEC][LIVE] mode=LIVE symbol=%s lot=%s risk_percent=%s score=%s result=%s', symbol, vol, rfloat, getattr(sig, 'confidence_score', None), exec_res)
+                                    logging.info('[EXEC][LIVE] mode=LIVE symbol=%s lot=%s risk_percent=%s score=%s result=%s', symbol, vol, risk_percent_cfg, getattr(sig, 'confidence_score', None), exec_res)
                             except Exception:
                                 logging.exception('[EXEC] Execution failed for %s', symbol)
                                 continue
@@ -304,8 +356,37 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
         
         cfg = config_loader.config.load() or {}
         execution_cfg = cfg.get('execution', {})
+        dry_mode = bool(execution_cfg.get('dry_run_orders', True))
         trail_atr_multiplier = float(execution_cfg.get('trail_atr_multiplier', 0.2))
         atr_window = int(execution_cfg.get('atr_window', 14))
+
+        # In live mode, drop locally persisted trades that are already closed on broker.
+        if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
+            try:
+                broker_positions = engine_obj.get_open_positions()
+                open_tickets = {str(p.get('ticket')) for p in broker_positions if p.get('ticket') is not None}
+                stale = [
+                    t for t in list(active_trades)
+                    if t.get('position_ticket') is not None and str(t.get('position_ticket')) not in open_tickets
+                ]
+                if stale:
+                    for t in stale:
+                        try:
+                            active_trades.remove(t)
+                        except ValueError:
+                            pass
+                        try:
+                            completed_trades.append(dict(t))
+                        except Exception:
+                            pass
+                        try:
+                            if state_mgr is not None:
+                                state_mgr.remove_trade(str(t.get('position_ticket')))
+                        except Exception:
+                            logging.exception('[TRADE_MGR] Failed to remove stale trade %s from state DB', t.get('position_ticket'))
+                    logging.info('[TRADE_MGR] Removed %d stale local trade(s) already closed on broker', len(stale))
+            except Exception:
+                logging.exception('[TRADE_MGR] Failed syncing local active_trades with broker open positions')
         
         if engine_obj and hasattr(engine_obj, 'fetch_symbol_data'):
             by_symbol = {}

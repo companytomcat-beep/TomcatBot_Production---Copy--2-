@@ -5,7 +5,11 @@ from core.config_loader import config
 
 
 def compute_lot_size_top(engine_obj, symbol_name: str, risk_distance_price: float, risk_percent: float) -> Optional[float]:
-    """Compute lot size: (Balance * Risk%) / (SL_distance_price * Tick_Value).
+    """Compute lot size from broker tick model.
+
+    Primary formula:
+      loss_per_lot = (SL_distance_price / tick_size) * tick_value
+      lot_size = (Balance * Risk%) / loss_per_lot
 
     Uses centralized config for guards: `max_lot_cap`, `min_stop_points`.
     Returns a floored/normalized lot value or None if calculation is unsafe.
@@ -57,7 +61,7 @@ def compute_lot_size_top(engine_obj, symbol_name: str, risk_distance_price: floa
             logging.exception('Invalid risk percent %s', risk_percent)
             return None
 
-        # obtain tick value and symbol volume-step/min/contract_size
+        # obtain tick value/tick size and symbol volume-step/min/contract_size
         info = None
         try:
             info = engine_obj.get_symbol_info(symbol_name)
@@ -65,6 +69,8 @@ def compute_lot_size_top(engine_obj, symbol_name: str, risk_distance_price: floa
             info = None
 
         tick_val = None
+        tick_size = None
+        point = None
         volume_step = None
         digits = None
         volume_min = None
@@ -72,6 +78,8 @@ def compute_lot_size_top(engine_obj, symbol_name: str, risk_distance_price: floa
 
         if info and isinstance(info, dict):
             tick_val = info.get('tick_value') or info.get('tickval')
+            tick_size = info.get('tick_size')
+            point = info.get('point')
             for k in ('volume_step', 'lot_step', 'step', 'min_volume'):
                 v = info.get(k)
                 if v is not None:
@@ -98,8 +106,7 @@ def compute_lot_size_top(engine_obj, symbol_name: str, risk_distance_price: floa
         # try computing tick value from contract_size * point
         if tick_val is None:
             try:
-                point = None
-                if hasattr(engine_obj, 'get_symbol_point'):
+                if point is None and hasattr(engine_obj, 'get_symbol_point'):
                     try:
                         point = engine_obj.get_symbol_point(symbol_name)
                     except Exception:
@@ -127,8 +134,31 @@ def compute_lot_size_top(engine_obj, symbol_name: str, risk_distance_price: floa
         except Exception:
             logging.exception('Invalid risk_distance_price %s', risk_distance_price)
             return None
-        raw_volume = risk_amount / (abs_distance * float(tick_val))
-        logging.info('Lot calc for %s: balance=%s risk_amount=%s risk_distance=%s tick_val=%s raw_volume=%s', symbol_name, bal, risk_amount, risk_distance_price, tick_val, raw_volume)
+
+        # Correct loss-per-lot estimation:
+        # loss_per_lot = (price_distance / tick_size) * tick_value
+        # Fallback (legacy) when tick_size unavailable: price_distance * tick_value
+        try:
+            if tick_size is not None and float(tick_size) > 0:
+                loss_per_lot = (abs_distance / float(tick_size)) * float(tick_val)
+            else:
+                loss_per_lot = abs_distance * float(tick_val)
+        except Exception:
+            logging.exception('Failed to compute loss_per_lot for %s', symbol_name)
+            return None
+
+        if loss_per_lot is None or float(loss_per_lot) <= 0:
+            logging.warning(
+                'Lot calc failed: invalid loss_per_lot=%s for %s (distance=%s tick_val=%s tick_size=%s)',
+                loss_per_lot, symbol_name, abs_distance, tick_val, tick_size
+            )
+            return None
+
+        raw_volume = risk_amount / float(loss_per_lot)
+        logging.info(
+            'Lot calc for %s: balance=%s risk_amount=%s risk_distance=%s tick_val=%s tick_size=%s loss_per_lot=%s raw_volume=%s',
+            symbol_name, bal, risk_amount, risk_distance_price, tick_val, tick_size, loss_per_lot, raw_volume
+        )
 
         if raw_volume is None or raw_volume <= 0:
             logging.warning('Lot calc failed: raw_volume invalid (%s) for %s', raw_volume, symbol_name)

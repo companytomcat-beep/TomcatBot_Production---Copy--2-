@@ -338,12 +338,22 @@ class MetaTraderEngine:
     def get_symbol_info(self, symbol: str) -> Dict[str, Optional[float]]:
         """Return broker symbol constraints and helpful values.
 
-        Returns dict with keys: volume_min, volume_step, volume_max, digits, contract_size, tick_value
+        Returns dict with keys:
+          volume_min, volume_step, volume_max, digits, contract_size, tick_value, tick_size, point
         """
         try:
             info = mt5.symbol_info(symbol)
             if info is None:
-                return {'volume_min': None, 'volume_step': None, 'volume_max': None, 'digits': None, 'contract_size': None, 'tick_value': None}
+                return {
+                    'volume_min': None,
+                    'volume_step': None,
+                    'volume_max': None,
+                    'digits': None,
+                    'contract_size': None,
+                    'tick_value': None,
+                    'tick_size': None,
+                    'point': None,
+                }
             volume_min = getattr(info, 'volume_min', None) or getattr(info, 'lot_min', None)
             volume_step = getattr(info, 'volume_step', None) or getattr(info, 'lot_step', None)
             volume_max = getattr(info, 'volume_max', None) or getattr(info, 'lot_max', None)
@@ -352,6 +362,7 @@ class MetaTraderEngine:
             # tick value: trade_tick_value or contract*point
             tick_val = getattr(info, 'trade_tick_value', None)
             point = getattr(info, 'point', None)
+            tick_size = getattr(info, 'trade_tick_size', None) or getattr(info, 'tick_size', None) or point
             if tick_val is None and contract is not None and point is not None:
                 try:
                     tick_val = float(contract) * float(point)
@@ -364,10 +375,21 @@ class MetaTraderEngine:
                 'volume_max': float(volume_max) if volume_max is not None else None,
                 'digits': int(digits) if digits is not None else None,
                 'contract_size': float(contract) if contract is not None else None,
-                'tick_value': float(tick_val) if tick_val is not None else None
+                'tick_value': float(tick_val) if tick_val is not None else None,
+                'tick_size': float(tick_size) if tick_size is not None else None,
+                'point': float(point) if point is not None else None,
             }
         except Exception:
-            return {'volume_min': None, 'volume_step': None, 'volume_max': None, 'digits': None, 'contract_size': None, 'tick_value': None}
+            return {
+                'volume_min': None,
+                'volume_step': None,
+                'volume_max': None,
+                'digits': None,
+                'contract_size': None,
+                'tick_value': None,
+                'tick_size': None,
+                'point': None,
+            }
 
     def normalize_volume(self, symbol: str, raw_volume: float) -> Optional[float]:
         """Round `raw_volume` to broker allowed `volume_step` and ensure within min/max.
@@ -450,6 +472,46 @@ class MetaTraderEngine:
         try:
             pos = mt5.positions_get(symbol=symbol)
             return bool(pos and len(pos) > 0)
+        except Exception:
+            return False
+
+    def get_open_positions(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return normalized open positions from broker."""
+        try:
+            raw_positions = mt5.positions_get(symbol=symbol) if symbol else mt5.positions_get()
+            if raw_positions is None:
+                return []
+            out: List[Dict[str, Any]] = []
+            for p in raw_positions:
+                p_type = getattr(p, 'type', None)
+                if p_type == getattr(mt5, 'POSITION_TYPE_BUY', 0):
+                    side = 'BUY'
+                elif p_type == getattr(mt5, 'POSITION_TYPE_SELL', 1):
+                    side = 'SELL'
+                else:
+                    side = str(p_type)
+                out.append({
+                    'ticket': getattr(p, 'ticket', None),
+                    'symbol': getattr(p, 'symbol', None),
+                    'type': side,
+                    'volume': getattr(p, 'volume', None),
+                    'price_open': getattr(p, 'price_open', None),
+                    'sl': getattr(p, 'sl', None),
+                    'tp': getattr(p, 'tp', None),
+                })
+            return out
+        except Exception:
+            logging.exception('get_open_positions failed for symbol=%s', symbol)
+            return []
+
+    def check_open_position_side(self, symbol: str, action: str) -> bool:
+        """Return True if an open position exists for symbol with the same side (BUY/SELL)."""
+        try:
+            want = str(action or '').upper()
+            for pos in self.get_open_positions(symbol=symbol):
+                if str(pos.get('type', '')).upper() == want:
+                    return True
+            return False
         except Exception:
             return False
 

@@ -5,6 +5,7 @@ mt5:
   server: ''
 risk:
   risk_percent: 1.0
+  max_open_trades: 5
   max_lot_cap: 1.0
   max_spread: 0.4
   min_stop_points: 10

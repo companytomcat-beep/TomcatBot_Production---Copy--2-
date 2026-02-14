@@ -91,9 +91,14 @@ def main():
                         rfloat = float(rpercent)
                     except Exception:
                         rfloat = 1.0
-                    # if value <= 1 assume decimal fraction and convert to percent
-                    if rfloat <= 1.0:
-                        logging.info('Normalizing risk_percent from decimal %s -> percent %s', rfloat, rfloat * 100.0)
+                    # default mode: percentage (1.0 means 1%). Optional mode:
+                    # risk_percent_mode='fraction' to treat 0.01 as 1%.
+                    try:
+                        mode = str(risk_cfg.get('risk_percent_mode', 'percent')).strip().lower()
+                    except Exception:
+                        mode = 'percent'
+                    if mode == 'fraction':
+                        logging.info('Converting fractional risk_percent %s -> %s%%', rfloat, rfloat * 100.0)
                         rfloat = rfloat * 100.0
 
                     vol = risk_manager.compute_lot_size_top(engine, getattr(s, 'symbol'), risk_distance, rfloat)

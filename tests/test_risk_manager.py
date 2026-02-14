@@ -118,3 +118,22 @@ def test_missing_tick_value_returns_none(tmp_path):
     # engine that lacks tick_value completely
     engine = SimpleEngineMock(balance=10000, info={}, tick_value=None, point=0.01)
     assert compute_lot_size_top(engine, 'XAUUSD', 50.0, 1.0) is None
+
+
+def test_tick_size_based_loss_per_lot_formula(tmp_path):
+    # balance=10000, risk%=1 => risk_amount=100
+    # distance=0.0010, tick_size=0.0001, tick_value=1.0 =>
+    # loss_per_lot = (0.0010/0.0001)*1 = 10 ; lot = 100/10 = 10
+    risk_cfg = {'max_lot_cap': 100.0, 'min_stop_points': 1, 'risk_percent': 1.0}
+    load_tmp_config(tmp_path, risk_cfg)
+    info = {
+        'tick_value': 1.0,
+        'tick_size': 0.0001,
+        'point': 0.0001,
+        'volume_step': 0.01,
+        'digits': 2,
+    }
+    engine = SimpleEngineMock(balance=10000, info=info, tick_value=None, point=0.0001)
+    vol = compute_lot_size_top(engine, 'EURUSD', 0.0010, 1.0)
+    assert vol is not None
+    assert pytest.approx(vol, rel=1e-6) == 10.0

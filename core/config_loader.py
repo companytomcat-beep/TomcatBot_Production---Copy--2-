@@ -10,6 +10,8 @@ class RiskConfig(BaseModel):
     min_stop_points: int = 10
     # Stored as percentage, e.g. 1.0 means 1%
     risk_percent: float = 1.0
+    # Hard cap on concurrently open trades to bound portfolio risk.
+    max_open_trades: int = 5
 
 
 class StrategyConfig(BaseModel):
