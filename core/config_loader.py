@@ -1,5 +1,5 @@
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import yaml
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -8,10 +8,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 class RiskConfig(BaseModel):
     max_lot_cap: float = 1.0
     min_stop_points: int = 10
+    max_spread: Optional[float] = None
     # Stored as percentage, e.g. 1.0 means 1%
     risk_percent: float = 1.0
     # Hard cap on concurrently open trades to bound portfolio risk.
     max_open_trades: int = 5
+    # Behavior when computed volume is below broker minimum.
+    min_volume_policy: str = "REJECT"  # REJECT | ROUND_UP_WITH_CAP
+    # Max allowed actual-risk / target-risk ratio for ROUND_UP_WITH_CAP.
+    max_risk_multiplier_when_rounding: float = 1.2
 
 
 class StrategyConfig(BaseModel):
@@ -19,6 +24,36 @@ class StrategyConfig(BaseModel):
     swing_window: int = 5
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
+    # Multi-timeframe configuration (default to legacy single-TF behavior)
+    mtf_enabled: bool = False
+    trend_tf: str = "H4"
+    confirm_tf: str = "H1"
+    confirm_tf_enabled: bool = False
+    entry_tf: str = "M15"
+    # Entry timeframe structural confirmation (BOS/CHOCH) for MTF mode.
+    entry_structure_confirm_enabled: bool = True
+    entry_structure_confirm_lookback_bars: int = 6
+    entry_structure_allow_choch: bool = True
+    entry_structure_require_state: bool = True
+    # Entry-timeframe liquidity context filter (proximity + recent sweep)
+    liquidity_context_enabled: bool = True
+    liquidity_context_lookback_bars: int = 160
+    liquidity_sweep_lookback_bars: int = 24
+    liquidity_proximity_atr_mult: float = 0.35
+    liquidity_require_sweep: bool = True
+    liquidity_require_volume_confirmation: bool = False
+    liquidity_eq_atr_multiplier: float = 0.5
+    liquidity_require_equal_level: bool = True
+    # Optional upstream signal controls (disabled by default for legacy compatibility).
+    signal_dedup_enabled: bool = False
+    signal_dedup_cooldown_bars: int = 12
+    signal_dedup_atr_bucket_mult: float = 0.25
+    setup_invalidation_enabled: bool = False
+    setup_invalidation_move_atr_mult: float = 1.5
+    # News-filter operational controls.
+    news_filter_enabled: bool = True
+    news_filter_fail_mode: str = "ALLOW"  # ALLOW | BLOCK
+    news_filter_window_minutes: int = 30
 
 
 class ExecutionConfig(BaseModel):
@@ -26,6 +61,13 @@ class ExecutionConfig(BaseModel):
     partial_rr: float = 2.0
     trail_atr_multiplier: float = 0.2
     atr_window: int = 14
+    # Break-even/trailing controls (compat defaults preserve legacy behavior when keys are missing).
+    be_enabled: bool = True
+    be_trigger_rr: float = 1.0
+    be_offset_ticks: int = 0
+    trailing_enabled: bool = True
+    trailing_start_rr: float = 0.0
+    trailing_step_rr: float = 0.0
     dry_run_orders: bool = True
 
 
@@ -120,4 +162,28 @@ class ConfigLoader:
 
 config = ConfigLoader()
 
-__all__ = ["config", "ConfigLoader", "_ConfigModel", "RiskConfig", "StrategyConfig"]
+def resolve_timeframes(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Return normalized timeframe config with safe defaults."""
+    strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+    mtf_enabled = bool(strategy_cfg.get("mtf_enabled", False))
+    confirm_tf_enabled = bool(strategy_cfg.get("confirm_tf_enabled", False))
+    trend_tf = str(strategy_cfg.get("trend_tf", "H4")).upper()
+    confirm_tf = str(strategy_cfg.get("confirm_tf", "H1")).upper()
+    entry_tf = str(strategy_cfg.get("entry_tf", "M15")).upper()
+    return {
+        "mtf_enabled": mtf_enabled,
+        "trend_tf": trend_tf,
+        "confirm_tf": confirm_tf,
+        "confirm_tf_enabled": confirm_tf_enabled,
+        "entry_tf": entry_tf,
+    }
+
+
+__all__ = [
+    "config",
+    "ConfigLoader",
+    "_ConfigModel",
+    "RiskConfig",
+    "StrategyConfig",
+    "resolve_timeframes",
+]

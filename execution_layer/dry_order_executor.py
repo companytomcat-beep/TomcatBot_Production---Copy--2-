@@ -3,6 +3,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from core import config_loader
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,11 +42,17 @@ def execute_dry_order(signal: Any, risk_output: Dict[str, Any], context_score: O
         # Persist to DatabaseManager as a simulated trade (if available)
         if db is not None:
             try:
+                try:
+                    cfg = config_loader.config.load() or {}
+                    tf_cfg = config_loader.resolve_timeframes(cfg)
+                    trade_tf = str(tf_cfg.get("trend_tf") or "H4").upper()
+                except Exception:
+                    trade_tf = "H4"
                 trade_row = {
                     'trade_id': sim_id,
                     'signal_id': None,
                     'pair': payload['symbol'],
-                    'timeframe': 'H4',
+                    'timeframe': trade_tf,
                     'entry_price': payload['entry_price'],
                     'status': 'simulated',
                     'opened_at': ts,

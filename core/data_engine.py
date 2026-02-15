@@ -339,7 +339,8 @@ class MetaTraderEngine:
         """Return broker symbol constraints and helpful values.
 
         Returns dict with keys:
-          volume_min, volume_step, volume_max, digits, contract_size, tick_value, tick_size, point
+          volume_min, volume_step, volume_max, digits, contract_size, tick_value, tick_size, point,
+          spread_points, spread_price, stops_level_points, freeze_level_points, stops_level_price, freeze_level_price
         """
         try:
             info = mt5.symbol_info(symbol)
@@ -353,6 +354,12 @@ class MetaTraderEngine:
                     'tick_value': None,
                     'tick_size': None,
                     'point': None,
+                    'spread_points': None,
+                    'spread_price': None,
+                    'stops_level_points': None,
+                    'freeze_level_points': None,
+                    'stops_level_price': None,
+                    'freeze_level_price': None,
                 }
             volume_min = getattr(info, 'volume_min', None) or getattr(info, 'lot_min', None)
             volume_step = getattr(info, 'volume_step', None) or getattr(info, 'lot_step', None)
@@ -368,6 +375,21 @@ class MetaTraderEngine:
                     tick_val = float(contract) * float(point)
                 except Exception:
                     tick_val = None
+            spread_points = getattr(info, 'spread', None)
+            stops_level_points = getattr(info, 'trade_stops_level', None) or getattr(info, 'stops_level', None)
+            freeze_level_points = getattr(info, 'trade_freeze_level', None) or getattr(info, 'freeze_level', None)
+            try:
+                spread_price = float(spread_points) * float(point) if spread_points is not None and point is not None else None
+            except Exception:
+                spread_price = None
+            try:
+                stops_level_price = float(stops_level_points) * float(point) if stops_level_points is not None and point is not None else None
+            except Exception:
+                stops_level_price = None
+            try:
+                freeze_level_price = float(freeze_level_points) * float(point) if freeze_level_points is not None and point is not None else None
+            except Exception:
+                freeze_level_price = None
 
             return {
                 'volume_min': float(volume_min) if volume_min is not None else None,
@@ -378,6 +400,12 @@ class MetaTraderEngine:
                 'tick_value': float(tick_val) if tick_val is not None else None,
                 'tick_size': float(tick_size) if tick_size is not None else None,
                 'point': float(point) if point is not None else None,
+                'spread_points': float(spread_points) if spread_points is not None else None,
+                'spread_price': float(spread_price) if spread_price is not None else None,
+                'stops_level_points': float(stops_level_points) if stops_level_points is not None else None,
+                'freeze_level_points': float(freeze_level_points) if freeze_level_points is not None else None,
+                'stops_level_price': float(stops_level_price) if stops_level_price is not None else None,
+                'freeze_level_price': float(freeze_level_price) if freeze_level_price is not None else None,
             }
         except Exception:
             return {
@@ -389,6 +417,12 @@ class MetaTraderEngine:
                 'tick_value': None,
                 'tick_size': None,
                 'point': None,
+                'spread_points': None,
+                'spread_price': None,
+                'stops_level_points': None,
+                'freeze_level_points': None,
+                'stops_level_price': None,
+                'freeze_level_price': None,
             }
 
     def normalize_volume(self, symbol: str, raw_volume: float) -> Optional[float]:

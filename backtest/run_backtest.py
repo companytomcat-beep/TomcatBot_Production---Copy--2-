@@ -1,0 +1,1656 @@
+"""End-to-end historical backtest runner for TomcatBot.
+
+Features:
+- Fetches real historical data from MT5 for the last N months (default: 3).
+- Runs signal generation, risk sizing, duplicate guards, and open-trade management.
+- Produces rich analytics report and full trade ledger with detailed fields.
+
+Usage:
+  python backtest/run_backtest.py --months 3 --timeframe H4
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import os
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+import MetaTrader5 as mt5
+import pandas as pd
+from dotenv import load_dotenv
+
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(THIS_DIR)
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from core import config_loader
+from core.mtf_utils import attach_trend_state, compute_entry_structure_df, filter_signals_by_trend
+from core.order_validation import validate_levels
+from core.position_sizing import (
+    MIN_VOLUME_EXCEEDS_RISK_CAP,
+    ROUNDED_TO_MIN_VOLUME,
+    VOLUME_BELOW_MIN,
+    compute_volume,
+)
+from core.signal_dedup import (
+    apply_signal_dedup,
+    atr_from_frame,
+    get_setup_invalidation_reason,
+    make_signal_key,
+    serialize_signal_key,
+)
+from execution_layer.trade_guardian import manage_open_positions
+from market_fetcher import ensure_volume
+from signal_layers.signal_generator import generate_signals
+import signal_layers.signal_generator as signal_generator_mod
+
+
+TIMEFRAME_MAP = {
+    "M15": mt5.TIMEFRAME_M15,
+    "H1": mt5.TIMEFRAME_H1,
+    "H4": mt5.TIMEFRAME_H4,
+    "D1": mt5.TIMEFRAME_D1,
+}
+
+
+@dataclass
+class PendingOrder:
+    symbol: str
+    side: str
+    signal_time: datetime
+    execute_time: datetime
+    signal_entry: float
+    signal_sl: float
+    signal_tp: float
+    rr_ratio: float
+    confidence: float
+    source_bar_index: int
+    signal_key: str
+    setup_type: str
+    setup_level_bucket: int
+
+
+class BacktestBroker:
+    """In-memory broker simulator for backtest execution and accounting."""
+
+    def __init__(self, symbol_info: Dict[str, Dict[str, Any]], initial_balance: float):
+        self.symbol_info = symbol_info
+        self.initial_balance = float(initial_balance)
+        self.balance = float(initial_balance)
+        self._ticket_seq = 1
+        self.open_positions: Dict[str, Dict[str, Any]] = {}
+        self.closed_trades: List[Dict[str, Any]] = []
+        self.management_events: List[Dict[str, Any]] = []
+        self._context_time: Optional[datetime] = None
+        self._context_symbol: Optional[str] = None
+        self._context_price: Optional[float] = None
+        self._context_bar_index: Optional[int] = None
+        self.max_open_positions_observed = 0
+
+    def get_account_balance(self) -> float:
+        return float(self.balance)
+
+    def get_symbol_info(self, symbol: str) -> Dict[str, Any]:
+        return dict(self.symbol_info.get(symbol, {}))
+
+    def get_symbol_point(self, symbol: str) -> Optional[float]:
+        info = self.symbol_info.get(symbol, {})
+        point = info.get("point")
+        return float(point) if point is not None else None
+
+    def get_symbol_tick_value(self, symbol: str) -> Optional[float]:
+        info = self.symbol_info.get(symbol, {})
+        tick_val = info.get("tick_value")
+        return float(tick_val) if tick_val is not None else None
+
+    def normalize_volume(self, symbol: str, raw_volume: float) -> Optional[float]:
+        info = self.symbol_info.get(symbol, {})
+        if raw_volume is None:
+            return None
+        vmin = info.get("volume_min")
+        vstep = info.get("volume_step")
+        vmax = info.get("volume_max")
+        try:
+            raw = float(raw_volume)
+        except Exception:
+            return None
+        if raw <= 0:
+            return None
+        if vmin is not None and raw < float(vmin):
+            return None
+        if vstep is not None and float(vstep) > 0:
+            steps = math.floor(raw / float(vstep))
+            vol = steps * float(vstep)
+        else:
+            vol = round(raw, 2)
+        if vmin is not None and vol < float(vmin):
+            vol = float(vmin)
+        if vmax is not None and vol > float(vmax):
+            vol = float(vmax)
+        if vol <= 0:
+            return None
+        return float(round(vol, 8))
+
+    def check_open_positions(self, symbol: str) -> bool:
+        return any(p["symbol"] == symbol for p in self.open_positions.values())
+
+    def check_open_position_side(self, symbol: str, action: str) -> bool:
+        target = str(action).upper()
+        return any(
+            p["symbol"] == symbol and str(p["type"]).upper() == target
+            for p in self.open_positions.values()
+        )
+
+    def get_open_positions(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        vals = list(self.open_positions.values())
+        if symbol is None:
+            return [dict(v) for v in vals]
+        return [dict(v) for v in vals if v.get("symbol") == symbol]
+
+    def modify_position(self, position_ticket: int, sl=None, tp=None, deviation: int = 20, reason: Optional[str] = None) -> Dict[str, Any]:
+        _ = deviation
+        key = str(position_ticket)
+        pos = self.open_positions.get(key)
+        if pos is None:
+            return {"success": False, "error": "ticket_not_found"}
+        old_sl = pos.get("sl")
+        old_tp = pos.get("tp")
+        new_sl = float(sl) if sl is not None else None
+        new_tp = float(tp) if tp is not None else None
+
+        pos["sl"] = new_sl
+        pos["tp"] = new_tp
+        pos["sltp_modifications"] = int(pos.get("sltp_modifications", 0)) + 1
+
+        side = str(pos.get("type", "")).upper()
+        entry = float(pos.get("entry_price"))
+        reason_norm = str(reason).strip().upper() if reason is not None else ""
+        if old_sl is not None and new_sl is not None:
+            if reason_norm == "BE":
+                pos["breakeven_applied"] = True
+                pos["be_updates_count"] = int(pos.get("be_updates_count", 0)) + 1
+            elif reason_norm == "TRAILING":
+                pos["trail_updates_count"] = int(pos.get("trail_updates_count", 0)) + 1
+            else:
+                if side == "BUY":
+                    if old_sl < entry <= new_sl:
+                        pos["breakeven_applied"] = True
+                        pos["be_updates_count"] = int(pos.get("be_updates_count", 0)) + 1
+                    elif new_sl > old_sl:
+                        pos["trail_updates_count"] = int(pos.get("trail_updates_count", 0)) + 1
+                elif side == "SELL":
+                    if old_sl > entry >= new_sl:
+                        pos["breakeven_applied"] = True
+                        pos["be_updates_count"] = int(pos.get("be_updates_count", 0)) + 1
+                    elif new_sl < old_sl:
+                        pos["trail_updates_count"] = int(pos.get("trail_updates_count", 0)) + 1
+        if reason_norm in ("BE", "TRAILING"):
+            pos["last_sl_update_reason"] = reason_norm
+
+        self.management_events.append(
+            {
+                "time": _to_iso(self._context_time),
+                "ticket": key,
+                "symbol": pos.get("symbol"),
+                "event": "modify_position",
+                "reason": reason_norm if reason_norm else None,
+                "old_sl": old_sl,
+                "new_sl": new_sl,
+                "old_tp": old_tp,
+                "new_tp": new_tp,
+            }
+        )
+        return {"success": True, "ticket": key}
+
+    def set_bar_context(self, symbol: str, bar_time: datetime, close_price: float, bar_index: int) -> None:
+        self._context_symbol = symbol
+        self._context_time = bar_time
+        self._context_price = float(close_price)
+        self._context_bar_index = int(bar_index)
+
+    def open_trade(
+        self,
+        symbol: str,
+        side: str,
+        entry_price: float,
+        volume: float,
+        sl: Optional[float],
+        tp: Optional[float],
+        signal_time: datetime,
+        entry_time: datetime,
+        risk_percent: float,
+        confidence: float,
+        source_bar_index: int,
+    ) -> Dict[str, Any]:
+        ticket = str(self._ticket_seq)
+        self._ticket_seq += 1
+        balance_before = float(self.balance)
+        risk_amount = balance_before * (float(risk_percent) / 100.0)
+        pos = {
+            "ticket": ticket,
+            "symbol": symbol,
+            "type": str(side).upper(),
+            "entry_price": float(entry_price),
+            "volume_initial": float(volume),
+            "volume_open": float(volume),
+            "sl": float(sl) if sl is not None else None,
+            "tp": float(tp) if tp is not None else None,
+            "initial_sl": float(sl) if sl is not None else None,
+            "initial_tp": float(tp) if tp is not None else None,
+            "signal_time": signal_time,
+            "entry_time": entry_time,
+            "entry_bar_index": int(source_bar_index),
+            "confidence_score": float(confidence),
+            "risk_percent": float(risk_percent),
+            "risk_amount_at_entry": float(risk_amount),
+            "balance_before_entry": balance_before,
+            "sltp_modifications": 0,
+            "trail_updates_count": 0,
+            "be_updates_count": 0,
+            "breakeven_applied": False,
+            "partial_taken": False,
+            "partial_events": [],
+            "close_events": [],
+            "mfe_price": 0.0,
+            "mae_price": 0.0,
+            "last_sl_update_reason": None,
+        }
+        self.open_positions[ticket] = pos
+        self.max_open_positions_observed = max(self.max_open_positions_observed, len(self.open_positions))
+        return {"success": True, "ticket": ticket, "position": dict(pos)}
+
+    def _pnl_for_move(self, symbol: str, side: str, entry_price: float, exit_price: float, volume: float) -> float:
+        info = self.symbol_info.get(symbol, {})
+        tick_value = info.get("tick_value")
+        tick_size = info.get("tick_size") or info.get("point")
+        if tick_value is None or tick_size is None or float(tick_size) <= 0:
+            raw = (float(exit_price) - float(entry_price)) * float(volume)
+            return raw if str(side).upper() == "BUY" else -raw
+        if str(side).upper() == "BUY":
+            move = float(exit_price) - float(entry_price)
+        else:
+            move = float(entry_price) - float(exit_price)
+        ticks = move / float(tick_size)
+        return float(ticks) * float(tick_value) * float(volume)
+
+    def close_position(
+        self,
+        position_ticket: int,
+        symbol: str,
+        volume: Optional[float] = None,
+        position_type: Optional[str] = None,
+        deviation: int = 20,
+        price: Optional[float] = None,
+        close_time: Optional[datetime] = None,
+        reason: Optional[str] = None,
+        close_bar_index: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        _ = (deviation, symbol, position_type)
+        key = str(position_ticket)
+        pos = self.open_positions.get(key)
+        if pos is None:
+            return {"success": False, "error": "ticket_not_found"}
+
+        close_price = float(price) if price is not None else float(self._context_price if self._context_price is not None else pos["entry_price"])
+        when = close_time if close_time is not None else (self._context_time or datetime.now(timezone.utc))
+        bar_index = int(close_bar_index) if close_bar_index is not None else int(self._context_bar_index if self._context_bar_index is not None else pos.get("entry_bar_index", 0))
+
+        vol_open = float(pos.get("volume_open", 0.0))
+        close_vol = vol_open if volume is None else min(vol_open, max(0.0, float(volume)))
+        if close_vol <= 0:
+            return {"success": False, "error": "invalid_close_volume"}
+
+        pnl = self._pnl_for_move(
+            symbol=pos["symbol"],
+            side=pos["type"],
+            entry_price=float(pos["entry_price"]),
+            exit_price=close_price,
+            volume=close_vol,
+        )
+        self.balance = float(self.balance) + float(pnl)
+
+        close_reason = reason
+        if close_reason is None:
+            close_reason = "partial_close" if close_vol < vol_open else "manual_close"
+        evt = {
+            "time": when,
+            "price": close_price,
+            "volume": close_vol,
+            "pnl": pnl,
+            "reason": close_reason,
+            "bar_index": bar_index,
+        }
+        pos["close_events"].append(evt)
+        pos["volume_open"] = vol_open - close_vol
+
+        if pos["volume_open"] > 1e-12:
+            pos["partial_taken"] = True
+            pos["partial_events"].append(dict(evt))
+            return {"success": True, "partial": True, "ticket": key, "closed_volume": close_vol, "pnl": pnl}
+
+        all_events = list(pos.get("close_events", []))
+        volume_closed_total = sum(float(e.get("volume", 0.0)) for e in all_events)
+        pnl_total = sum(float(e.get("pnl", 0.0)) for e in all_events)
+        exit_event = all_events[-1] if all_events else evt
+        entry_time = pos.get("entry_time")
+        exit_time = exit_event.get("time")
+        if isinstance(entry_time, datetime) and isinstance(exit_time, datetime):
+            duration_hours = (exit_time - entry_time).total_seconds() / 3600.0
+        else:
+            duration_hours = 0.0
+        duration_bars = int(exit_event.get("bar_index", 0)) - int(pos.get("entry_bar_index", 0))
+
+        risk_amount = float(pos.get("risk_amount_at_entry", 0.0) or 0.0)
+        rr_realized = (pnl_total / risk_amount) if risk_amount > 0 else None
+
+        final = {
+            "ticket": key,
+            "symbol": pos["symbol"],
+            "side": pos["type"],
+            "signal_time": pos.get("signal_time"),
+            "entry_time": pos.get("entry_time"),
+            "exit_time": exit_time,
+            "entry_price": float(pos.get("entry_price")),
+            "exit_price": float(exit_event.get("price")),
+            "initial_sl": pos.get("initial_sl"),
+            "initial_tp": pos.get("initial_tp"),
+            "final_sl": pos.get("sl"),
+            "final_tp": pos.get("tp"),
+            "risk_percent": float(pos.get("risk_percent", 0.0) or 0.0),
+            "risk_amount_at_entry": risk_amount,
+            "balance_before_entry": float(pos.get("balance_before_entry", 0.0) or 0.0),
+            "balance_after_close": float(self.balance),
+            "volume_initial": float(pos.get("volume_initial", 0.0) or 0.0),
+            "volume_closed_total": float(volume_closed_total),
+            "partial_events_count": int(len(pos.get("partial_events", []))),
+            "partial_events": pos.get("partial_events", []),
+            "close_events": all_events,
+            "trail_updates_count": int(pos.get("trail_updates_count", 0) or 0),
+            "be_updates_count": int(pos.get("be_updates_count", 0) or 0),
+            "sltp_modifications": int(pos.get("sltp_modifications", 0) or 0),
+            "breakeven_applied": bool(pos.get("breakeven_applied", False)),
+            "last_sl_update_reason": pos.get("last_sl_update_reason"),
+            "confidence_score": float(pos.get("confidence_score", 0.0) or 0.0),
+            "gross_pnl": float(pnl_total),
+            "net_pnl": float(pnl_total),
+            "exit_reason": str(exit_event.get("reason")),
+            "duration_hours": float(duration_hours),
+            "duration_bars": int(duration_bars),
+            "entry_bar_index": int(pos.get("entry_bar_index", 0)),
+            "exit_bar_index": int(exit_event.get("bar_index", 0)),
+            "mfe_price": float(pos.get("mfe_price", 0.0) or 0.0),
+            "mae_price": float(pos.get("mae_price", 0.0) or 0.0),
+            "rr_realized": float(rr_realized) if rr_realized is not None else None,
+        }
+        self.closed_trades.append(final)
+        self.open_positions.pop(key, None)
+        return {"success": True, "partial": False, "ticket": key, "closed_volume": close_vol, "pnl": pnl}
+
+    def process_bar(self, symbol: str, bar: pd.Series, bar_time: datetime, bar_index: int) -> None:
+        high = float(bar["high"])
+        low = float(bar["low"])
+        close = float(bar["close"])
+        self.set_bar_context(symbol=symbol, bar_time=bar_time, close_price=close, bar_index=bar_index)
+
+        tickets = [k for k, p in self.open_positions.items() if p.get("symbol") == symbol]
+        for ticket in tickets:
+            pos = self.open_positions.get(ticket)
+            if pos is None:
+                continue
+            side = str(pos.get("type", "")).upper()
+            entry = float(pos.get("entry_price"))
+            sl = pos.get("sl")
+            tp = pos.get("tp")
+            if side == "BUY":
+                favorable = max(0.0, high - entry)
+                adverse = max(0.0, entry - low)
+            else:
+                favorable = max(0.0, entry - low)
+                adverse = max(0.0, high - entry)
+            pos["mfe_price"] = max(float(pos.get("mfe_price", 0.0) or 0.0), favorable)
+            pos["mae_price"] = max(float(pos.get("mae_price", 0.0) or 0.0), adverse)
+
+            sl_hit = False
+            tp_hit = False
+            if side == "BUY":
+                if sl is not None and low <= float(sl):
+                    sl_hit = True
+                if tp is not None and high >= float(tp):
+                    tp_hit = True
+            else:
+                if sl is not None and high >= float(sl):
+                    sl_hit = True
+                if tp is not None and low <= float(tp):
+                    tp_hit = True
+
+            if not sl_hit and not tp_hit:
+                continue
+            if sl_hit and tp_hit:
+                exit_price = float(sl) if sl is not None else close
+                reason = "sl_and_tp_hit_sl_first"
+            elif sl_hit:
+                exit_price = float(sl) if sl is not None else close
+                reason = "stop_loss"
+            else:
+                exit_price = float(tp) if tp is not None else close
+                reason = "take_profit"
+            self.close_position(
+                position_ticket=int(ticket),
+                symbol=symbol,
+                volume=None,
+                price=exit_price,
+                close_time=bar_time,
+                reason=reason,
+                close_bar_index=bar_index,
+            )
+
+    def mark_to_market_equity(self, last_prices: Dict[str, float]) -> float:
+        equity = float(self.balance)
+        for pos in self.open_positions.values():
+            sym = pos.get("symbol")
+            if sym not in last_prices:
+                continue
+            mark = float(last_prices[sym])
+            pnl = self._pnl_for_move(
+                symbol=sym,
+                side=str(pos.get("type", "")),
+                entry_price=float(pos.get("entry_price")),
+                exit_price=mark,
+                volume=float(pos.get("volume_open", 0.0) or 0.0),
+            )
+            equity += float(pnl)
+        return float(equity)
+
+
+def _to_iso(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    if isinstance(dt, datetime):
+        return dt.isoformat()
+    try:
+        return str(dt)
+    except Exception:
+        return None
+
+
+def _resolve_risk_percent(cfg: dict) -> float:
+    try:
+        risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
+        raw = float(risk_cfg.get("risk_percent", 1.0))
+        mode = str(risk_cfg.get("risk_percent_mode", "percent")).strip().lower()
+        if mode == "fraction":
+            raw = raw * 100.0
+        return raw if raw > 0 else 1.0
+    except Exception:
+        return 1.0
+
+
+def _resolve_max_open_trades(cfg: dict) -> int:
+    try:
+        risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
+        return max(1, int(risk_cfg.get("max_open_trades", 5)))
+    except Exception:
+        return 5
+
+
+def _resolve_mt5_credentials(cfg: Dict[str, Any], base_dir: str) -> Tuple[str, str, str]:
+    env_path = os.path.join(base_dir, ".env")
+    load_dotenv(dotenv_path=env_path, override=False)
+
+    secrets = cfg.get("secrets", {}) if isinstance(cfg, dict) else {}
+    mt5_cfg = cfg.get("mt5", {}) if isinstance(cfg, dict) else {}
+
+    login = os.getenv("MT5_LOGIN") or secrets.get("MT5_LOGIN") or mt5_cfg.get("login")
+    password = os.getenv("MT5_PASSWORD") or secrets.get("MT5_PASSWORD") or mt5_cfg.get("password")
+    server = os.getenv("MT5_SERVER") or secrets.get("MT5_SERVER") or mt5_cfg.get("server")
+    if not login or not password or not server:
+        raise RuntimeError("MT5 credentials missing. Set MT5_LOGIN/MT5_PASSWORD/MT5_SERVER in .env")
+    return str(login), str(password), str(server)
+
+
+def _fetch_symbol_info(symbol: str) -> Dict[str, Any]:
+    info = mt5.symbol_info(symbol)
+    if info is None:
+        return {
+            "volume_min": None,
+            "volume_step": None,
+            "volume_max": None,
+            "digits": None,
+            "contract_size": None,
+            "tick_value": None,
+            "tick_size": None,
+            "point": None,
+            "spread_points": None,
+            "spread_price": None,
+            "stops_level_points": None,
+            "freeze_level_points": None,
+            "stops_level_price": None,
+            "freeze_level_price": None,
+        }
+    contract = getattr(info, "trade_contract_size", None) or getattr(info, "contract_size", None)
+    point = getattr(info, "point", None)
+    tick_value = getattr(info, "trade_tick_value", None)
+    if tick_value is None and contract is not None and point is not None:
+        try:
+            tick_value = float(contract) * float(point)
+        except Exception:
+            tick_value = None
+    tick_size = getattr(info, "trade_tick_size", None) or getattr(info, "tick_size", None) or point
+    spread_points = getattr(info, "spread", None)
+    stops_level_points = getattr(info, "trade_stops_level", None) or getattr(info, "stops_level", None)
+    freeze_level_points = getattr(info, "trade_freeze_level", None) or getattr(info, "freeze_level", None)
+    try:
+        spread_price = float(spread_points) * float(point) if spread_points is not None and point is not None else None
+    except Exception:
+        spread_price = None
+    try:
+        stops_level_price = float(stops_level_points) * float(point) if stops_level_points is not None and point is not None else None
+    except Exception:
+        stops_level_price = None
+    try:
+        freeze_level_price = float(freeze_level_points) * float(point) if freeze_level_points is not None and point is not None else None
+    except Exception:
+        freeze_level_price = None
+
+    return {
+        "volume_min": getattr(info, "volume_min", None) or getattr(info, "lot_min", None),
+        "volume_step": getattr(info, "volume_step", None) or getattr(info, "lot_step", None),
+        "volume_max": getattr(info, "volume_max", None) or getattr(info, "lot_max", None),
+        "digits": getattr(info, "digits", None),
+        "contract_size": float(contract) if contract is not None else None,
+        "tick_value": float(tick_value) if tick_value is not None else None,
+        "tick_size": float(tick_size) if tick_size is not None else None,
+        "point": float(point) if point is not None else None,
+        "spread_points": float(spread_points) if spread_points is not None else None,
+        "spread_price": float(spread_price) if spread_price is not None else None,
+        "stops_level_points": float(stops_level_points) if stops_level_points is not None else None,
+        "freeze_level_points": float(freeze_level_points) if freeze_level_points is not None else None,
+        "stops_level_price": float(stops_level_price) if stops_level_price is not None else None,
+        "freeze_level_price": float(freeze_level_price) if freeze_level_price is not None else None,
+    }
+
+
+def _fetch_historical_data(
+    symbols: List[str],
+    timeframe: str,
+    start_utc: datetime,
+    end_utc: datetime,
+    output_data_dir: str,
+) -> Tuple[Dict[str, pd.DataFrame], Dict[str, Dict[str, Any]]]:
+    tf_const = TIMEFRAME_MAP[timeframe]
+    data: Dict[str, pd.DataFrame] = {}
+    sym_info: Dict[str, Dict[str, Any]] = {}
+    os.makedirs(output_data_dir, exist_ok=True)
+
+    for symbol in symbols:
+        try:
+            try:
+                mt5.symbol_select(symbol, True)
+            except Exception:
+                pass
+            rates = mt5.copy_rates_range(symbol, tf_const, start_utc, end_utc)
+            if rates is None or len(rates) == 0:
+                logging.warning("No rates for %s in selected range", symbol)
+                continue
+            df = pd.DataFrame(rates)
+            if df.empty:
+                continue
+            df["time"] = pd.to_datetime(df["time"], unit="s", utc=True)
+            df = df.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
+            df = ensure_volume(df, symbol=symbol, engine=None)
+            req_cols = ["time", "open", "high", "low", "close", "tick_volume"]
+            if "volume" in df.columns:
+                req_cols.append("volume")
+            df = df[req_cols]
+            data[symbol] = df
+            sym_info[symbol] = _fetch_symbol_info(symbol)
+
+            out_csv = os.path.join(output_data_dir, f"{symbol}_{timeframe}.csv")
+            df.to_csv(out_csv, index=False)
+            logging.info("Fetched %s bars for %s (%s)", len(df), symbol, timeframe)
+        except Exception:
+            logging.exception("Failed fetching historical data for %s", symbol)
+    return data, sym_info
+
+
+def _build_symbol_frames(
+    symbols: List[str],
+    tf_cfg: Dict[str, Any],
+    start_utc: datetime,
+    end_utc: datetime,
+    output_data_dir: str,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], str]:
+    """Fetch symbol data for legacy single-TF mode or MTF mode.
+
+    Returns:
+      - symbol_frames: {symbol: {"df_entry","df_trend","df_confirm","entry_tf","trend_tf","confirm_tf","mtf_enabled"}}
+      - symbol_info: per-symbol broker metadata
+      - primary_timeframe: timeframe used for entry processing/timeline
+    """
+    mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
+    trend_tf = str(tf_cfg.get("trend_tf") or "H4").upper()
+    confirm_tf = str(tf_cfg.get("confirm_tf") or "H1").upper()
+    confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
+    entry_tf = str(tf_cfg.get("entry_tf") or "M15").upper()
+
+    if not mtf_enabled:
+        data_map, sym_info = _fetch_historical_data(
+            symbols=symbols,
+            timeframe=trend_tf,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            output_data_dir=output_data_dir,
+        )
+        symbol_frames: Dict[str, Dict[str, Any]] = {}
+        for symbol in symbols:
+            df = data_map.get(symbol)
+            if df is None or df.empty:
+                continue
+            symbol_frames[symbol] = {
+                "mtf_enabled": False,
+                "trend_tf": trend_tf,
+                "confirm_tf": confirm_tf,
+                "confirm_tf_enabled": False,
+                "entry_tf": trend_tf,
+                "df_trend": df,
+                "df_confirm": None,
+                "df_entry": df,
+            }
+        return symbol_frames, sym_info, trend_tf
+
+    timeframes_needed: List[str] = [trend_tf, entry_tf]
+    if confirm_enabled:
+        timeframes_needed.append(confirm_tf)
+    # Preserve order while removing duplicates.
+    unique_timeframes: List[str] = list(dict.fromkeys(timeframes_needed))
+
+    tf_data: Dict[str, Dict[str, pd.DataFrame]] = {}
+    merged_info: Dict[str, Dict[str, Any]] = {}
+    for tf in unique_timeframes:
+        data_map, sym_info = _fetch_historical_data(
+            symbols=symbols,
+            timeframe=tf,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            output_data_dir=output_data_dir,
+        )
+        tf_data[tf] = data_map
+        for symbol, info in sym_info.items():
+            if symbol not in merged_info:
+                merged_info[symbol] = info
+
+    symbol_frames = {}
+    for symbol in symbols:
+        df_trend = tf_data.get(trend_tf, {}).get(symbol)
+        df_entry = tf_data.get(entry_tf, {}).get(symbol)
+        if df_trend is None or df_trend.empty or df_entry is None or df_entry.empty:
+            continue
+        df_confirm = None
+        if confirm_enabled:
+            df_confirm = tf_data.get(confirm_tf, {}).get(symbol)
+            if df_confirm is None or df_confirm.empty:
+                continue
+        # MTF mapping: entry structure confirmation + trend alignment.
+        df_entry_aligned = compute_entry_structure_df(df_entry)
+        df_entry_aligned = attach_trend_state(
+            df_entry_aligned,
+            df_trend,
+            df_confirm=df_confirm,
+            confirm_tf_enabled=confirm_enabled,
+        )
+        symbol_frames[symbol] = {
+            "mtf_enabled": True,
+            "trend_tf": trend_tf,
+            "confirm_tf": confirm_tf,
+            "confirm_tf_enabled": confirm_enabled,
+            "entry_tf": entry_tf,
+            "df_trend": df_trend,
+            "df_confirm": df_confirm,
+            "df_entry": df_entry_aligned,
+        }
+
+    return symbol_frames, merged_info, entry_tf
+
+
+def _build_drawdown_stats(equity_curve: pd.DataFrame) -> Dict[str, Any]:
+    if equity_curve is None or equity_curve.empty:
+        return {
+            "max_drawdown_abs": 0.0,
+            "max_drawdown_pct": 0.0,
+            "max_drawdown_start": None,
+            "max_drawdown_end": None,
+        }
+    eq = equity_curve["equity"].astype(float)
+    peak = eq.cummax()
+    dd = eq - peak
+    dd_pct = dd / peak.replace(0, pd.NA)
+    min_idx = int(dd.idxmin())
+    max_dd_abs = float(dd.iloc[min_idx])
+    max_dd_pct = float(dd_pct.iloc[min_idx]) if pd.notna(dd_pct.iloc[min_idx]) else 0.0
+    pre = peak.iloc[: min_idx + 1]
+    peak_val = float(pre.max())
+    start_idx = int(pre[pre == peak_val].index[0]) if not pre.empty else min_idx
+    return {
+        "max_drawdown_abs": abs(max_dd_abs),
+        "max_drawdown_pct": abs(max_dd_pct) * 100.0,
+        "max_drawdown_start": _to_iso(equity_curve.iloc[start_idx]["time"]),
+        "max_drawdown_end": _to_iso(equity_curve.iloc[min_idx]["time"]),
+    }
+
+
+def _streaks(pnls: List[float]) -> Dict[str, int]:
+    max_win = 0
+    max_loss = 0
+    cur_win = 0
+    cur_loss = 0
+    for p in pnls:
+        if p > 0:
+            cur_win += 1
+            cur_loss = 0
+        elif p < 0:
+            cur_loss += 1
+            cur_win = 0
+        else:
+            cur_win = 0
+            cur_loss = 0
+        max_win = max(max_win, cur_win)
+        max_loss = max(max_loss, cur_loss)
+    return {"max_consecutive_wins": max_win, "max_consecutive_losses": max_loss}
+
+
+def _build_report(
+    trades_df: pd.DataFrame,
+    equity_curve_df: pd.DataFrame,
+    cfg: Dict[str, Any],
+    runtime_stats: Dict[str, Any],
+    run_meta: Dict[str, Any],
+) -> Dict[str, Any]:
+    if trades_df is None:
+        trades_df = pd.DataFrame()
+    closed = trades_df.copy()
+
+    total = int(len(closed))
+    wins = int((closed["net_pnl"] > 0).sum()) if total else 0
+    losses = int((closed["net_pnl"] < 0).sum()) if total else 0
+    breakeven = int((closed["net_pnl"] == 0).sum()) if total else 0
+    gross_profit = float(closed.loc[closed["net_pnl"] > 0, "net_pnl"].sum()) if total else 0.0
+    gross_loss = float(closed.loc[closed["net_pnl"] < 0, "net_pnl"].sum()) if total else 0.0
+    net_profit = float(closed["net_pnl"].sum()) if total else 0.0
+    profit_factor = (gross_profit / abs(gross_loss)) if gross_loss < 0 else None
+    win_rate = (wins / total * 100.0) if total else 0.0
+    avg_trade = (net_profit / total) if total else 0.0
+    avg_win = float(closed.loc[closed["net_pnl"] > 0, "net_pnl"].mean()) if wins else 0.0
+    avg_loss = float(closed.loc[closed["net_pnl"] < 0, "net_pnl"].mean()) if losses else 0.0
+    expectancy = avg_trade
+    rr_mean = float(closed["rr_realized"].dropna().mean()) if total and "rr_realized" in closed.columns else 0.0
+
+    durations = closed["duration_hours"].astype(float) if total else pd.Series([], dtype=float)
+    duration_stats = {
+        "avg_hours": float(durations.mean()) if total else 0.0,
+        "median_hours": float(durations.median()) if total else 0.0,
+        "min_hours": float(durations.min()) if total else 0.0,
+        "max_hours": float(durations.max()) if total else 0.0,
+        "p90_hours": float(durations.quantile(0.9)) if total else 0.0,
+    }
+
+    streak_stats = _streaks(list(closed["net_pnl"].astype(float))) if total else {"max_consecutive_wins": 0, "max_consecutive_losses": 0}
+    drawdown_stats = _build_drawdown_stats(equity_curve_df)
+
+    symbol_perf = []
+    if total:
+        grouped = closed.groupby("symbol")
+        for symbol, g in grouped:
+            s_total = int(len(g))
+            s_wins = int((g["net_pnl"] > 0).sum())
+            s_losses = int((g["net_pnl"] < 0).sum())
+            s_net = float(g["net_pnl"].sum())
+            s_gp = float(g.loc[g["net_pnl"] > 0, "net_pnl"].sum())
+            s_gl = float(g.loc[g["net_pnl"] < 0, "net_pnl"].sum())
+            s_pf = (s_gp / abs(s_gl)) if s_gl < 0 else None
+            symbol_perf.append(
+                {
+                    "symbol": symbol,
+                    "trades": s_total,
+                    "wins": s_wins,
+                    "losses": s_losses,
+                    "win_rate_pct": (s_wins / s_total * 100.0) if s_total else 0.0,
+                    "net_pnl": s_net,
+                    "gross_profit": s_gp,
+                    "gross_loss": s_gl,
+                    "profit_factor": s_pf,
+                    "avg_pnl": float(g["net_pnl"].mean()) if s_total else 0.0,
+                    "avg_duration_hours": float(g["duration_hours"].mean()) if s_total else 0.0,
+                    "avg_rr_realized": float(g["rr_realized"].dropna().mean()) if s_total else 0.0,
+                    "total_volume_closed": float(g["volume_closed_total"].sum()) if "volume_closed_total" in g else 0.0,
+                }
+            )
+        symbol_perf = sorted(symbol_perf, key=lambda x: x["net_pnl"], reverse=True)
+
+    exit_reason_counts = {}
+    if total and "exit_reason" in closed.columns:
+        counts = closed["exit_reason"].value_counts(dropna=False)
+        exit_reason_counts = {str(k): int(v) for k, v in counts.items()}
+    avg_rr_by_exit_reason: Dict[str, float] = {}
+    if total and "exit_reason" in closed.columns and "rr_realized" in closed.columns:
+        rr_grp = closed.groupby("exit_reason")["rr_realized"].mean()
+        avg_rr_by_exit_reason = {
+            str(k): float(v)
+            for k, v in rr_grp.items()
+            if pd.notna(v)
+        }
+
+    exits_due_to_be = 0
+    exits_due_to_trailing = 0
+    if total and "exit_reason" in closed.columns:
+        sl_like = closed["exit_reason"].astype(str).isin({"stop_loss", "sl_and_tp_hit_sl_first"})
+        trail_col = closed["trail_updates_count"].astype(int) if "trail_updates_count" in closed.columns else pd.Series([0] * total)
+        be_col = closed["breakeven_applied"].astype(bool) if "breakeven_applied" in closed.columns else pd.Series([False] * total)
+        be_updates_col = closed["be_updates_count"].astype(int) if "be_updates_count" in closed.columns else pd.Series([0] * total)
+        exits_due_to_trailing = int((sl_like & (trail_col > 0)).sum())
+        exits_due_to_be = int((sl_like & (trail_col <= 0) & (be_col | (be_updates_col > 0))).sum())
+
+    volume_mismatch = 0
+    if total:
+        diff = (closed["volume_initial"].astype(float) - closed["volume_closed_total"].astype(float)).abs()
+        volume_mismatch = int((diff > 1e-8).sum())
+
+    management = {
+        "trades_with_partial": int((closed["partial_events_count"].astype(int) > 0).sum()) if total else 0,
+        "total_partial_events": int(closed["partial_events_count"].astype(int).sum()) if total else 0,
+        "total_trailing_updates": int(closed["trail_updates_count"].astype(int).sum()) if total else 0,
+        "total_be_updates": int(closed["be_updates_count"].astype(int).sum()) if total and "be_updates_count" in closed.columns else 0,
+        "trades_with_breakeven": int(closed["breakeven_applied"].astype(bool).sum()) if total else 0,
+        "total_sltp_modifications": int(closed["sltp_modifications"].astype(int).sum()) if total else 0,
+        "volume_integrity_mismatches": volume_mismatch,
+        "volume_integrity_ok": volume_mismatch == 0,
+        "exits_due_to_be": exits_due_to_be,
+        "exits_due_to_trailing": exits_due_to_trailing,
+    }
+
+    risk_section = {
+        "configured_risk_percent": float(runtime_stats.get("risk_percent", 0.0)),
+        "configured_max_open_trades": int(runtime_stats.get("max_open_trades", 0)),
+        "max_open_positions_observed": int(runtime_stats.get("max_open_positions_observed", 0)),
+        "max_open_limit_breached": bool(runtime_stats.get("max_open_positions_observed", 0) > runtime_stats.get("max_open_trades", 0)),
+        "duplicate_signal_blocks": int(runtime_stats.get("duplicate_signal_blocks", 0)),
+        "max_open_blocks": int(runtime_stats.get("max_open_blocks", 0)),
+    }
+
+    summary = {
+        "initial_balance": float(run_meta.get("initial_balance", 0.0)),
+        "final_balance": float(run_meta.get("final_balance", 0.0)),
+        "net_profit": net_profit,
+        "net_profit_pct": ((float(run_meta.get("final_balance", 0.0)) - float(run_meta.get("initial_balance", 0.0))) / float(run_meta.get("initial_balance", 1.0)) * 100.0)
+        if float(run_meta.get("initial_balance", 0.0)) > 0
+        else 0.0,
+        "total_trades": total,
+        "wins": wins,
+        "losses": losses,
+        "breakeven": breakeven,
+        "win_rate_pct": win_rate,
+        "gross_profit": gross_profit,
+        "gross_loss": gross_loss,
+        "profit_factor": profit_factor,
+        "expectancy_per_trade": expectancy,
+        "avg_trade_pnl": avg_trade,
+        "avg_win": avg_win,
+        "avg_loss": avg_loss,
+        "avg_rr_realized": rr_mean,
+    }
+
+    report = {
+        "run_metadata": run_meta,
+        "summary": summary,
+        "drawdown": drawdown_stats,
+        "durations": duration_stats,
+        "streaks": streak_stats,
+        "risk_controls": risk_section,
+        "management": management,
+        "runtime_flow_stats": runtime_stats,
+        "duplicate_signal_blocks_dedup": int(runtime_stats.get("duplicate_signal_blocks_dedup", 0) or 0),
+        "setups_invalidated_count": int(runtime_stats.get("setups_invalidated_count", 0) or 0),
+        "invalidation_reasons": dict(runtime_stats.get("invalidation_reasons", {}) or {}),
+        "spread_rejects_count": int(runtime_stats.get("spread_rejects_count", 0) or 0),
+        "spread_rejects_by_symbol": dict(runtime_stats.get("spread_rejects_by_symbol", {}) or {}),
+        "news_filter_unavailable_count": int(runtime_stats.get("news_filter_unavailable_count", 0) or 0),
+        "news_filter_blocks_count": int(runtime_stats.get("news_filter_blocks_count", 0) or 0),
+        "invalid_levels_reasons": dict(runtime_stats.get("invalid_levels_reasons", {}) or {}),
+        "risk_calc_reasons": dict(runtime_stats.get("risk_calc_reasons", {}) or {}),
+        "sizing_roundups_count": int(runtime_stats.get("sizing_roundups_count", 0) or 0),
+        "sizing_roundup_reasons": dict(runtime_stats.get("sizing_roundup_reasons", {}) or {}),
+        "exit_reason_counts": exit_reason_counts,
+        "exits_due_to_be": exits_due_to_be,
+        "exits_due_to_trailing": exits_due_to_trailing,
+        "trailing_updates_count": int(management.get("total_trailing_updates", 0) or 0),
+        "avg_rr_by_exit_reason": avg_rr_by_exit_reason,
+        "symbol_performance": symbol_perf,
+    }
+    return report
+
+
+def _serialize_trade_rows(trades: List[Dict[str, Any]]) -> pd.DataFrame:
+    rows: List[Dict[str, Any]] = []
+    for t in trades:
+        row = dict(t)
+        row["signal_time"] = _to_iso(row.get("signal_time"))
+        row["entry_time"] = _to_iso(row.get("entry_time"))
+        row["exit_time"] = _to_iso(row.get("exit_time"))
+        row["partial_events_json"] = json.dumps(
+            [
+                {
+                    "time": _to_iso(e.get("time")),
+                    "price": e.get("price"),
+                    "volume": e.get("volume"),
+                    "pnl": e.get("pnl"),
+                    "reason": e.get("reason"),
+                    "bar_index": e.get("bar_index"),
+                }
+                for e in (row.get("partial_events") or [])
+            ],
+            ensure_ascii=False,
+        )
+        row["close_events_json"] = json.dumps(
+            [
+                {
+                    "time": _to_iso(e.get("time")),
+                    "price": e.get("price"),
+                    "volume": e.get("volume"),
+                    "pnl": e.get("pnl"),
+                    "reason": e.get("reason"),
+                    "bar_index": e.get("bar_index"),
+                }
+                for e in (row.get("close_events") or [])
+            ],
+            ensure_ascii=False,
+        )
+        row.pop("partial_events", None)
+        row.pop("close_events", None)
+        rows.append(row)
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows)
+
+
+def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg = config_loader.config.load() or {}
+    tf_cfg = config_loader.resolve_timeframes(cfg)
+    if not bool(tf_cfg.get("mtf_enabled", False)):
+        if not args.timeframe:
+            args.timeframe = str(tf_cfg.get("trend_tf") or "H4")
+        args.timeframe = str(args.timeframe).upper()
+    else:
+        args.timeframe = str(tf_cfg.get("entry_tf") or "M15").upper()
+
+    symbols = args.symbols.split(",") if args.symbols else list(cfg.get("symbols", []))
+    symbols = [s.strip().upper() for s in symbols if str(s).strip()]
+    if not symbols:
+        raise RuntimeError("No symbols configured/provided for backtest.")
+
+    login, password, server = _resolve_mt5_credentials(cfg, base_dir=base_dir)
+    login_val = int(login) if str(login).isdigit() else login
+    if not mt5.initialize(login=login_val, password=password, server=server):
+        raise RuntimeError(f"MT5 initialize failed: {mt5.last_error()}")
+
+    try:
+        account = mt5.account_info()
+        account_balance = float(getattr(account, "balance", 0.0)) if account is not None else 0.0
+
+        end_utc = datetime.now(timezone.utc)
+        start_utc = end_utc - timedelta(days=int(args.months * 30))
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        output_root = args.output_dir or os.path.join(base_dir, "backtest", "output")
+        run_dir = os.path.join(output_root, run_id)
+        raw_data_dir = os.path.join(run_dir, "raw_data")
+        os.makedirs(run_dir, exist_ok=True)
+
+        fetch_tf_cfg = dict(tf_cfg)
+        if not bool(fetch_tf_cfg.get("mtf_enabled", False)):
+            fetch_tf_cfg["trend_tf"] = args.timeframe
+        mtf_enabled = bool(fetch_tf_cfg.get("mtf_enabled", False))
+        symbol_frames, sym_info, primary_timeframe = _build_symbol_frames(
+            symbols=symbols,
+            tf_cfg=fetch_tf_cfg,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            output_data_dir=raw_data_dir,
+        )
+        if not symbol_frames:
+            raise RuntimeError("No historical data fetched. Check symbols/connection.")
+
+        symbols = [s for s in symbols if s in symbol_frames]
+        if not symbols:
+            raise RuntimeError("No symbols with usable historical data.")
+
+        initial_balance = float(args.initial_balance) if args.initial_balance is not None else (account_balance if account_balance > 0 else 10000.0)
+        broker = BacktestBroker(symbol_info=sym_info, initial_balance=initial_balance)
+
+        risk_percent = _resolve_risk_percent(cfg)
+        max_open_trades = _resolve_max_open_trades(cfg)
+        try:
+            risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
+            max_lot_cap_cfg = float(risk_cfg.get("max_lot_cap", 1.0))
+            min_volume_policy_cfg = str(risk_cfg.get("min_volume_policy", "REJECT")).strip().upper()
+            max_risk_mult_rounding_cfg = float(risk_cfg.get("max_risk_multiplier_when_rounding", 1.2))
+            max_spread_cfg = float(risk_cfg.get("max_spread", 0.0))
+        except Exception:
+            max_lot_cap_cfg = 1.0
+            min_volume_policy_cfg = "REJECT"
+            max_risk_mult_rounding_cfg = 1.2
+            max_spread_cfg = 0.0
+        execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
+        trail_atr_multiplier = float(execution_cfg.get("trail_atr_multiplier", 0.2))
+        atr_window = int(execution_cfg.get("atr_window", 14))
+        partial_tp_pct = float(execution_cfg.get("partial_tp_pct", 0.5))
+        partial_rr = float(execution_cfg.get("partial_rr", 2.0))
+        be_enabled = bool(execution_cfg.get("be_enabled", True))
+        be_trigger_rr = float(execution_cfg.get("be_trigger_rr", 1.0))
+        be_offset_ticks = int(execution_cfg.get("be_offset_ticks", 0))
+        trailing_enabled = bool(execution_cfg.get("trailing_enabled", True))
+        trailing_start_rr = float(execution_cfg.get("trailing_start_rr", 0.0))
+        trailing_step_rr = float(execution_cfg.get("trailing_step_rr", 0.0))
+        strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+        dedup_enabled = bool(strategy_cfg.get("signal_dedup_enabled", False))
+        dedup_cooldown_bars = max(1, int(strategy_cfg.get("signal_dedup_cooldown_bars", 12)))
+        dedup_bucket_atr_mult = float(strategy_cfg.get("signal_dedup_atr_bucket_mult", 0.25))
+        setup_invalidation_enabled = bool(strategy_cfg.get("setup_invalidation_enabled", False))
+        setup_invalidation_move_atr_mult = float(strategy_cfg.get("setup_invalidation_move_atr_mult", 1.5))
+
+        time_index: Dict[datetime, List[Tuple[str, int]]] = {}
+        for symbol in symbols:
+            df = symbol_frames[symbol]["df_entry"]
+            for idx, t in enumerate(df["time"].tolist()):
+                py_t = t.to_pydatetime() if hasattr(t, "to_pydatetime") else t
+                if py_t.tzinfo is None:
+                    py_t = py_t.replace(tzinfo=timezone.utc)
+                time_index.setdefault(py_t, []).append((symbol, idx))
+        timeline = sorted(time_index.keys())
+        if not timeline:
+            raise RuntimeError("Timeline is empty after loading historical data.")
+
+        pending_orders: List[PendingOrder] = []
+        signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
+        last_close_by_symbol: Dict[str, float] = {}
+        equity_rows: List[Dict[str, Any]] = []
+        runtime_stats = {
+            "risk_percent": risk_percent,
+            "max_open_trades": max_open_trades,
+            "bars_processed": 0,
+            "signals_generated": 0,
+            "signals_scheduled": 0,
+            "duplicate_signal_blocks": 0,
+            "duplicate_signal_blocks_dedup": 0,
+            "max_open_blocks": 0,
+            "orders_executed": 0,
+            "orders_skipped_invalid_levels": 0,
+            "orders_skipped_risk_calc": 0,
+            "invalid_levels_reasons": {},
+            "risk_calc_reasons": {},
+            "sizing_roundups_count": 0,
+            "sizing_roundup_reasons": {},
+            "orders_skipped_duplicate_open": 0,
+            "orders_skipped_max_open": 0,
+            "orders_skipped_no_next_bar": 0,
+            "setups_invalidated_count": 0,
+            "invalidation_reasons": {},
+            "spread_rejects_count": 0,
+            "spread_rejects_by_symbol": {},
+            "news_filter_unavailable_count": 0,
+            "news_filter_blocks_count": 0,
+            "sweep_candidates_found": 0,
+            "sweep_candidates_buy_found": 0,
+            "sweep_candidates_sell_found": 0,
+            "sweep_candidates_rejected_reason": {},
+        }
+
+        for bar_time in timeline:
+            bars = sorted(time_index.get(bar_time, []), key=lambda x: x[0])
+            for symbol, idx in bars:
+                bundle = symbol_frames[symbol]
+                df = bundle["df_entry"]
+                bar = df.iloc[idx]
+                open_price = float(bar["open"])
+                atr_for_setup_invalidation = atr_from_frame(df.iloc[: idx + 1], period=atr_window)
+                trend_state_now = str(bar.get("trend_state", "NEUTRAL")).strip().upper()
+                due = [o for o in pending_orders if o.symbol == symbol and o.execute_time == bar_time]
+                if not due:
+                    continue
+                for order in due:
+                    side = order.side.upper()
+                    inv_reason = get_setup_invalidation_reason(
+                        direction=side,
+                        setup_entry=float(order.signal_entry),
+                        current_price=float(open_price),
+                        atr_value=float(atr_for_setup_invalidation),
+                        max_move_atr_mult=float(setup_invalidation_move_atr_mult),
+                        trend_state=trend_state_now,
+                        mtf_enabled=bool(mtf_enabled),
+                        enabled=bool(setup_invalidation_enabled),
+                    )
+                    if inv_reason:
+                        runtime_stats["setups_invalidated_count"] += 1
+                        inv_hist = runtime_stats.get("invalidation_reasons", {})
+                        inv_hist[str(inv_reason)] = int(inv_hist.get(str(inv_reason), 0)) + 1
+                        runtime_stats["invalidation_reasons"] = inv_hist
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "SETUP_INVALIDATED",
+                                "event_type": "SETUP_INVALIDATED",
+                                "reason": str(inv_reason),
+                                "key": str(order.signal_key),
+                                "cooldown_remaining": 0,
+                                "direction": side,
+                                "signal_time": _to_iso(order.signal_time),
+                                "execute_time": _to_iso(order.execute_time),
+                            }
+                        )
+                        continue
+                    if len(broker.open_positions) >= max_open_trades:
+                        runtime_stats["orders_skipped_max_open"] += 1
+                        continue
+                    if broker.check_open_position_side(symbol, order.side):
+                        runtime_stats["orders_skipped_duplicate_open"] += 1
+                        continue
+
+                    sl = float(order.signal_sl)
+                    rr = float(order.rr_ratio) if order.rr_ratio and order.rr_ratio > 0 else 2.0
+                    sym_meta = broker.get_symbol_info(symbol) or {}
+                    tick_size = sym_meta.get("tick_size") or sym_meta.get("point")
+                    point = sym_meta.get("point")
+                    try:
+                        risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
+                        min_stop_points_cfg = int(risk_cfg.get("min_stop_points", 10))
+                    except Exception:
+                        min_stop_points_cfg = 10
+                    try:
+                        cfg_min_stop_price = (float(point) * float(min_stop_points_cfg)) if point is not None else None
+                    except Exception:
+                        cfg_min_stop_price = None
+                    broker_stop_price = sym_meta.get("stops_level_price")
+                    freeze_level_price = sym_meta.get("freeze_level_price")
+                    spread_price = sym_meta.get("spread_price")
+                    min_stop_distance = None
+                    if cfg_min_stop_price is not None and broker_stop_price is not None:
+                        min_stop_distance = max(float(cfg_min_stop_price), float(broker_stop_price))
+                    elif cfg_min_stop_price is not None:
+                        min_stop_distance = float(cfg_min_stop_price)
+                    elif broker_stop_price is not None:
+                        min_stop_distance = float(broker_stop_price)
+                    if side == "BUY":
+                        risk_dist = abs(open_price - sl)
+                        tp = open_price + (risk_dist * rr)
+                    else:
+                        risk_dist = abs(sl - open_price)
+                        tp = open_price - (risk_dist * rr)
+
+                    is_levels_ok, levels_reason, norm_sl, norm_tp = validate_levels(
+                        symbol=symbol,
+                        direction=side,
+                        entry_price=open_price,
+                        sl=sl,
+                        tp=tp,
+                        spread=spread_price,
+                        tick_size=tick_size,
+                        min_stop_distance=min_stop_distance,
+                        freeze_level=freeze_level_price,
+                        max_spread=max_spread_cfg if max_spread_cfg > 0 else None,
+                    )
+                    if not is_levels_ok:
+                        runtime_stats["orders_skipped_invalid_levels"] += 1
+                        hist = runtime_stats.get("invalid_levels_reasons", {})
+                        hist[str(levels_reason)] = int(hist.get(str(levels_reason), 0)) + 1
+                        runtime_stats["invalid_levels_reasons"] = hist
+                        if str(levels_reason) == "SPREAD_TOO_HIGH":
+                            runtime_stats["spread_rejects_count"] = int(runtime_stats.get("spread_rejects_count", 0)) + 1
+                            sp_hist = runtime_stats.get("spread_rejects_by_symbol", {})
+                            sp_hist[str(symbol)] = int(sp_hist.get(str(symbol), 0)) + 1
+                            runtime_stats["spread_rejects_by_symbol"] = sp_hist
+                        continue
+                    sl = float(norm_sl) if norm_sl is not None else sl
+                    tp = float(norm_tp) if norm_tp is not None else tp
+                    risk_dist = abs(open_price - sl) if side == "BUY" else abs(sl - open_price)
+
+                    try:
+                        tv = sym_meta.get("tick_value")
+                        ts = float(tick_size) if tick_size is not None else None
+                        sl_distance = (float(risk_dist) / ts) if ts is not None and ts > 0 else float(risk_dist)
+                    except Exception:
+                        sl_distance = float(risk_dist)
+                    min_vol = sym_meta.get("volume_min")
+                    max_vol_broker = sym_meta.get("volume_max")
+                    max_vol_effective = max_lot_cap_cfg
+                    try:
+                        if max_vol_broker is not None and float(max_vol_broker) > 0:
+                            max_vol_effective = min(float(max_vol_broker), float(max_lot_cap_cfg))
+                    except Exception:
+                        max_vol_effective = max_lot_cap_cfg
+                    is_vol_ok, vol_reason, vol = compute_volume(
+                        symbol=symbol,
+                        risk_pct=risk_percent,
+                        sl_distance=sl_distance,
+                        tick_value=sym_meta.get("tick_value"),
+                        min_volume=min_vol,
+                        max_volume=max_vol_effective,
+                        volume_step=sym_meta.get("volume_step"),
+                        free_margin=broker.get_account_balance(),
+                        account_balance=broker.get_account_balance(),
+                        min_volume_policy=min_volume_policy_cfg,
+                        max_risk_multiplier_when_rounding=max_risk_mult_rounding_cfg,
+                    )
+                    if str(vol_reason) in (
+                        ROUNDED_TO_MIN_VOLUME,
+                        MIN_VOLUME_EXCEEDS_RISK_CAP,
+                        VOLUME_BELOW_MIN,
+                    ):
+                        roundup_hist = runtime_stats.get("sizing_roundup_reasons", {})
+                        roundup_hist[str(vol_reason)] = int(roundup_hist.get(str(vol_reason), 0)) + 1
+                        runtime_stats["sizing_roundup_reasons"] = roundup_hist
+                    if is_vol_ok and str(vol_reason) == ROUNDED_TO_MIN_VOLUME:
+                        runtime_stats["sizing_roundups_count"] += 1
+                    if (not is_vol_ok) or vol is None or float(vol) <= 0:
+                        runtime_stats["orders_skipped_risk_calc"] += 1
+                        hist = runtime_stats.get("risk_calc_reasons", {})
+                        hist[str(vol_reason)] = int(hist.get(str(vol_reason), 0)) + 1
+                        runtime_stats["risk_calc_reasons"] = hist
+                        continue
+                    res = broker.open_trade(
+                        symbol=symbol,
+                        side=side,
+                        entry_price=open_price,
+                        volume=float(vol),
+                        sl=sl,
+                        tp=float(tp),
+                        signal_time=order.signal_time,
+                        entry_time=bar_time,
+                        risk_percent=risk_percent,
+                        confidence=order.confidence,
+                        source_bar_index=order.source_bar_index,
+                    )
+                    if res.get("success"):
+                        runtime_stats["orders_executed"] += 1
+                pending_orders = [o for o in pending_orders if not (o.symbol == symbol and o.execute_time == bar_time)]
+
+            for symbol, idx in bars:
+                bundle = symbol_frames[symbol]
+                df = bundle["df_entry"]
+                bar = df.iloc[idx]
+                runtime_stats["bars_processed"] += 1
+                bar_close = float(bar["close"])
+                last_close_by_symbol[symbol] = bar_close
+
+                broker.process_bar(symbol=symbol, bar=bar, bar_time=bar_time, bar_index=idx)
+
+                hist = df.iloc[: idx + 1].copy()
+                broker.set_bar_context(symbol=symbol, bar_time=bar_time, close_price=bar_close, bar_index=idx)
+                sym_positions_before = {
+                    p["ticket"]: {"sl": p.get("sl"), "tp": p.get("tp")}
+                    for p in broker.get_open_positions(symbol=symbol)
+                }
+                if sym_positions_before:
+                    guardian_positions: List[Dict[str, Any]] = []
+                    for p in broker.get_open_positions(symbol=symbol):
+                        guardian_positions.append(
+                            {
+                                "symbol": p.get("symbol"),
+                                "type": str(p.get("type", "")).lower(),
+                                "entry": p.get("entry_price"),
+                                "sl": p.get("sl"),
+                                "tp": p.get("tp"),
+                                "initial_sl": p.get("initial_sl"),
+                                "position_ticket": p.get("ticket"),
+                                "volume": p.get("volume_open"),
+                                "partial_taken": p.get("partial_taken", False),
+                                "_tm_initial_risk": p.get("_tm_initial_risk"),
+                                "_tm_last_sl_update_bar": p.get("_tm_last_sl_update_bar"),
+                                "_tm_last_trailing_step": p.get("_tm_last_trailing_step"),
+                                "_tm_last_sl_update_reason": p.get("_tm_last_sl_update_reason"),
+                            }
+                        )
+                    sym_meta_for_guardian = broker.get_symbol_info(symbol) or {}
+                    tick_size_for_guardian = sym_meta_for_guardian.get("tick_size") or sym_meta_for_guardian.get("point")
+                    updated = manage_open_positions(
+                        guardian_positions,
+                        hist,
+                        trail_atr_multiplier=trail_atr_multiplier,
+                        atr_window=atr_window,
+                        engine=broker,
+                        partial_tp_pct=partial_tp_pct,
+                        partial_rr=partial_rr,
+                        be_enabled=be_enabled,
+                        be_trigger_rr=be_trigger_rr,
+                        be_offset_ticks=be_offset_ticks,
+                        trailing_enabled=trailing_enabled,
+                        trailing_start_rr=trailing_start_rr,
+                        trailing_step_rr=trailing_step_rr,
+                        tick_size=tick_size_for_guardian,
+                    )
+                    for up in updated:
+                        ticket = str(up.get("position_ticket"))
+                        if ticket not in broker.open_positions:
+                            continue
+                        old = sym_positions_before.get(ticket, {})
+                        new_sl = up.get("sl")
+                        new_tp = up.get("tp")
+                        if old.get("sl") != new_sl or old.get("tp") != new_tp:
+                            broker.modify_position(
+                                int(ticket),
+                                sl=new_sl,
+                                tp=new_tp,
+                                reason=up.get("_tm_last_sl_update_reason"),
+                            )
+                        broker.open_positions[ticket]["partial_taken"] = bool(
+                            up.get("partial_taken", broker.open_positions[ticket].get("partial_taken", False))
+                        )
+                        broker.open_positions[ticket]["_tm_initial_risk"] = up.get(
+                            "_tm_initial_risk", broker.open_positions[ticket].get("_tm_initial_risk")
+                        )
+                        broker.open_positions[ticket]["_tm_last_sl_update_bar"] = up.get(
+                            "_tm_last_sl_update_bar", broker.open_positions[ticket].get("_tm_last_sl_update_bar")
+                        )
+                        broker.open_positions[ticket]["_tm_last_trailing_step"] = up.get(
+                            "_tm_last_trailing_step", broker.open_positions[ticket].get("_tm_last_trailing_step")
+                        )
+                        broker.open_positions[ticket]["_tm_last_sl_update_reason"] = up.get(
+                            "_tm_last_sl_update_reason", broker.open_positions[ticket].get("_tm_last_sl_update_reason")
+                        )
+
+                if idx < 50:
+                    continue
+                hist = ensure_volume(hist, symbol=symbol, engine=None)
+                pipeline_frames = {
+                    "df_entry": hist,
+                    "df_trend": bundle.get("df_trend"),
+                    "df_confirm": bundle.get("df_confirm"),
+                }
+                _ = pipeline_frames
+                signals = generate_signals(symbol, hist)
+                try:
+                    news_diag = getattr(signal_generator_mod, "LAST_NEWS_FILTER_STATUS", {}) or {}
+                    if isinstance(news_diag, dict):
+                        if bool(news_diag.get("unavailable", False)):
+                            runtime_stats["news_filter_unavailable_count"] = int(
+                                runtime_stats.get("news_filter_unavailable_count", 0)
+                            ) + 1
+                        if bool(news_diag.get("blocked", False)):
+                            runtime_stats["news_filter_blocks_count"] = int(
+                                runtime_stats.get("news_filter_blocks_count", 0)
+                            ) + 1
+                except Exception:
+                    pass
+                try:
+                    sweep_diag = getattr(signal_generator_mod, "LAST_SWEEP_DIAGNOSTICS", {}) or {}
+                    for side_key in ("buy", "sell"):
+                        side_diag = sweep_diag.get(side_key, {}) if isinstance(sweep_diag, dict) else {}
+                        counters = side_diag.get("counters", {}) if isinstance(side_diag, dict) else {}
+                        rejected = side_diag.get("rejected_reasons", {}) if isinstance(side_diag, dict) else {}
+                        found = int(counters.get("sweep_candidates_found", 0) or 0)
+                        runtime_stats["sweep_candidates_found"] += found
+                        if side_key == "buy":
+                            runtime_stats["sweep_candidates_buy_found"] += found
+                        else:
+                            runtime_stats["sweep_candidates_sell_found"] += found
+                        if isinstance(rejected, dict):
+                            histo = runtime_stats.get("sweep_candidates_rejected_reason", {})
+                            for code, val in rejected.items():
+                                try:
+                                    histo[str(code)] = int(histo.get(str(code), 0)) + int(val or 0)
+                                except Exception:
+                                    continue
+                            runtime_stats["sweep_candidates_rejected_reason"] = histo
+                except Exception:
+                    pass
+                signals = filter_signals_by_trend(signals, hist, mtf_enabled=mtf_enabled)
+                entry_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
+                atr_for_dedup = atr_from_frame(hist, period=atr_window)
+                dedup_state = signal_dedup_state_by_symbol.setdefault(symbol, {})
+                signals, dedup_blocked = apply_signal_dedup(
+                    signals,
+                    symbol=symbol,
+                    entry_tf=entry_tf_for_symbol,
+                    current_bar_index=idx,
+                    atr_value=atr_for_dedup,
+                    state=dedup_state,
+                    enabled=bool(dedup_enabled),
+                    cooldown_bars=dedup_cooldown_bars,
+                    bucket_atr_mult=dedup_bucket_atr_mult,
+                )
+                if dedup_blocked:
+                    runtime_stats["duplicate_signal_blocks_dedup"] += int(len(dedup_blocked))
+                    for ev in dedup_blocked:
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "SIGNAL_DEDUP_BLOCK",
+                                "event_type": "SIGNAL_DEDUP_BLOCK",
+                                "reason": str(ev.get("reason")),
+                                "key": str(ev.get("key_str")),
+                                "cooldown_remaining": int(ev.get("cooldown_remaining", 0) or 0),
+                                "direction": str(getattr(ev.get("signal"), "direction", "")).upper(),
+                            }
+                        )
+                if not signals:
+                    continue
+                runtime_stats["signals_generated"] += len(signals)
+
+                for sig in signals:
+                    side = "BUY" if str(getattr(sig, "direction", "")).lower().startswith("b") else "SELL"
+                    if broker.check_open_position_side(symbol, side):
+                        runtime_stats["duplicate_signal_blocks"] += 1
+                        continue
+                    if any(o.symbol == symbol and o.side == side for o in pending_orders):
+                        runtime_stats["duplicate_signal_blocks"] += 1
+                        continue
+                    if (len(broker.open_positions) + len(pending_orders)) >= max_open_trades:
+                        runtime_stats["max_open_blocks"] += 1
+                        continue
+                    next_idx = idx + 1
+                    if next_idx >= len(df):
+                        runtime_stats["orders_skipped_no_next_bar"] += 1
+                        continue
+                    execute_time = df["time"].iat[next_idx]
+                    if hasattr(execute_time, "to_pydatetime"):
+                        execute_time = execute_time.to_pydatetime()
+                    if execute_time.tzinfo is None:
+                        execute_time = execute_time.replace(tzinfo=timezone.utc)
+
+                    sig_entry = float(getattr(sig, "entry_price", 0.0) or 0.0)
+                    sig_sl = float(getattr(sig, "sl", 0.0) or 0.0)
+                    sig_tp = float(getattr(sig, "tp", 0.0) or 0.0)
+                    if side == "BUY":
+                        denom = sig_entry - sig_sl
+                        numer = sig_tp - sig_entry
+                    else:
+                        denom = sig_sl - sig_entry
+                        numer = sig_entry - sig_tp
+                    rr_ratio = (numer / denom) if denom > 0 else 2.0
+                    if rr_ratio <= 0 or not math.isfinite(rr_ratio):
+                        rr_ratio = 2.0
+                    sig_key_tuple = make_signal_key(
+                        sig,
+                        symbol=symbol,
+                        entry_tf=entry_tf_for_symbol,
+                        atr_value=atr_for_dedup,
+                        bucket_atr_mult=dedup_bucket_atr_mult,
+                    )
+                    sig_key = serialize_signal_key(sig_key_tuple)
+                    setup_type = str(getattr(sig, "setup_type", "GENERIC") or "GENERIC").upper()
+                    setup_level_bucket = int(sig_key_tuple[-1])
+
+                    pending_orders.append(
+                        PendingOrder(
+                            symbol=symbol,
+                            side=side,
+                            signal_time=bar_time,
+                            execute_time=execute_time,
+                            signal_entry=sig_entry,
+                            signal_sl=sig_sl,
+                            signal_tp=sig_tp,
+                            rr_ratio=float(rr_ratio),
+                            confidence=float(getattr(sig, "confidence_score", 0.0) or 0.0),
+                            source_bar_index=idx,
+                            signal_key=sig_key,
+                            setup_type=setup_type,
+                            setup_level_bucket=setup_level_bucket,
+                        )
+                    )
+                    runtime_stats["signals_scheduled"] += 1
+
+            eq = broker.mark_to_market_equity(last_close_by_symbol)
+            equity_rows.append(
+                {
+                    "time": bar_time,
+                    "balance": float(broker.balance),
+                    "equity": float(eq),
+                    "open_positions": int(len(broker.open_positions)),
+                }
+            )
+
+        if timeline:
+            final_time = timeline[-1]
+            for pos in list(broker.open_positions.values()):
+                sym = pos.get("symbol")
+                mark = last_close_by_symbol.get(sym, float(pos.get("entry_price", 0.0)))
+                broker.close_position(
+                    position_ticket=int(pos["ticket"]),
+                    symbol=sym,
+                    volume=None,
+                    price=float(mark),
+                    close_time=final_time,
+                    reason="end_of_backtest",
+                    close_bar_index=int(pos.get("entry_bar_index", 0)),
+                )
+
+        runtime_stats["max_open_positions_observed"] = broker.max_open_positions_observed
+
+        trades_df = _serialize_trade_rows(broker.closed_trades)
+        if not trades_df.empty:
+            trades_df = trades_df.sort_values(by=["exit_time", "symbol", "ticket"]).reset_index(drop=True)
+        equity_df = pd.DataFrame(equity_rows)
+        if not equity_df.empty:
+            equity_df["time"] = pd.to_datetime(equity_df["time"], utc=True)
+            equity_df = equity_df.sort_values("time").reset_index(drop=True)
+
+        run_meta = {
+            "run_id": run_id,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "months": int(args.months),
+            "timeframe": primary_timeframe,
+            "mtf_enabled": bool(mtf_enabled),
+            "trend_tf": str(fetch_tf_cfg.get("trend_tf") or primary_timeframe).upper(),
+            "confirm_tf": str(fetch_tf_cfg.get("confirm_tf") or "H1").upper(),
+            "confirm_tf_enabled": bool(fetch_tf_cfg.get("confirm_tf_enabled", False)),
+            "entry_tf": str(
+                (fetch_tf_cfg.get("entry_tf") if bool(mtf_enabled) else primary_timeframe) or primary_timeframe
+            ).upper(),
+            "symbols_requested": symbols,
+            "symbols_with_data": list(symbol_frames.keys()),
+            "start_utc": start_utc.isoformat(),
+            "end_utc": end_utc.isoformat(),
+            "initial_balance": float(initial_balance),
+            "final_balance": float(broker.balance),
+            "open_positions_end": int(len(broker.open_positions)),
+            "account_balance_at_start_snapshot": float(account_balance),
+            "output_directory": run_dir,
+        }
+
+        report = _build_report(
+            trades_df=trades_df,
+            equity_curve_df=equity_df,
+            cfg=cfg,
+            runtime_stats=runtime_stats,
+            run_meta=run_meta,
+        )
+
+        trades_path = os.path.join(run_dir, "backtest_trades.csv")
+        report_path = os.path.join(run_dir, "backtest_report.json")
+        equity_path = os.path.join(run_dir, "equity_curve.csv")
+        symbol_path = os.path.join(run_dir, "symbol_performance.csv")
+        management_path = os.path.join(run_dir, "management_events.csv")
+        pending_path = os.path.join(run_dir, "pending_orders_remaining.json")
+
+        trades_df.to_csv(trades_path, index=False)
+        equity_df.to_csv(equity_path, index=False)
+        pd.DataFrame(report.get("symbol_performance", [])).to_csv(symbol_path, index=False)
+        pd.DataFrame(broker.management_events).to_csv(management_path, index=False)
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2, ensure_ascii=False, default=str)
+        with open(pending_path, "w", encoding="utf-8") as f:
+            json.dump(
+                [
+                    {
+                        "symbol": p.symbol,
+                        "side": p.side,
+                        "signal_time": _to_iso(p.signal_time),
+                        "execute_time": _to_iso(p.execute_time),
+                        "signal_entry": p.signal_entry,
+                        "signal_sl": p.signal_sl,
+                        "signal_tp": p.signal_tp,
+                        "rr_ratio": p.rr_ratio,
+                        "confidence": p.confidence,
+                        "source_bar_index": p.source_bar_index,
+                        "signal_key": p.signal_key,
+                        "setup_type": p.setup_type,
+                        "setup_level_bucket": p.setup_level_bucket,
+                    }
+                    for p in pending_orders
+                ],
+                f,
+                indent=2,
+                ensure_ascii=False,
+            )
+
+        return {
+            "report_path": report_path,
+            "trades_path": trades_path,
+            "equity_path": equity_path,
+            "symbol_path": symbol_path,
+            "management_path": management_path,
+            "summary": report.get("summary", {}),
+            "run_dir": run_dir,
+        }
+    finally:
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="TomcatBot real-data MT5 backtest runner")
+    parser.add_argument("--months", type=int, default=3, help="How many months of historical data to fetch (default: 3)")
+    parser.add_argument("--timeframe", type=str, default=None, choices=sorted(TIMEFRAME_MAP.keys()), help="Backtest timeframe")
+    parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols override (default: config symbols)")
+    parser.add_argument("--initial-balance", type=float, default=None, help="Optional initial balance override")
+    parser.add_argument("--output-dir", type=str, default="", help="Output directory root (default: backtest/output)")
+    parser.add_argument("--log-level", type=str, default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    lvl = getattr(logging, str(args.log_level).upper(), logging.INFO)
+    logging.basicConfig(level=lvl, format="[%(asctime)s] %(levelname)s: %(message)s")
+    result = run_backtest(args)
+    summary = result.get("summary", {})
+    print("Backtest completed.")
+    print(f"Run directory: {result.get('run_dir')}")
+    print(f"Report: {result.get('report_path')}")
+    print(f"Trades: {result.get('trades_path')}")
+    print(f"Total trades: {summary.get('total_trades')}")
+    print(f"Win rate: {summary.get('win_rate_pct')}")
+    print(f"Net profit: {summary.get('net_profit')}")
+    print(f"Final balance: {summary.get('final_balance')}")
+
+
+if __name__ == "__main__":
+    main()

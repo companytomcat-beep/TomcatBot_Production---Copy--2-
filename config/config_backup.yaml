@@ -9,6 +9,8 @@ risk:
   max_lot_cap: 1.0
   max_spread: 0.4
   min_stop_points: 10
+  min_volume_policy: REJECT
+  max_risk_multiplier_when_rounding: 1.2
 symbols:
 - XAUUSD
 - EURUSD
@@ -35,6 +37,11 @@ symbols:
 strategy:
   atr_window: 14
   swing_window: 5
+  mtf_enabled: false
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: false
+  entry_tf: M15
   session_times:
     london:
     - 7

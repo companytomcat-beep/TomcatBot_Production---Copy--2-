@@ -14,7 +14,7 @@ import threading
 import argparse
 import logging
 import uuid
-from typing import Optional, Any, List
+from typing import Optional, Any, List, Dict, Tuple
 from datetime import datetime, timezone
 
 # Production imports
@@ -22,6 +22,10 @@ from datetime import datetime, timezone
 from database_manager import DatabaseManager
 from utils import NullEngine, NullDatabase
 from core import config_loader
+from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
+from core.order_validation import validate_levels
+from core.position_sizing import compute_volume
+from core.signal_dedup import apply_signal_dedup, atr_from_frame
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
@@ -29,7 +33,6 @@ from market_fetcher import ensure_volume, is_data_fresh
 
 # Dry-run executor and risk manager
 from execution_layer.dry_order_executor import execute_dry_order
-from execution_layer import risk_manager as risk_manager
 
 # ============================================================================
 # MODULE-LEVEL GLOBALS (required for graceful shutdown)
@@ -44,6 +47,32 @@ shutdown_flag = False
 once_mode = False
 _ctrlc_count = 0
 _last_daily_report_date: Optional[datetime] = None
+_signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
+
+
+def _resolve_scan_timeframe(cfg: dict) -> str:
+    try:
+        tf_cfg = config_loader.resolve_timeframes(cfg)
+        return str(tf_cfg.get("trend_tf") or "H4").upper()
+    except Exception:
+        return "H4"
+
+
+def _timeframe_minutes(tf: str) -> int:
+    try:
+        key = str(tf).upper()
+    except Exception:
+        return 240
+    mapping = {
+        "M1": 1,
+        "M5": 5,
+        "M15": 15,
+        "M30": 30,
+        "H1": 60,
+        "H4": 240,
+        "D1": 1440,
+    }
+    return int(mapping.get(key, 240))
 
 
 def trim_log(log_path: str, max_lines: int = 10000) -> None:
@@ -139,11 +168,23 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             enforce_data_freshness = bool(exec_cfg.get('enforce_data_freshness', True))
             risk_percent_cfg = _resolve_risk_percent(cfg_local)
             max_open_trades = _resolve_max_open_trades(cfg_local)
+            scan_tf = _resolve_scan_timeframe(cfg_local)
+            mtf_enabled = bool(config_loader.resolve_timeframes(cfg_local).get("mtf_enabled", False))
+            strategy_cfg = cfg_local.get('strategy', {}) if isinstance(cfg_local, dict) else {}
+            dedup_enabled = bool(strategy_cfg.get('signal_dedup_enabled', False))
+            dedup_cooldown_bars = max(1, int(strategy_cfg.get('signal_dedup_cooldown_bars', 12)))
+            dedup_bucket_atr_mult = float(strategy_cfg.get('signal_dedup_atr_bucket_mult', 0.25))
         except Exception:
+            cfg_local = {}
             dry_mode = True
             enforce_data_freshness = True
             risk_percent_cfg = 1.0
             max_open_trades = 5
+            scan_tf = "H4"
+            mtf_enabled = False
+            dedup_enabled = False
+            dedup_cooldown_bars = 12
+            dedup_bucket_atr_mult = 0.25
 
         if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
             try:
@@ -167,27 +208,25 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     logging.info('[EXEC] Pruned %d stale local trade(s) before scanning', len(stale))
             except Exception:
                 logging.exception('[EXEC] Failed pre-scan sync with broker open positions')
-        import pandas as pd
-        
         for symbol in symbols:
             try:
                 if verbose:
                     logging.info('[SCAN] Analyzing %s', symbol)
-                
-                if engine_obj and hasattr(engine_obj, 'fetch_symbol_data'):
-                    df = engine_obj.fetch_symbol_data(symbol, 'H4')
-                else:
-                    import os
-                    csv_path = os.path.join(BASE_DIR, 'data_history', f'{symbol}_H4.csv')
-                    if os.path.exists(csv_path):
-                        df = pd.read_csv(csv_path)
-                        if 'time' in df.columns:
-                            df['time'] = pd.to_datetime(df['time'])
-                            df.set_index('time', inplace=True)
-                    else:
-                        df = None
-                
-                if df is not None and len(df) > 0:
+
+                bundle = load_symbol_mtf_data(BASE_DIR, symbol, engine_obj, cfg_local)
+                df_entry = bundle.get('df_entry')
+                df_trend = bundle.get('df_trend')
+                df_confirm = bundle.get('df_confirm')
+                primary_tf = str(bundle.get('primary_tf') or scan_tf).upper()
+                pipeline_frames = {
+                    'df_entry': df_entry,
+                    'df_trend': df_trend,
+                    'df_confirm': df_confirm,
+                }
+                _ = pipeline_frames
+
+                if df_entry is not None and len(df_entry) > 0:
+                    df = df_entry
                     try:
                         df = ensure_volume(df, symbol=symbol, engine=engine_obj)
                     except Exception:
@@ -195,14 +234,31 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                     if enforce_data_freshness:
                         try:
-                            # H4 scan cadence -> 240 minute candle period
-                            if not is_data_fresh(df, period_minutes=240):
+                            period_minutes = _timeframe_minutes(primary_tf)
+                            if not is_data_fresh(df, period_minutes=period_minutes):
                                 logging.warning('[SCAN] %s skipped: stale market data', symbol)
                                 continue
                         except Exception:
                             logging.exception('[SCAN] Freshness check failed for %s', symbol)
 
                     candidate_signals = generate_signals(symbol, df)
+                    candidate_signals = filter_signals_by_trend(candidate_signals, df, mtf_enabled=mtf_enabled)
+                    entry_tf_for_symbol = str(bundle.get('entry_tf') or primary_tf).upper()
+                    atr_for_dedup = atr_from_frame(df, period=int((cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}).get('atr_window', 14)))
+                    dedup_state = _signal_dedup_state_by_symbol.setdefault(symbol, {})
+                    candidate_signals, dedup_blocked = apply_signal_dedup(
+                        candidate_signals,
+                        symbol=symbol,
+                        entry_tf=entry_tf_for_symbol,
+                        current_bar_index=max(0, len(df) - 1),
+                        atr_value=atr_for_dedup,
+                        state=dedup_state,
+                        enabled=bool(dedup_enabled),
+                        cooldown_bars=dedup_cooldown_bars,
+                        bucket_atr_mult=dedup_bucket_atr_mult,
+                    )
+                    if dedup_blocked:
+                        logging.info('[SCAN] %s dedup blocked %d overlapping signal(s)', symbol, len(dedup_blocked))
                     
                     if candidate_signals and len(candidate_signals) > 0:
                         signals_count += len(candidate_signals)
@@ -212,18 +268,115 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             if verbose:
                                 print(f'[SIGNAL] {symbol} {sig.direction.upper()} @ {sig.entry_price:.5f} (conf={sig.confidence_score:.0f}%)')
 
+                            action = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
+
                             # Risk calculation
                             try:
-                                # compute SL distance
                                 sl_val = getattr(sig, 'sl', None)
                                 entry_val = getattr(sig, 'entry_price', getattr(sig, 'entry', None))
+                                tp_val = getattr(sig, 'tp', None)
                                 if sl_val is None or entry_val is None:
                                     logging.warning('[EXEC] Skipping execution: missing SL or entry for %s', symbol)
                                     continue
+
+                                info = {}
+                                if engine_obj is not None and hasattr(engine_obj, 'get_symbol_info'):
+                                    try:
+                                        info = engine_obj.get_symbol_info(symbol) or {}
+                                    except Exception:
+                                        info = {}
+                                tick_size = info.get('tick_size') or info.get('point')
+                                point = info.get('point')
+                                try:
+                                    min_stop_points = int((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('min_stop_points', 10))
+                                except Exception:
+                                    min_stop_points = 10
+                                try:
+                                    max_spread_cfg = float((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('max_spread', 0.0))
+                                except Exception:
+                                    max_spread_cfg = 0.0
+                                try:
+                                    cfg_min_stop_price = (float(point) * float(min_stop_points)) if point is not None else None
+                                except Exception:
+                                    cfg_min_stop_price = None
+                                broker_stop_price = info.get('stops_level_price')
+                                freeze_level_price = info.get('freeze_level_price')
+                                min_stop_distance = None
+                                if cfg_min_stop_price is not None and broker_stop_price is not None:
+                                    min_stop_distance = max(float(cfg_min_stop_price), float(broker_stop_price))
+                                elif cfg_min_stop_price is not None:
+                                    min_stop_distance = float(cfg_min_stop_price)
+                                elif broker_stop_price is not None:
+                                    min_stop_distance = float(broker_stop_price)
+
+                                is_levels_ok, levels_reason, norm_sl, norm_tp = validate_levels(
+                                    symbol=symbol,
+                                    direction=action,
+                                    entry_price=float(entry_val),
+                                    sl=float(sl_val),
+                                    tp=float(tp_val) if tp_val is not None else float(entry_val),
+                                    spread=info.get('spread_price'),
+                                    tick_size=tick_size,
+                                    min_stop_distance=min_stop_distance,
+                                    freeze_level=freeze_level_price,
+                                    max_spread=max_spread_cfg if max_spread_cfg > 0 else None,
+                                )
+                                if not is_levels_ok:
+                                    logging.warning('[EXEC] Level validation failed for %s %s: %s', symbol, action, levels_reason)
+                                    continue
+
+                                sl_val = float(norm_sl) if norm_sl is not None else float(sl_val)
+                                tp_val = float(norm_tp) if norm_tp is not None else (float(tp_val) if tp_val is not None else None)
                                 risk_distance = abs(float(entry_val) - float(sl_val))
-                                vol = risk_manager.compute_lot_size_top(engine_obj or NullEngine(), symbol, risk_distance, risk_percent_cfg)
-                                if vol is None:
-                                    logging.warning('[EXEC] Risk calc returned no volume for %s; skipping execution', symbol)
+                                try:
+                                    ts = float(tick_size) if tick_size is not None else None
+                                    sl_distance = (risk_distance / ts) if ts is not None and ts > 0 else risk_distance
+                                except Exception:
+                                    sl_distance = risk_distance
+
+                                try:
+                                    acct_balance = float((engine_obj or NullEngine()).get_account_balance())
+                                except Exception:
+                                    acct_balance = None
+                                try:
+                                    free_margin = float((engine_obj or NullEngine()).get_account_free_margin()) if hasattr((engine_obj or NullEngine()), 'get_account_free_margin') else acct_balance
+                                except Exception:
+                                    free_margin = acct_balance
+                                try:
+                                    max_cap = float((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('max_lot_cap', 1.0))
+                                except Exception:
+                                    max_cap = 1.0
+                                try:
+                                    min_volume_policy = str((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('min_volume_policy', 'REJECT')).strip().upper()
+                                except Exception:
+                                    min_volume_policy = 'REJECT'
+                                try:
+                                    max_risk_mult_round = float((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('max_risk_multiplier_when_rounding', 1.2))
+                                except Exception:
+                                    max_risk_mult_round = 1.2
+                                max_vol_broker = info.get('volume_max')
+                                max_vol_effective = max_cap
+                                try:
+                                    if max_vol_broker is not None and float(max_vol_broker) > 0:
+                                        max_vol_effective = min(float(max_vol_broker), float(max_cap))
+                                except Exception:
+                                    max_vol_effective = max_cap
+
+                                vol_ok, vol_reason, vol = compute_volume(
+                                    symbol=symbol,
+                                    risk_pct=risk_percent_cfg,
+                                    sl_distance=sl_distance,
+                                    tick_value=info.get('tick_value'),
+                                    min_volume=info.get('volume_min'),
+                                    max_volume=max_vol_effective,
+                                    volume_step=info.get('volume_step'),
+                                    free_margin=free_margin,
+                                    account_balance=acct_balance,
+                                    min_volume_policy=min_volume_policy,
+                                    max_risk_multiplier_when_rounding=max_risk_mult_round,
+                                )
+                                if (not vol_ok) or vol is None or float(vol) <= 0:
+                                    logging.warning('[EXEC] Risk calc rejected for %s %s: %s', symbol, action, vol_reason)
                                     continue
                             except Exception:
                                 logging.exception('[EXEC] Risk calculation failed for %s', symbol)
@@ -231,8 +384,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                             # Execute: DRY or LIVE
                             try:
-                                action = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
-
                                 if len(active_trades) >= int(max_open_trades):
                                     logging.info('[EXEC] Max open trades reached (%s); skipping %s %s', max_open_trades, symbol, action)
                                     continue
@@ -273,8 +424,8 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                         'symbol': symbol,
                                                         'type': str(getattr(sig, 'direction', 'buy')).upper(),
                                                         'entry': float(entry_val),
-                                                        'sl': float(getattr(sig, 'sl', 0.0) or 0.0),
-                                                        'tp': float(getattr(sig, 'tp', 0.0) or 0.0),
+                                                        'sl': float(sl_val or 0.0),
+                                                        'tp': float(tp_val or 0.0),
                                                         'signal_id': getattr(sig, 'signal_id', None),
                                                         'tg_msg_id': None,
                                                         'position_ticket': sim_ticket,
@@ -290,13 +441,13 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     if not connected:
                                         raise RuntimeError('MT5 not connected but live execution requested')
                                     # call engine.execute_trade synchronously
-                                    exec_res = engine_obj.execute_trade(symbol, action, vol, sl=getattr(sig, 'sl', None), tp=getattr(sig, 'tp', None))
+                                    exec_res = engine_obj.execute_trade(symbol, action, vol, sl=sl_val, tp=tp_val)
                                     # persist live execution to DB and StateManager
                                     try:
                                         if db is not None:
                                             db.add_trade({'trade_id': exec_res.get('order') or exec_res.get('deal') or f'live-{uuid.uuid4()}', 'pair': symbol, 'entry_price': entry_val, 'status': 'open' if exec_res.get('success') else 'failed', 'opened_at': datetime.now(timezone.utc).isoformat(), 'metadata': {'exec': exec_res}})
                                         if state_mgr is not None and exec_res.get('success'):
-                                            state_mgr.save_open_trade({'ticket': exec_res.get('order') or exec_res.get('deal') or None, 'symbol': symbol, 'entry': entry_val, 'sl': getattr(sig, 'sl', None), 'tp': getattr(sig, 'tp', None), 'volume': vol, 'reason': 'live_exec', 'status': 'open', 'metadata': exec_res, 'partial_taken': 0, 'opened_at': datetime.now(timezone.utc).isoformat()})
+                                            state_mgr.save_open_trade({'ticket': exec_res.get('order') or exec_res.get('deal') or None, 'symbol': symbol, 'entry': entry_val, 'sl': sl_val, 'tp': tp_val, 'volume': vol, 'reason': 'live_exec', 'status': 'open', 'metadata': exec_res, 'partial_taken': 0, 'opened_at': datetime.now(timezone.utc).isoformat()})
                                     except Exception:
                                         logging.exception('[EXEC] Persistence of live execution failed for %s', symbol)
 
@@ -310,8 +461,8 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                         'symbol': symbol,
                                                         'type': str(action).upper(),
                                                         'entry': float(entry_val),
-                                                        'sl': float(getattr(sig, 'sl', 0.0) or 0.0),
-                                                        'tp': float(getattr(sig, 'tp', 0.0) or 0.0),
+                                                        'sl': float(sl_val or 0.0),
+                                                        'tp': float(tp_val or 0.0),
                                                         'signal_id': getattr(sig, 'signal_id', None),
                                                         'tg_msg_id': None,
                                                         'position_ticket': live_ticket,
@@ -359,6 +510,15 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
         dry_mode = bool(execution_cfg.get('dry_run_orders', True))
         trail_atr_multiplier = float(execution_cfg.get('trail_atr_multiplier', 0.2))
         atr_window = int(execution_cfg.get('atr_window', 14))
+        partial_tp_pct = float(execution_cfg.get('partial_tp_pct', 0.5))
+        partial_rr = float(execution_cfg.get('partial_rr', 2.0))
+        be_enabled = bool(execution_cfg.get('be_enabled', True))
+        be_trigger_rr = float(execution_cfg.get('be_trigger_rr', 1.0))
+        be_offset_ticks = int(execution_cfg.get('be_offset_ticks', 0))
+        trailing_enabled = bool(execution_cfg.get('trailing_enabled', True))
+        trailing_start_rr = float(execution_cfg.get('trailing_start_rr', 0.0))
+        trailing_step_rr = float(execution_cfg.get('trailing_step_rr', 0.0))
+        scan_tf = _resolve_scan_timeframe(cfg)
 
         # In live mode, drop locally persisted trades that are already closed on broker.
         if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
@@ -396,15 +556,42 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
                     by_symbol.setdefault(sym, []).append(t)
 
             for symbol, symbol_trades in by_symbol.items():
-                df = engine_obj.fetch_symbol_data(symbol, 'H4')
+                df = engine_obj.fetch_symbol_data(symbol, scan_tf)
                 if df is None or len(df) == 0:
                     continue
+                tick_size = None
+                try:
+                    if hasattr(engine_obj, 'get_symbol_info'):
+                        sinfo = engine_obj.get_symbol_info(symbol)
+                        if isinstance(sinfo, dict):
+                            tick_size = (
+                                sinfo.get('trade_tick_size')
+                                or sinfo.get('tick_size')
+                                or sinfo.get('point')
+                            )
+                        else:
+                            tick_size = (
+                                getattr(sinfo, 'trade_tick_size', None)
+                                or getattr(sinfo, 'tick_size', None)
+                                or getattr(sinfo, 'point', None)
+                            )
+                except Exception:
+                    tick_size = None
 
                 updated_symbol_trades = manage_open_positions(
                     symbol_trades, df,
                     trail_atr_multiplier=trail_atr_multiplier,
                     atr_window=atr_window,
-                    engine=engine_obj
+                    engine=engine_obj,
+                    partial_tp_pct=partial_tp_pct,
+                    partial_rr=partial_rr,
+                    be_enabled=be_enabled,
+                    be_trigger_rr=be_trigger_rr,
+                    be_offset_ticks=be_offset_ticks,
+                    trailing_enabled=trailing_enabled,
+                    trailing_start_rr=trailing_start_rr,
+                    trailing_step_rr=trailing_step_rr,
+                    tick_size=tick_size,
                 )
 
                 for old_trade, new_trade in zip(symbol_trades, updated_symbol_trades):

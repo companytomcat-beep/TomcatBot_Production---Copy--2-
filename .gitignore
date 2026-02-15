@@ -24,6 +24,8 @@ bot.pid
 # Runtime data and history (large files)
 data_history/
 output/
+backtest/output/
+backtest/**/raw_data/
 
 # Test artifacts
 test_bot.db

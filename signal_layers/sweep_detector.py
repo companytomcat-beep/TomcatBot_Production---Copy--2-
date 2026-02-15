@@ -1,4 +1,4 @@
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 import pandas as pd
 import logging
 from signal_layers.entry_validator import calculate_displacement_velocity as _calculate_displacement_velocity
@@ -79,7 +79,13 @@ def analyze_volume_price_divergence(df: pd.DataFrame, sweep_idx: int, return_idx
         return out
 
 
-def check_liquidity_sweep(df: pd.DataFrame, level_price: float, direction: str, sweep_idx: int) -> Dict[str, Any]:
+def check_liquidity_sweep(
+    df: pd.DataFrame,
+    level_price: float,
+    direction: str,
+    sweep_idx: int,
+    tolerance: float = 0.0,
+) -> Dict[str, Any]:
     """Detect a 'snatch' liquidity sweep.
 
     direction: 'bullish' when level is an EQH/swing high (price breaks above then returns),
@@ -111,27 +117,29 @@ def check_liquidity_sweep(df: pd.DataFrame, level_price: float, direction: str, 
     except Exception:
         return res
 
+    tol = abs(float(tolerance or 0.0))
+
     if direction == 'bullish':
         # must exceed level by wick
-        if h <= level_price:
+        if h <= (level_price - tol):
             return res
         # check if same candle closed back inside
-        if c <= level_price:
+        if c <= (level_price + tol):
             ret_idx = sweep_idx
         else:
             # check next candle close
-            if sweep_idx + 1 < len(df) and float(df['close'].iat[sweep_idx + 1]) <= level_price:
+            if sweep_idx + 1 < len(df) and float(df['close'].iat[sweep_idx + 1]) <= (level_price + tol):
                 ret_idx = sweep_idx + 1
             else:
                 return res
     else:
         # bearish: wick breaks below level
-        if l >= level_price:
+        if l >= (level_price + tol):
             return res
-        if c >= level_price:
+        if c >= (level_price - tol):
             ret_idx = sweep_idx
         else:
-            if sweep_idx + 1 < len(df) and float(df['close'].iat[sweep_idx + 1]) >= level_price:
+            if sweep_idx + 1 < len(df) and float(df['close'].iat[sweep_idx + 1]) >= (level_price - tol):
                 ret_idx = sweep_idx + 1
             else:
                 return res
@@ -159,3 +167,201 @@ def check_liquidity_sweep(df: pd.DataFrame, level_price: float, direction: str, 
 def calculate_displacement_velocity(df: pd.DataFrame, sweep_idx: int, return_idx: Optional[int] = None, lookback: int = 10) -> Dict[str, Any]:
     """Compatibility wrapper around entry_validator.calculate_displacement_velocity."""
     return _calculate_displacement_velocity(df, sweep_idx, return_idx=return_idx, lookback=lookback)
+
+
+def collect_sweep_candidates(
+    df: pd.DataFrame,
+    *,
+    direction: str,
+    level_groups: Optional[List[Dict[str, Any]]] = None,
+    swings: Optional[List[Dict[str, Any]]] = None,
+    tolerance: float = 0.0,
+    lookback_bars: int = 120,
+    max_candidates: int = 16,
+    sweep_func=None,
+) -> Dict[str, Any]:
+    """Collect causal sweep candidates against EQ pools + swing points.
+
+    Returns:
+      {
+        "candidates": [
+          {
+            "time": <timestamp or None>,
+            "sweep_idx": int,
+            "return_idx": int,
+            "decision_idx": int,
+            "direction": "bullish" | "bearish",
+            "swept_level_price": float,
+            "distance_to_level": float,
+            "volume_confirmed": bool,
+            "divergence": bool,
+            "divergence_score": float,
+            "price_ratio": float,
+            "volume_ratio": float,
+            "formed_idx": Optional[int],
+            "source": str,
+          }
+        ],
+        "counters": {...},
+        "rejected_reasons": {...},
+      }
+    """
+    out: Dict[str, Any] = {
+        "candidates": [],
+        "counters": {
+            "anchors_total": 0,
+            "anchors_from_eq": 0,
+            "anchors_from_swings": 0,
+            "sweep_candidates_found": 0,
+        },
+        "rejected_reasons": {},
+    }
+    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+        out["rejected_reasons"]["EMPTY_DF"] = 1
+        return out
+
+    dkey = str(direction or "").strip().lower()
+    if dkey not in ("bullish", "bearish"):
+        out["rejected_reasons"]["INVALID_DIRECTION"] = 1
+        return out
+
+    def _rej(code: str) -> None:
+        out["rejected_reasons"][code] = int(out["rejected_reasons"].get(code, 0)) + 1
+
+    n = len(df)
+    window_start = max(0, n - max(1, int(lookback_bars)))
+    tol = abs(float(tolerance or 0.0))
+    checker = sweep_func if callable(sweep_func) else check_liquidity_sweep
+
+    anchors: List[Dict[str, Any]] = []
+    for g in (level_groups or []):
+        try:
+            price = float(g.get("price"))
+        except Exception:
+            _rej("NO_LEVEL_PRICE")
+            continue
+        formed_idx = None
+        try:
+            idxs = g.get("indices") or []
+            idxs = [int(i) for i in idxs if i is not None]
+            if idxs:
+                formed_idx = max(idxs)
+        except Exception:
+            formed_idx = None
+        anchors.append(
+            {
+                "source": "EQ_LEVEL",
+                "price": price,
+                "formed_idx": formed_idx,
+            }
+        )
+        out["counters"]["anchors_from_eq"] = int(out["counters"]["anchors_from_eq"]) + 1
+
+    stype = "low" if dkey == "bearish" else "high"
+    for s in (swings or []):
+        try:
+            if str(s.get("type", "")).lower() != stype:
+                continue
+            price = float(s.get("price"))
+            raw_idx = s.get("idx")
+            formed_idx = int(raw_idx) if raw_idx is not None else None
+        except Exception:
+            continue
+        anchors.append(
+            {
+                "source": f"SWING_{stype.upper()}",
+                "price": price,
+                "formed_idx": formed_idx,
+            }
+        )
+        out["counters"]["anchors_from_swings"] = int(out["counters"]["anchors_from_swings"]) + 1
+
+    if not anchors:
+        _rej("NO_ANCHORS")
+        return out
+
+    bucket = max(tol, 1e-8)
+    dedup: Dict[int, Dict[str, Any]] = {}
+    for a in anchors:
+        key = int(round(float(a["price"]) / bucket))
+        prev = dedup.get(key)
+        if prev is None:
+            dedup[key] = a
+            continue
+        prev_idx = prev.get("formed_idx")
+        cur_idx = a.get("formed_idx")
+        if cur_idx is not None and (prev_idx is None or int(cur_idx) > int(prev_idx)):
+            dedup[key] = a
+    anchors = list(dedup.values())
+    out["counters"]["anchors_total"] = len(anchors)
+
+    for a in anchors:
+        if len(out["candidates"]) >= int(max_candidates):
+            _rej("MAX_CANDIDATES_REACHED")
+            break
+
+        price = float(a["price"])
+        formed_idx = a.get("formed_idx")
+        start = window_start
+        if formed_idx is not None:
+            start = max(start, int(formed_idx))
+        if start >= n:
+            _rej("ANCHOR_OUTSIDE_WINDOW")
+            continue
+
+        found = False
+        for i in range(start, n):
+            try:
+                sw = checker(df, price, dkey, i, tolerance=tol)
+            except TypeError:
+                sw = checker(df, price, dkey, i)
+            if not bool(sw.get("swept", False)):
+                continue
+            ret_idx = sw.get("return_idx")
+            try:
+                ret_idx_i = int(ret_idx if ret_idx is not None else i)
+            except Exception:
+                ret_idx_i = i
+            if formed_idx is not None and ret_idx_i < int(formed_idx):
+                _rej("SWEEP_BEFORE_FORMATION")
+                continue
+            try:
+                if dkey == "bullish":
+                    touched = float(df["high"].iat[int(i)])
+                else:
+                    touched = float(df["low"].iat[int(i)])
+            except Exception:
+                touched = price
+            dist = abs(float(touched) - price)
+            t_val = None
+            try:
+                if "time" in df.columns and 0 <= ret_idx_i < len(df):
+                    t_val = df["time"].iat[ret_idx_i]
+            except Exception:
+                t_val = None
+            out["candidates"].append(
+                {
+                    "time": t_val,
+                    "sweep_idx": int(i),
+                    "return_idx": int(ret_idx_i),
+                    "decision_idx": int(ret_idx_i),
+                    "direction": dkey,
+                    "swept_level_price": float(price),
+                    "distance_to_level": float(dist),
+                    "volume_confirmed": bool(sw.get("volume_confirmed", False)),
+                    "divergence": bool(sw.get("divergence", False)),
+                    "divergence_score": float(sw.get("divergence_score", 0.0) or 0.0),
+                    "price_ratio": float(sw.get("price_ratio", 0.0) or 0.0),
+                    "volume_ratio": float(sw.get("volume_ratio", 0.0) or 0.0),
+                    "formed_idx": int(formed_idx) if formed_idx is not None else None,
+                    "source": str(a.get("source") or "UNKNOWN"),
+                }
+            )
+            found = True
+            break
+
+        if not found:
+            _rej("NO_SWEEP_AFTER_FORMATION")
+
+    out["counters"]["sweep_candidates_found"] = len(out["candidates"])
+    return out
