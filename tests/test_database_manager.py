@@ -1,6 +1,6 @@
 import threading
 
-from database_manager import DatabaseManager
+from core.database_manager import DatabaseManager
 
 
 def test_close_does_not_deadlock():

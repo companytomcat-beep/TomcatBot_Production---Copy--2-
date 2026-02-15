@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 # Production imports
 # notifier removed: replaced with logging-only notifications
-from database_manager import DatabaseManager
+from core.database_manager import DatabaseManager
 from utils import NullEngine, NullDatabase
 from core import config_loader
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
@@ -29,7 +29,7 @@ from core.signal_dedup import apply_signal_dedup, atr_from_frame
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
-from market_fetcher import ensure_volume, is_data_fresh
+from data_layers.market_fetcher import ensure_volume, is_data_fresh
 
 # Dry-run executor and risk manager
 from execution_layer.dry_order_executor import execute_dry_order

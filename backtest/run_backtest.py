@@ -47,7 +47,7 @@ from core.signal_dedup import (
     serialize_signal_key,
 )
 from execution_layer.trade_guardian import manage_open_positions
-from market_fetcher import ensure_volume
+from data_layers.market_fetcher import ensure_volume
 from signal_layers.signal_generator import generate_signals
 import signal_layers.signal_generator as signal_generator_mod
 
