@@ -17,6 +17,11 @@ class RiskConfig(BaseModel):
     min_volume_policy: str = "REJECT"  # REJECT | ROUND_UP_WITH_CAP
     # Max allowed actual-risk / target-risk ratio for ROUND_UP_WITH_CAP.
     max_risk_multiplier_when_rounding: float = 1.2
+    # Preferred normalized spread limits (points / pips), with optional per-symbol overrides.
+    max_spread_points: Optional[float] = None
+    max_spread_pips: Optional[float] = None
+    max_spread_points_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    max_spread_pips_by_symbol: Dict[str, float] = Field(default_factory=dict)
 
 
 class StrategyConfig(BaseModel):
@@ -24,6 +29,8 @@ class StrategyConfig(BaseModel):
     swing_window: int = 5
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
+    # Explicit SELL gate (must not depend on mtf_enabled).
+    sell_signals_enabled: bool = False
     # Multi-timeframe configuration (default to legacy single-TF behavior)
     mtf_enabled: bool = False
     trend_tf: str = "H4"
@@ -44,6 +51,9 @@ class StrategyConfig(BaseModel):
     liquidity_require_volume_confirmation: bool = False
     liquidity_eq_atr_multiplier: float = 0.5
     liquidity_require_equal_level: bool = True
+    # Synthetic liquidity fallback behavior for missing EQ levels.
+    # LEGACY preserves historical behavior.
+    liquidity_fallback_mode: str = "LEGACY"  # LEGACY | OFF | CONSERVATIVE
     # Optional upstream signal controls (disabled by default for legacy compatibility).
     signal_dedup_enabled: bool = False
     signal_dedup_cooldown_bars: int = 12

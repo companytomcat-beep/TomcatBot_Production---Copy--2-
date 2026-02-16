@@ -32,7 +32,11 @@ if PROJECT_ROOT not in sys.path:
 
 from core import config_loader
 from core.mtf_utils import attach_trend_state, compute_entry_structure_df, filter_signals_by_trend
-from core.order_validation import validate_levels
+from core.order_validation import (
+    resolve_max_spread_points,
+    spread_price_to_points,
+    validate_levels,
+)
 from core.position_sizing import (
     MIN_VOLUME_EXCEEDS_RISK_CAP,
     ROUNDED_TO_MIN_VOLUME,
@@ -45,6 +49,11 @@ from core.signal_dedup import (
     get_setup_invalidation_reason,
     make_signal_key,
     serialize_signal_key,
+)
+from core.exception_hygiene import (
+    merge_exception_counters_into,
+    record_exception,
+    reset_exception_counters,
 )
 from execution_layer.trade_guardian import manage_open_positions
 from data_layers.market_fetcher import ensure_volume
@@ -594,7 +603,14 @@ def _fetch_historical_data(
             try:
                 mt5.symbol_select(symbol, True)
             except Exception:
-                pass
+                record_exception(
+                    "backtest.run_backtest._fetch_historical_data",
+                    operation="symbol_select",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    recoverable=True,
+                )
             rates = mt5.copy_rates_range(symbol, tf_const, start_utc, end_utc)
             if rates is None or len(rates) == 0:
                 logging.warning("No rates for %s in selected range", symbol)
@@ -616,7 +632,14 @@ def _fetch_historical_data(
             df.to_csv(out_csv, index=False)
             logging.info("Fetched %s bars for %s (%s)", len(df), symbol, timeframe)
         except Exception:
-            logging.exception("Failed fetching historical data for %s", symbol)
+            record_exception(
+                "backtest.run_backtest._fetch_historical_data",
+                operation="fetch_symbol_history",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                timeframe=timeframe,
+                recoverable=True,
+            )
     return data, sym_info
 
 
@@ -921,6 +944,16 @@ def _build_report(
         "spread_rejects_by_symbol": dict(runtime_stats.get("spread_rejects_by_symbol", {}) or {}),
         "news_filter_unavailable_count": int(runtime_stats.get("news_filter_unavailable_count", 0) or 0),
         "news_filter_blocks_count": int(runtime_stats.get("news_filter_blocks_count", 0) or 0),
+        "news_cache_hits": int(runtime_stats.get("news_cache_hits", 0) or 0),
+        "news_cache_misses": int(runtime_stats.get("news_cache_misses", 0) or 0),
+        "news_fetch_failures": int(runtime_stats.get("news_fetch_failures", 0) or 0),
+        "dxy_unavailable_count": int(runtime_stats.get("dxy_unavailable_count", 0) or 0),
+        "dxy_applied_count": dict(runtime_stats.get("dxy_applied_count", {}) or {}),
+        "liquidity_fallback_used_count": int(runtime_stats.get("liquidity_fallback_used_count", 0) or 0),
+        "liquidity_fallback_blocked_count": int(runtime_stats.get("liquidity_fallback_blocked_count", 0) or 0),
+        "liquidity_fallback_reasons": dict(runtime_stats.get("liquidity_fallback_reasons", {}) or {}),
+        "exceptions_caught_count": int(runtime_stats.get("exceptions_caught_count", 0) or 0),
+        "exceptions_by_location": dict(runtime_stats.get("exceptions_by_location", {}) or {}),
         "invalid_levels_reasons": dict(runtime_stats.get("invalid_levels_reasons", {}) or {}),
         "risk_calc_reasons": dict(runtime_stats.get("risk_calc_reasons", {}) or {}),
         "sizing_roundups_count": int(runtime_stats.get("sizing_roundups_count", 0) or 0),
@@ -979,6 +1012,7 @@ def _serialize_trade_rows(trades: List[Dict[str, Any]]) -> pd.DataFrame:
 
 
 def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
+    reset_exception_counters()
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cfg = config_loader.config.load() or {}
     tf_cfg = config_loader.resolve_timeframes(cfg)
@@ -1104,6 +1138,16 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "spread_rejects_by_symbol": {},
             "news_filter_unavailable_count": 0,
             "news_filter_blocks_count": 0,
+            "news_cache_hits": 0,
+            "news_cache_misses": 0,
+            "news_fetch_failures": 0,
+            "dxy_unavailable_count": 0,
+            "dxy_applied_count": {},
+            "liquidity_fallback_used_count": 0,
+            "liquidity_fallback_blocked_count": 0,
+            "liquidity_fallback_reasons": {},
+            "exceptions_caught_count": 0,
+            "exceptions_by_location": {},
             "sweep_candidates_found": 0,
             "sweep_candidates_buy_found": 0,
             "sweep_candidates_sell_found": 0,
@@ -1166,9 +1210,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     sym_meta = broker.get_symbol_info(symbol) or {}
                     tick_size = sym_meta.get("tick_size") or sym_meta.get("point")
                     point = sym_meta.get("point")
+                    risk_cfg_symbol = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
                     try:
-                        risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
-                        min_stop_points_cfg = int(risk_cfg.get("min_stop_points", 10))
+                        min_stop_points_cfg = int(risk_cfg_symbol.get("min_stop_points", 10))
                     except Exception:
                         min_stop_points_cfg = 10
                     try:
@@ -1178,6 +1222,19 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     broker_stop_price = sym_meta.get("stops_level_price")
                     freeze_level_price = sym_meta.get("freeze_level_price")
                     spread_price = sym_meta.get("spread_price")
+                    spread_points = sym_meta.get("spread_points")
+                    if spread_points is None:
+                        spread_points = spread_price_to_points(
+                            spread_price,
+                            point=point,
+                            tick_size=tick_size,
+                        )
+                    max_spread_points_cfg = resolve_max_spread_points(
+                        symbol,
+                        risk_cfg_symbol,
+                        point=point,
+                        tick_size=tick_size,
+                    )
                     min_stop_distance = None
                     if cfg_min_stop_price is not None and broker_stop_price is not None:
                         min_stop_distance = max(float(cfg_min_stop_price), float(broker_stop_price))
@@ -1199,10 +1256,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         sl=sl,
                         tp=tp,
                         spread=spread_price,
+                        spread_points=spread_points,
                         tick_size=tick_size,
                         min_stop_distance=min_stop_distance,
                         freeze_level=freeze_level_price,
-                        max_spread=max_spread_cfg if max_spread_cfg > 0 else None,
+                        max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                        max_spread_points=max_spread_points_cfg,
                     )
                     if not is_levels_ok:
                         runtime_stats["orders_skipped_invalid_levels"] += 1
@@ -1376,7 +1435,15 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 try:
                     news_diag = getattr(signal_generator_mod, "LAST_NEWS_FILTER_STATUS", {}) or {}
                     if isinstance(news_diag, dict):
-                        if bool(news_diag.get("unavailable", False)):
+                        if bool(news_diag.get("cache_hit", False)):
+                            runtime_stats["news_cache_hits"] = int(runtime_stats.get("news_cache_hits", 0)) + 1
+                        if bool(news_diag.get("cache_miss", False)):
+                            runtime_stats["news_cache_misses"] = int(runtime_stats.get("news_cache_misses", 0)) + 1
+                        if bool(news_diag.get("fetch_failure", False)):
+                            runtime_stats["news_fetch_failures"] = int(runtime_stats.get("news_fetch_failures", 0)) + 1
+                        if bool(news_diag.get("unavailable", False)) and (
+                            bool(news_diag.get("cache_miss", False)) or bool(news_diag.get("fetch_failure", False))
+                        ):
                             runtime_stats["news_filter_unavailable_count"] = int(
                                 runtime_stats.get("news_filter_unavailable_count", 0)
                             ) + 1
@@ -1385,7 +1452,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 runtime_stats.get("news_filter_blocks_count", 0)
                             ) + 1
                 except Exception:
-                    pass
+                    record_exception(
+                        "backtest.run_backtest.run_backtest",
+                        operation="aggregate_news_diagnostics",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
+                        recoverable=True,
+                    )
                 try:
                     sweep_diag = getattr(signal_generator_mod, "LAST_SWEEP_DIAGNOSTICS", {}) or {}
                     for side_key in ("buy", "sell"):
@@ -1404,10 +1478,92 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 try:
                                     histo[str(code)] = int(histo.get(str(code), 0)) + int(val or 0)
                                 except Exception:
+                                    record_exception(
+                                        "backtest.run_backtest.run_backtest",
+                                        operation="aggregate_sweep_rejected_reason_item",
+                                        logger=logging.getLogger(__name__),
+                                        symbol=symbol,
+                                        recoverable=True,
+                                        extra={"code": code, "value": val},
+                                    )
                                     continue
                             runtime_stats["sweep_candidates_rejected_reason"] = histo
                 except Exception:
-                    pass
+                    record_exception(
+                        "backtest.run_backtest.run_backtest",
+                        operation="aggregate_sweep_diagnostics",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
+                        recoverable=True,
+                    )
+                try:
+                    dxy_diag = getattr(signal_generator_mod, "LAST_DXY_CONTEXT_DIAGNOSTICS", {}) or {}
+                    if isinstance(dxy_diag, dict):
+                        runtime_stats["dxy_unavailable_count"] = int(
+                            runtime_stats.get("dxy_unavailable_count", 0)
+                        ) + int(dxy_diag.get("dxy_unavailable_count", 0) or 0)
+                        applied_hist = runtime_stats.get("dxy_applied_count", {})
+                        src_hist = dxy_diag.get("dxy_applied_count", {}) if isinstance(dxy_diag, dict) else {}
+                        if isinstance(src_hist, dict):
+                            for sym_key, count in src_hist.items():
+                                try:
+                                    applied_hist[str(sym_key)] = int(applied_hist.get(str(sym_key), 0)) + int(count or 0)
+                                except Exception:
+                                    record_exception(
+                                        "backtest.run_backtest.run_backtest",
+                                        operation="aggregate_dxy_applied_item",
+                                        logger=logging.getLogger(__name__),
+                                        symbol=symbol,
+                                        recoverable=True,
+                                        extra={"sym_key": sym_key, "count": count},
+                                    )
+                                    continue
+                        runtime_stats["dxy_applied_count"] = applied_hist
+                except Exception:
+                    record_exception(
+                        "backtest.run_backtest.run_backtest",
+                        operation="aggregate_dxy_diagnostics",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
+                        recoverable=True,
+                    )
+                try:
+                    lf_diag = getattr(signal_generator_mod, "LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS", {}) or {}
+                    if isinstance(lf_diag, dict):
+                        runtime_stats["liquidity_fallback_used_count"] = int(
+                            runtime_stats.get("liquidity_fallback_used_count", 0)
+                        ) + int(lf_diag.get("liquidity_fallback_used_count", 0) or 0)
+                        runtime_stats["liquidity_fallback_blocked_count"] = int(
+                            runtime_stats.get("liquidity_fallback_blocked_count", 0)
+                        ) + int(lf_diag.get("liquidity_fallback_blocked_count", 0) or 0)
+                        reason_hist = runtime_stats.get("liquidity_fallback_reasons", {})
+                        src_hist = lf_diag.get("liquidity_fallback_reasons", {})
+                        if isinstance(src_hist, dict):
+                            for code, val in src_hist.items():
+                                try:
+                                    reason_hist[str(code)] = int(reason_hist.get(str(code), 0)) + int(val or 0)
+                                except Exception:
+                                    record_exception(
+                                        "backtest.run_backtest.run_backtest",
+                                        operation="aggregate_liquidity_fallback_reason_item",
+                                        logger=logging.getLogger(__name__),
+                                        symbol=symbol,
+                                        recoverable=True,
+                                        extra={"code": code, "value": val},
+                                    )
+                                    continue
+                        runtime_stats["liquidity_fallback_reasons"] = reason_hist
+                except Exception:
+                    record_exception(
+                        "backtest.run_backtest.run_backtest",
+                        operation="aggregate_liquidity_fallback_diagnostics",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
+                        recoverable=True,
+                    )
                 signals = filter_signals_by_trend(signals, hist, mtf_enabled=mtf_enabled)
                 entry_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
                 atr_for_dedup = atr_from_frame(hist, period=atr_window)
@@ -1531,6 +1687,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 )
 
         runtime_stats["max_open_positions_observed"] = broker.max_open_positions_observed
+        merge_exception_counters_into(runtime_stats)
 
         trades_df = _serialize_trade_rows(broker.closed_trades)
         if not trades_df.empty:
@@ -1622,7 +1779,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         try:
             mt5.shutdown()
         except Exception:
-            pass
+            record_exception(
+                "backtest.run_backtest.run_backtest",
+                operation="mt5_shutdown",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
 
 
 def parse_args() -> argparse.Namespace:

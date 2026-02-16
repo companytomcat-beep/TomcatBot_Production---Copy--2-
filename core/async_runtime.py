@@ -9,7 +9,6 @@ Provides:
 """
 import asyncio
 import logging
-import os
 from typing import Set, Optional
 
 logger = logging.getLogger(__name__)
@@ -208,19 +207,18 @@ def initiate_shutdown_from_signal(timeout: float = 5.0, executor: Optional[objec
             # Treat this as a no-op instead of forcing process failure.
             logger.warning('No event loop saved; skipping async shutdown request')
             return
+        if _EVENT_LOOP.is_closed():
+            logger.warning('Saved event loop already closed; skipping async shutdown request')
+            return
 
         coro = force_shutdown(timeout=timeout, executor=executor)
         try:
             asyncio.run_coroutine_threadsafe(coro, _EVENT_LOOP)
         except Exception:
-            logger.exception('Failed to schedule shutdown coroutine on saved loop; forcing exit')
             try:
-                os._exit(1)
+                coro.close()
             except Exception:
                 pass
+            logger.exception('Failed to schedule shutdown coroutine on saved loop')
     except Exception:
         logger.exception('initiate_shutdown_from_signal failed')
-        try:
-            os._exit(1)
-        except Exception:
-            pass

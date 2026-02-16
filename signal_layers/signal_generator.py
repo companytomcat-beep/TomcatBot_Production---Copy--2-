@@ -30,6 +30,8 @@ class Signal:
 # Per-call diagnostics snapshot for backtest/reporting aggregation.
 LAST_SWEEP_DIAGNOSTICS = {}
 LAST_NEWS_FILTER_STATUS = {}
+LAST_DXY_CONTEXT_DIAGNOSTICS = {}
+LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS = {}
 
 
 def _atr_from_df(df: pd.DataFrame, period: int = 14) -> float:
@@ -118,6 +120,24 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'fail_mode': 'ALLOW',
         'enabled': True,
         'window_minutes': 30,
+        'cache_hit': False,
+        'cache_miss': False,
+        'fetch_failure': False,
+        'cache_age_seconds': None,
+        'cache_ttl_seconds': None,
+    }
+    global LAST_DXY_CONTEXT_DIAGNOSTICS
+    LAST_DXY_CONTEXT_DIAGNOSTICS = {
+        'symbol': symbol,
+        'dxy_unavailable_count': 0,
+        'dxy_applied_count': {},
+    }
+    global LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS
+    LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS = {
+        'symbol': symbol,
+        'liquidity_fallback_used_count': 0,
+        'liquidity_fallback_blocked_count': 0,
+        'liquidity_fallback_reasons': {},
     }
     if df is None or df.empty:
         return signals
@@ -128,8 +148,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     except Exception:
         strategy_cfg = {}
 
-    # Keep legacy single-TF mode behavior unchanged (BUY-only) unless explicitly enabled.
-    sell_enabled = bool(strategy_cfg.get('sell_signals_enabled', strategy_cfg.get('mtf_enabled', False)))
+    # SELL gate is explicit and independent from mtf_enabled.
+    sell_enabled = bool(strategy_cfg.get('sell_signals_enabled', False))
 
     try:
         rr_target = float(strategy_cfg.get('rr_target', 2.0))
@@ -156,6 +176,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     except Exception:
         sweep_signal_max_age = 3
     try:
+        liquidity_fallback_mode = str(strategy_cfg.get('liquidity_fallback_mode', 'LEGACY')).strip().upper()
+    except Exception:
+        liquidity_fallback_mode = 'LEGACY'
+    if liquidity_fallback_mode not in ('LEGACY', 'OFF', 'CONSERVATIVE'):
+        liquidity_fallback_mode = 'LEGACY'
+    try:
         score_threshold = int(strategy_cfg.get('score_threshold', 60))
     except Exception:
         score_threshold = 60
@@ -179,6 +205,18 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'buy': {'counters': {}, 'rejected_reasons': {}},
         'sell': {'counters': {}, 'rejected_reasons': {}},
     }
+    dxy_diag = {
+        'symbol': symbol,
+        'dxy_unavailable_count': 0,
+        'dxy_applied_count': {},
+    }
+    fallback_diag = {
+        'symbol': symbol,
+        'liquidity_fallback_used_count': 0,
+        'liquidity_fallback_blocked_count': 0,
+        'liquidity_fallback_reasons': {},
+        'mode': liquidity_fallback_mode,
+    }
 
     def _bump_side_reason(side: str, code: str) -> None:
         side_diag = sweep_diag.get(side, {})
@@ -186,6 +224,61 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         reasons[str(code)] = int(reasons.get(str(code), 0)) + 1
         side_diag['rejected_reasons'] = reasons
         sweep_diag[side] = side_diag
+
+    def _capture_dxy_context(ctx_obj: Optional[dict]) -> None:
+        if not isinstance(ctx_obj, dict):
+            return
+        dxy_ctx = ctx_obj.get('dxy_context')
+        if not isinstance(dxy_ctx, dict):
+            return
+        if bool(dxy_ctx.get('unavailable', False)):
+            dxy_diag['dxy_unavailable_count'] = int(dxy_diag.get('dxy_unavailable_count', 0)) + 1
+        if bool(dxy_ctx.get('applied', False)):
+            sym_key = str(dxy_ctx.get('symbol') or symbol).upper()
+            hist = dxy_diag.get('dxy_applied_count', {})
+            hist[sym_key] = int(hist.get(sym_key, 0)) + 1
+            dxy_diag['dxy_applied_count'] = hist
+
+    def _bump_fallback_reason(code: str, *, blocked: bool) -> None:
+        reasons = fallback_diag.get('liquidity_fallback_reasons', {})
+        reasons[str(code)] = int(reasons.get(str(code), 0)) + 1
+        fallback_diag['liquidity_fallback_reasons'] = reasons
+        if blocked:
+            fallback_diag['liquidity_fallback_blocked_count'] = int(
+                fallback_diag.get('liquidity_fallback_blocked_count', 0)
+            ) + 1
+
+    def _allow_conservative_fallback(side: str) -> bool:
+        side_norm = str(side or '').strip().upper()
+        target_state = 'bullish' if side_norm == 'BUY' else 'bearish'
+        if str(struct.get('state', '')).lower() != target_state:
+            return False
+        has_inducement = bool(inducements)
+        if side_norm == 'BUY':
+            has_directional_fvg = any(str(f.get('type', '')).lower() == 'bullish' for f in fvg)
+        else:
+            has_directional_fvg = any(str(f.get('type', '')).lower() == 'bearish' for f in fvg)
+        return bool(has_inducement and has_directional_fvg)
+
+    def _build_buy_fallback_levels() -> List[dict]:
+        out: List[dict] = []
+        for i in range(max(0, len(df) - 8), len(df)):
+            try:
+                lvl = float(df['low'].iat[i])
+            except Exception:
+                continue
+            out.append({'indices': [i], 'price': lvl * 1.01})
+        return out
+
+    def _build_sell_fallback_levels() -> List[dict]:
+        out: List[dict] = []
+        for i in range(max(0, len(df) - 8), len(df)):
+            try:
+                lvl = float(df['high'].iat[i])
+            except Exception:
+                continue
+            out.append({'indices': [i], 'price': lvl * 0.99})
+        return out
 
     try:
         swings = identify_swings(df)
@@ -211,6 +304,11 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             'fail_mode': news_filter_fail_mode,
             'enabled': news_filter_enabled,
             'window_minutes': news_window_minutes,
+            'cache_hit': False,
+            'cache_miss': True,
+            'fetch_failure': True,
+            'cache_age_seconds': None,
+            'cache_ttl_seconds': None,
         }
     LAST_NEWS_FILTER_STATUS = {'symbol': symbol, **dict(news_status or {})}
     if bool(news_status.get('unavailable', False)):
@@ -279,18 +377,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     # Collect sweep candidates from EQL pools + recent swing lows.
     buy_level_candidates = list(eqls) if buy_state_ok else []
     if buy_state_ok:
-        fallback = []
-        for i in range(max(0, len(df) - 8), len(df)):
-            try:
-                lvl = float(df['low'].iat[i])
-            except Exception:
-                continue
-            fallback.append({'indices': [i], 'price': lvl * 1.01})
-        if not buy_level_candidates:
-            buy_level_candidates = list(fallback)
-            logging.info('[%s] [SCAN] No EQLs found, using fallback recent lows: %d candidates', symbol, len(fallback))
-        else:
-            buy_level_candidates.extend(fallback)
+        fallback = _build_buy_fallback_levels()
+        if liquidity_fallback_mode == 'LEGACY':
+            if not buy_level_candidates:
+                buy_level_candidates = list(fallback)
+                _bump_fallback_reason('LEGACY_BUY_NO_LEVELS', blocked=False)
+                logging.info('[%s] [SCAN] No EQLs found, using fallback recent lows: %d candidates', symbol, len(fallback))
+            else:
+                buy_level_candidates.extend(fallback)
+                _bump_fallback_reason('LEGACY_BUY_EXTENDED_LEVELS', blocked=False)
+            fallback_diag['liquidity_fallback_used_count'] = int(
+                fallback_diag.get('liquidity_fallback_used_count', 0)
+            ) + int(len(fallback))
+        elif liquidity_fallback_mode == 'OFF':
+            if not buy_level_candidates:
+                _bump_fallback_reason('OFF_NO_LEVELS_BUY', blocked=True)
+                logging.info('[%s] [SCAN] No EQLs found and fallback_mode=OFF; blocking BUY fallback', symbol)
+        else:  # CONSERVATIVE
+            if not buy_level_candidates:
+                if _allow_conservative_fallback('BUY'):
+                    buy_level_candidates = list(fallback)
+                    _bump_fallback_reason('CONSERVATIVE_BUY_APPLIED', blocked=False)
+                    fallback_diag['liquidity_fallback_used_count'] = int(
+                        fallback_diag.get('liquidity_fallback_used_count', 0)
+                    ) + int(len(fallback))
+                    logging.info('[%s] [SCAN] No EQLs found; conservative fallback accepted for BUY (%d candidates)', symbol, len(fallback))
+                else:
+                    _bump_fallback_reason('CONSERVATIVE_BLOCKED_NO_CONFIRMATION_BUY', blocked=True)
+                    logging.info('[%s] [SCAN] No EQLs found; conservative fallback blocked for BUY (missing confirmations)', symbol)
 
     sweep_tol = 0.0
     try:
@@ -405,6 +519,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 inducement_swept=inducement_swept,
                 factor_scores=factor_scores
             )
+            _capture_dxy_context(ctx)
             sl_buffer_multiplier = ctx.get('sl_buffer_multiplier', 1.0)
             logging.info('[%s] [AI] Contextual Scoring: final_score=%s, sl_multiplier=%.2f, allowed=%s',
                          symbol, ctx.get('final_score'), sl_buffer_multiplier, ctx.get('allowed'))
@@ -456,7 +571,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 )
             )
 
-    # SELL candidate path (symmetric to BUY), enabled in MTF mode by default.
+    # SELL candidate path (symmetric to BUY), controlled by explicit sell_signals_enabled.
     if sell_enabled:
         sell_state_ok = True
         if struct.get('state') != 'bearish':
@@ -471,18 +586,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
 
         if sell_state_ok:
             sell_level_candidates = list(eqhs)
-            sell_fallback_levels = []
-            for i in range(max(0, len(df) - 8), len(df)):
-                try:
-                    lvl = float(df['high'].iat[i])
-                except Exception:
-                    continue
-                sell_fallback_levels.append({'indices': [i], 'price': lvl * 0.99})
-            if not sell_level_candidates:
-                sell_level_candidates = list(sell_fallback_levels)
-                logging.info('[%s] [SCAN] No EQHs found, using fallback recent highs: %d candidates', symbol, len(sell_fallback_levels))
-            else:
-                sell_level_candidates.extend(sell_fallback_levels)
+            sell_fallback_levels = _build_sell_fallback_levels()
+            if liquidity_fallback_mode == 'LEGACY':
+                if not sell_level_candidates:
+                    sell_level_candidates = list(sell_fallback_levels)
+                    _bump_fallback_reason('LEGACY_SELL_NO_LEVELS', blocked=False)
+                    logging.info('[%s] [SCAN] No EQHs found, using fallback recent highs: %d candidates', symbol, len(sell_fallback_levels))
+                else:
+                    sell_level_candidates.extend(sell_fallback_levels)
+                    _bump_fallback_reason('LEGACY_SELL_EXTENDED_LEVELS', blocked=False)
+                fallback_diag['liquidity_fallback_used_count'] = int(
+                    fallback_diag.get('liquidity_fallback_used_count', 0)
+                ) + int(len(sell_fallback_levels))
+            elif liquidity_fallback_mode == 'OFF':
+                if not sell_level_candidates:
+                    _bump_fallback_reason('OFF_NO_LEVELS_SELL', blocked=True)
+                    logging.info('[%s] [SCAN] No EQHs found and fallback_mode=OFF; blocking SELL fallback', symbol)
+            else:  # CONSERVATIVE
+                if not sell_level_candidates:
+                    if _allow_conservative_fallback('SELL'):
+                        sell_level_candidates = list(sell_fallback_levels)
+                        _bump_fallback_reason('CONSERVATIVE_SELL_APPLIED', blocked=False)
+                        fallback_diag['liquidity_fallback_used_count'] = int(
+                            fallback_diag.get('liquidity_fallback_used_count', 0)
+                        ) + int(len(sell_fallback_levels))
+                        logging.info('[%s] [SCAN] No EQHs found; conservative fallback accepted for SELL (%d candidates)', symbol, len(sell_fallback_levels))
+                    else:
+                        _bump_fallback_reason('CONSERVATIVE_BLOCKED_NO_CONFIRMATION_SELL', blocked=True)
+                        logging.info('[%s] [SCAN] No EQHs found; conservative fallback blocked for SELL (missing confirmations)', symbol)
 
             sell_scan = collect_sweep_candidates(
                 df,
@@ -591,6 +722,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                         inducement_swept=inducement_swept,
                         factor_scores=factor_scores
                     )
+                    _capture_dxy_context(ctx)
                     sl_buffer_multiplier = ctx.get('sl_buffer_multiplier', 1.0)
                     logging.info('[%s] [AI] Contextual Scoring: final_score=%s, sl_multiplier=%.2f, allowed=%s',
                                  symbol, ctx.get('final_score'), sl_buffer_multiplier, ctx.get('allowed'))
@@ -648,5 +780,17 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'symbol': symbol,
         'buy': sweep_diag.get('buy', {}),
         'sell': sweep_diag.get('sell', {}),
+    }
+    LAST_DXY_CONTEXT_DIAGNOSTICS = {
+        'symbol': symbol,
+        'dxy_unavailable_count': int(dxy_diag.get('dxy_unavailable_count', 0) or 0),
+        'dxy_applied_count': dict(dxy_diag.get('dxy_applied_count', {}) or {}),
+    }
+    LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS = {
+        'symbol': symbol,
+        'mode': str(fallback_diag.get('mode') or liquidity_fallback_mode),
+        'liquidity_fallback_used_count': int(fallback_diag.get('liquidity_fallback_used_count', 0) or 0),
+        'liquidity_fallback_blocked_count': int(fallback_diag.get('liquidity_fallback_blocked_count', 0) or 0),
+        'liquidity_fallback_reasons': dict(fallback_diag.get('liquidity_fallback_reasons', {}) or {}),
     }
     return signals

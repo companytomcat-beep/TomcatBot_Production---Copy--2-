@@ -14,6 +14,7 @@ import threading
 import argparse
 import logging
 import uuid
+from contextlib import contextmanager
 from typing import Optional, Any, List, Dict, Tuple
 from datetime import datetime, timezone
 
@@ -23,11 +24,16 @@ from core.database_manager import DatabaseManager
 from utils import NullEngine, NullDatabase
 from core import config_loader
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
-from core.order_validation import validate_levels
+from core.order_validation import (
+    resolve_max_spread_points,
+    spread_price_to_points,
+    validate_levels,
+)
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
+from core.exception_hygiene import record_exception, snapshot_exception_counters
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
 
@@ -48,6 +54,89 @@ once_mode = False
 _ctrlc_count = 0
 _last_daily_report_date: Optional[datetime] = None
 _signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
+_last_management_tf_logged: Optional[str] = None
+_stop_event = threading.Event()
+_active_trades_lock = threading.RLock()
+_active_trades_stats: Dict[str, int] = {
+    'lock_contention_waits': 0,
+    'duplicate_ticket_prevented': 0,
+    'duplicate_side_prevented': 0,
+    'missing_trade_update_skips': 0,
+}
+
+
+@contextmanager
+def _active_trades_guard(context: str):
+    acquired = _active_trades_lock.acquire(blocking=False)
+    if not acquired:
+        _active_trades_stats['lock_contention_waits'] = int(_active_trades_stats.get('lock_contention_waits', 0)) + 1
+        logging.debug('[RACE-GUARD] Waiting for active_trades lock (%s)', context)
+        _active_trades_lock.acquire()
+    try:
+        yield
+    finally:
+        _active_trades_lock.release()
+
+
+def _active_trades_snapshot() -> List[Dict[str, Any]]:
+    with _active_trades_guard('snapshot'):
+        return [dict(t) for t in list(active_trades)]
+
+
+def _active_trades_count() -> int:
+    with _active_trades_guard('count'):
+        return len(active_trades)
+
+
+def _append_active_trade_if_absent(trade: Dict[str, Any]) -> bool:
+    ticket = trade.get('position_ticket')
+    symbol = trade.get('symbol')
+    side = str(trade.get('type', '')).upper()
+    with _active_trades_guard('append'):
+        if ticket is not None and any(str(t.get('position_ticket')) == str(ticket) for t in active_trades):
+            _active_trades_stats['duplicate_ticket_prevented'] = int(_active_trades_stats.get('duplicate_ticket_prevented', 0)) + 1
+            return False
+        if symbol and side and any((t.get('symbol') == symbol) and (str(t.get('type', '')).upper() == side) for t in active_trades):
+            _active_trades_stats['duplicate_side_prevented'] = int(_active_trades_stats.get('duplicate_side_prevented', 0)) + 1
+            return False
+        active_trades.append(dict(trade))
+        return True
+
+
+def _remove_active_trades_by_tickets(ticket_values: List[Any], *, context: str) -> List[Dict[str, Any]]:
+    wanted = {str(v) for v in ticket_values if v is not None}
+    if not wanted:
+        return []
+    removed: List[Dict[str, Any]] = []
+    with _active_trades_guard(context):
+        kept: List[Dict[str, Any]] = []
+        for t in active_trades:
+            t_ticket = t.get('position_ticket')
+            if t_ticket is not None and str(t_ticket) in wanted:
+                removed.append(dict(t))
+            else:
+                kept.append(t)
+        active_trades[:] = kept
+    return removed
+
+
+def _update_active_trade_by_ticket(ticket: Any, new_trade: Dict[str, Any]) -> bool:
+    if ticket is None:
+        return False
+    ticket_s = str(ticket)
+    with _active_trades_guard('update_by_ticket'):
+        for i, t in enumerate(active_trades):
+            if str(t.get('position_ticket')) == ticket_s:
+                active_trades[i] = dict(new_trade)
+                return True
+    _active_trades_stats['missing_trade_update_skips'] = int(_active_trades_stats.get('missing_trade_update_skips', 0)) + 1
+    return False
+
+
+def _has_active_trade_side(symbol: str, action: str) -> bool:
+    side = str(action).upper()
+    with _active_trades_guard('has_side'):
+        return any((t.get('symbol') == symbol) and (str(t.get('type', '')).upper() == side) for t in active_trades)
 
 
 def _resolve_scan_timeframe(cfg: dict) -> str:
@@ -55,6 +144,28 @@ def _resolve_scan_timeframe(cfg: dict) -> str:
         tf_cfg = config_loader.resolve_timeframes(cfg)
         return str(tf_cfg.get("trend_tf") or "H4").upper()
     except Exception:
+        record_exception(
+            "main._resolve_scan_timeframe",
+            operation="resolve_timeframes",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
+        return "H4"
+
+
+def _resolve_management_timeframe(cfg: dict) -> str:
+    try:
+        tf_cfg = config_loader.resolve_timeframes(cfg)
+        if bool(tf_cfg.get("mtf_enabled", False)):
+            return str(tf_cfg.get("entry_tf") or "M15").upper()
+        return str(tf_cfg.get("trend_tf") or "H4").upper()
+    except Exception:
+        record_exception(
+            "main._resolve_management_timeframe",
+            operation="resolve_timeframes",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
         return "H4"
 
 
@@ -62,6 +173,13 @@ def _timeframe_minutes(tf: str) -> int:
     try:
         key = str(tf).upper()
     except Exception:
+        record_exception(
+            "main._timeframe_minutes",
+            operation="normalize_timeframe",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+            extra={"timeframe": tf},
+        )
         return 240
     mapping = {
         "M1": 1,
@@ -87,7 +205,13 @@ def trim_log(log_path: str, max_lines: int = 10000) -> None:
             with open(log_path, 'w', encoding='utf-8') as f:
                 f.writelines(lines)
     except Exception:
-        pass
+        record_exception(
+            "main.trim_log",
+            operation="trim_log_file",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+            extra={"log_path": log_path, "max_lines": max_lines},
+        )
 
 
 def load_bot_state() -> None:
@@ -104,7 +228,13 @@ def load_bot_state() -> None:
             date_str = data['last_daily_report_date']
             _last_daily_report_date = datetime.fromisoformat(date_str)
     except Exception:
-        pass
+        record_exception(
+            "main.load_bot_state",
+            operation="read_state_file",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+            extra={"state_file": state_file},
+        )
 
 
 def save_bot_state() -> None:
@@ -117,7 +247,13 @@ def save_bot_state() -> None:
         with open(state_file, 'w', encoding='utf-8') as f:
             json.dump({'last_daily_report_date': _last_daily_report_date.isoformat() if _last_daily_report_date else None}, f)
     except Exception:
-        pass
+        record_exception(
+            "main.save_bot_state",
+            operation="write_state_file",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+            extra={"state_file": os.path.join(BASE_DIR, 'data_history', 'bot_state.json')},
+        )
 
 
 def _resolve_risk_percent(cfg: dict) -> float:
@@ -136,6 +272,12 @@ def _resolve_risk_percent(cfg: dict) -> float:
             return 1.0
         return raw
     except Exception:
+        record_exception(
+            "main._resolve_risk_percent",
+            operation="parse_risk_percent",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
         return 1.0
 
 
@@ -145,7 +287,82 @@ def _resolve_max_open_trades(cfg: dict) -> int:
         max_open = int(risk_cfg.get('max_open_trades', 5))
         return max(1, max_open)
     except Exception:
+        record_exception(
+            "main._resolve_max_open_trades",
+            operation="parse_max_open_trades",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
         return 5
+
+
+def _request_async_shutdown(timeout: float = 2.0) -> None:
+    try:
+        from core import async_runtime
+        try:
+            async_runtime.initiate_shutdown_from_signal(timeout=timeout)
+        except Exception:
+            record_exception(
+                "main._request_async_shutdown",
+                operation="initiate_shutdown",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+                extra={"timeout": timeout},
+            )
+    except Exception:
+        record_exception(
+            "main._request_async_shutdown",
+            operation="import_async_runtime",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
+
+
+def _cleanup_process_resources(pidfile: Optional[str] = None) -> None:
+    try:
+        save_bot_state()
+    except Exception:
+        logging.exception('Failed to persist bot state during cleanup')
+    try:
+        logging.info(
+            '[RACE-GUARD] lock_waits=%d dup_ticket=%d dup_side=%d missing_updates=%d',
+            int(_active_trades_stats.get('lock_contention_waits', 0)),
+            int(_active_trades_stats.get('duplicate_ticket_prevented', 0)),
+            int(_active_trades_stats.get('duplicate_side_prevented', 0)),
+            int(_active_trades_stats.get('missing_trade_update_skips', 0)),
+        )
+    except Exception:
+        record_exception(
+            "main._cleanup_process_resources",
+            operation="log_active_trade_stats",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
+    try:
+        if db:
+            db.close()
+    except Exception:
+        logging.exception('Failed closing DB during cleanup')
+    try:
+        if engine:
+            engine.shutdown()
+    except Exception:
+        logging.exception('Failed shutting down engine during cleanup')
+    try:
+        pid_path = pidfile or os.path.join(BASE_DIR, 'bot.pid')
+        if os.path.exists(pid_path):
+            os.remove(pid_path)
+    except Exception:
+        logging.exception('Failed removing pidfile during cleanup')
+    try:
+        exc_stats = snapshot_exception_counters(reset=False)
+        logging.info(
+            "[EXCEPTION-STATS] count=%s by_location=%s",
+            exc_stats.get("exceptions_caught_count", 0),
+            exc_stats.get("exceptions_by_location", {}),
+        )
+    except Exception:
+        logging.exception("Failed logging exception counters during cleanup")
 
 
 def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int:
@@ -175,6 +392,12 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dedup_cooldown_bars = max(1, int(strategy_cfg.get('signal_dedup_cooldown_bars', 12)))
             dedup_bucket_atr_mult = float(strategy_cfg.get('signal_dedup_atr_bucket_mult', 0.25))
         except Exception:
+            record_exception(
+                "main.run_cycle",
+                operation="load_runtime_config",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
             cfg_local = {}
             dry_mode = True
             enforce_data_freshness = True
@@ -190,24 +413,29 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             try:
                 broker_positions = engine_obj.get_open_positions()
                 open_tickets = {str(p.get('ticket')) for p in broker_positions if p.get('ticket') is not None}
-                stale = [
-                    t for t in list(active_trades)
+                stale_tickets = [
+                    t.get('position_ticket')
+                    for t in _active_trades_snapshot()
                     if t.get('position_ticket') is not None and str(t.get('position_ticket')) not in open_tickets
                 ]
-                for t in stale:
-                    try:
-                        active_trades.remove(t)
-                    except ValueError:
-                        pass
+                removed = _remove_active_trades_by_tickets(stale_tickets, context='run_cycle_pre_scan_prune')
+                for t in removed:
                     try:
                         if state_mgr is not None:
                             state_mgr.remove_trade(str(t.get('position_ticket')))
                     except Exception:
                         logging.exception('[EXEC] Failed to remove stale trade %s from state DB', t.get('position_ticket'))
-                if stale:
-                    logging.info('[EXEC] Pruned %d stale local trade(s) before scanning', len(stale))
+                if removed:
+                    logging.info('[EXEC] Pruned %d stale local trade(s) before scanning', len(removed))
             except Exception:
-                logging.exception('[EXEC] Failed pre-scan sync with broker open positions')
+                record_exception(
+                    "main.run_cycle",
+                    operation="pre_scan_broker_sync",
+                    logger=logging.getLogger(__name__),
+                    symbol="*",
+                    timeframe=scan_tf,
+                    recoverable=True,
+                )
         for symbol in symbols:
             try:
                 if verbose:
@@ -230,7 +458,14 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     try:
                         df = ensure_volume(df, symbol=symbol, engine=engine_obj)
                     except Exception:
-                        logging.exception('[SCAN] Failed to normalize volume for %s', symbol)
+                        record_exception(
+                            "main.run_cycle",
+                            operation="ensure_volume",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=primary_tf,
+                            recoverable=True,
+                        )
 
                     if enforce_data_freshness:
                         try:
@@ -239,7 +474,14 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 logging.warning('[SCAN] %s skipped: stale market data', symbol)
                                 continue
                         except Exception:
-                            logging.exception('[SCAN] Freshness check failed for %s', symbol)
+                            record_exception(
+                                "main.run_cycle",
+                                operation="data_freshness_check",
+                                logger=logging.getLogger(__name__),
+                                symbol=symbol,
+                                timeframe=primary_tf,
+                                recoverable=True,
+                            )
 
                     candidate_signals = generate_signals(symbol, df)
                     candidate_signals = filter_signals_by_trend(candidate_signals, df, mtf_enabled=mtf_enabled)
@@ -284,17 +526,40 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     try:
                                         info = engine_obj.get_symbol_info(symbol) or {}
                                     except Exception:
+                                        record_exception(
+                                            "main.run_cycle",
+                                            operation="get_symbol_info",
+                                            logger=logging.getLogger(__name__),
+                                            symbol=symbol,
+                                            timeframe=primary_tf,
+                                            recoverable=True,
+                                        )
                                         info = {}
                                 tick_size = info.get('tick_size') or info.get('point')
                                 point = info.get('point')
+                                risk_cfg_local = (cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {})
                                 try:
-                                    min_stop_points = int((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('min_stop_points', 10))
+                                    min_stop_points = int(risk_cfg_local.get('min_stop_points', 10))
                                 except Exception:
                                     min_stop_points = 10
                                 try:
-                                    max_spread_cfg = float((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('max_spread', 0.0))
+                                    max_spread_cfg = float(risk_cfg_local.get('max_spread', 0.0))
                                 except Exception:
                                     max_spread_cfg = 0.0
+                                spread_price = info.get('spread_price')
+                                spread_points = info.get('spread_points')
+                                if spread_points is None:
+                                    spread_points = spread_price_to_points(
+                                        spread_price,
+                                        point=point,
+                                        tick_size=tick_size,
+                                    )
+                                max_spread_points = resolve_max_spread_points(
+                                    symbol,
+                                    risk_cfg_local,
+                                    point=point,
+                                    tick_size=tick_size,
+                                )
                                 try:
                                     cfg_min_stop_price = (float(point) * float(min_stop_points)) if point is not None else None
                                 except Exception:
@@ -315,14 +580,24 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     entry_price=float(entry_val),
                                     sl=float(sl_val),
                                     tp=float(tp_val) if tp_val is not None else float(entry_val),
-                                    spread=info.get('spread_price'),
+                                    spread=spread_price,
+                                    spread_points=spread_points,
                                     tick_size=tick_size,
                                     min_stop_distance=min_stop_distance,
                                     freeze_level=freeze_level_price,
-                                    max_spread=max_spread_cfg if max_spread_cfg > 0 else None,
+                                    max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points is None or max_spread_points <= 0)) else None,
+                                    max_spread_points=max_spread_points,
                                 )
                                 if not is_levels_ok:
-                                    logging.warning('[EXEC] Level validation failed for %s %s: %s', symbol, action, levels_reason)
+                                    logging.warning(
+                                        '[EXEC] Level validation failed for %s %s: %s (spread_points=%s max_spread_points=%s spread_price=%s)',
+                                        symbol,
+                                        action,
+                                        levels_reason,
+                                        spread_points,
+                                        max_spread_points,
+                                        spread_price,
+                                    )
                                     continue
 
                                 sl_val = float(norm_sl) if norm_sl is not None else float(sl_val)
@@ -379,21 +654,24 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     logging.warning('[EXEC] Risk calc rejected for %s %s: %s', symbol, action, vol_reason)
                                     continue
                             except Exception:
-                                logging.exception('[EXEC] Risk calculation failed for %s', symbol)
+                                record_exception(
+                                    "main.run_cycle",
+                                    operation="risk_calc",
+                                    logger=logging.getLogger(__name__),
+                                    symbol=symbol,
+                                    timeframe=primary_tf,
+                                    recoverable=True,
+                                )
                                 continue
 
                             # Execute: DRY or LIVE
                             try:
-                                if len(active_trades) >= int(max_open_trades):
+                                if _active_trades_count() >= int(max_open_trades):
                                     logging.info('[EXEC] Max open trades reached (%s); skipping %s %s', max_open_trades, symbol, action)
                                     continue
 
                                 # Duplicate guard: do not open same-side position for same symbol twice.
-                                existing_local = any(
-                                    (t.get('symbol') == symbol) and (str(t.get('type', '')).upper() == action)
-                                    for t in active_trades
-                                )
-                                if existing_local:
+                                if _has_active_trade_side(symbol, action):
                                     logging.info('[EXEC] Skip duplicate local position for %s %s', symbol, action)
                                     continue
 
@@ -408,7 +686,14 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                 logging.info('[EXEC] Skip %s: broker already has open position(s)', symbol)
                                                 continue
                                     except Exception:
-                                        logging.exception('[EXEC] Broker duplicate-position check failed for %s', symbol)
+                                        record_exception(
+                                            "main.run_cycle",
+                                            operation="broker_duplicate_check",
+                                            logger=logging.getLogger(__name__),
+                                            symbol=symbol,
+                                            timeframe=primary_tf,
+                                            recoverable=True,
+                                        )
 
                                 if dry_mode:
                                     # Dry-run execution: pass DB and state_mgr (may be null) for optional persistence
@@ -418,23 +703,30 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                         try:
                                             sim_ticket = res.get('sim_id')
                                             if sim_ticket is not None:
-                                                exists = any(str(t.get('position_ticket')) == str(sim_ticket) for t in active_trades)
-                                                if not exists:
-                                                    active_trades.append({
-                                                        'symbol': symbol,
-                                                        'type': str(getattr(sig, 'direction', 'buy')).upper(),
-                                                        'entry': float(entry_val),
-                                                        'sl': float(sl_val or 0.0),
-                                                        'tp': float(tp_val or 0.0),
-                                                        'signal_id': getattr(sig, 'signal_id', None),
-                                                        'tg_msg_id': None,
-                                                        'position_ticket': sim_ticket,
-                                                        'volume': float(vol),
-                                                        'partial_taken': False,
-                                                        'timestamp': datetime.now(timezone.utc).isoformat(),
-                                                    })
+                                                appended = _append_active_trade_if_absent({
+                                                    'symbol': symbol,
+                                                    'type': str(getattr(sig, 'direction', 'buy')).upper(),
+                                                    'entry': float(entry_val),
+                                                    'sl': float(sl_val or 0.0),
+                                                    'tp': float(tp_val or 0.0),
+                                                    'signal_id': getattr(sig, 'signal_id', None),
+                                                    'tg_msg_id': None,
+                                                    'position_ticket': sim_ticket,
+                                                    'volume': float(vol),
+                                                    'partial_taken': False,
+                                                    'timestamp': datetime.now(timezone.utc).isoformat(),
+                                                })
+                                                if not appended:
+                                                    logging.debug('[RACE-GUARD] Prevented duplicate dry trade append for %s ticket=%s', symbol, sim_ticket)
                                         except Exception:
-                                            logging.exception('[EXEC][DRY] Failed to add active trade for %s', symbol)
+                                            record_exception(
+                                                "main.run_cycle",
+                                                operation="append_dry_trade",
+                                                logger=logging.getLogger(__name__),
+                                                symbol=symbol,
+                                                timeframe=primary_tf,
+                                                recoverable=True,
+                                            )
                                 else:
                                     # Safety guard: require real MT5 connection
                                     connected = bool(getattr(engine_obj, 'connected', False))
@@ -449,32 +741,53 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                         if state_mgr is not None and exec_res.get('success'):
                                             state_mgr.save_open_trade({'ticket': exec_res.get('order') or exec_res.get('deal') or None, 'symbol': symbol, 'entry': entry_val, 'sl': sl_val, 'tp': tp_val, 'volume': vol, 'reason': 'live_exec', 'status': 'open', 'metadata': exec_res, 'partial_taken': 0, 'opened_at': datetime.now(timezone.utc).isoformat()})
                                     except Exception:
-                                        logging.exception('[EXEC] Persistence of live execution failed for %s', symbol)
+                                        record_exception(
+                                            "main.run_cycle",
+                                            operation="persist_live_execution",
+                                            logger=logging.getLogger(__name__),
+                                            symbol=symbol,
+                                            timeframe=primary_tf,
+                                            recoverable=True,
+                                        )
 
                                     if exec_res.get('success'):
                                         try:
                                             live_ticket = exec_res.get('order') or exec_res.get('deal')
                                             if live_ticket is not None:
-                                                exists = any(str(t.get('position_ticket')) == str(live_ticket) for t in active_trades)
-                                                if not exists:
-                                                    active_trades.append({
-                                                        'symbol': symbol,
-                                                        'type': str(action).upper(),
-                                                        'entry': float(entry_val),
-                                                        'sl': float(sl_val or 0.0),
-                                                        'tp': float(tp_val or 0.0),
-                                                        'signal_id': getattr(sig, 'signal_id', None),
-                                                        'tg_msg_id': None,
-                                                        'position_ticket': live_ticket,
-                                                        'volume': float(vol),
-                                                        'partial_taken': False,
-                                                        'timestamp': datetime.now(timezone.utc).isoformat(),
-                                                    })
+                                                appended = _append_active_trade_if_absent({
+                                                    'symbol': symbol,
+                                                    'type': str(action).upper(),
+                                                    'entry': float(entry_val),
+                                                    'sl': float(sl_val or 0.0),
+                                                    'tp': float(tp_val or 0.0),
+                                                    'signal_id': getattr(sig, 'signal_id', None),
+                                                    'tg_msg_id': None,
+                                                    'position_ticket': live_ticket,
+                                                    'volume': float(vol),
+                                                    'partial_taken': False,
+                                                    'timestamp': datetime.now(timezone.utc).isoformat(),
+                                                })
+                                                if not appended:
+                                                    logging.debug('[RACE-GUARD] Prevented duplicate live trade append for %s ticket=%s', symbol, live_ticket)
                                         except Exception:
-                                            logging.exception('[EXEC][LIVE] Failed to add active trade for %s', symbol)
+                                            record_exception(
+                                                "main.run_cycle",
+                                                operation="append_live_trade",
+                                                logger=logging.getLogger(__name__),
+                                                symbol=symbol,
+                                                timeframe=primary_tf,
+                                                recoverable=True,
+                                            )
                                     logging.info('[EXEC][LIVE] mode=LIVE symbol=%s lot=%s risk_percent=%s score=%s result=%s', symbol, vol, risk_percent_cfg, getattr(sig, 'confidence_score', None), exec_res)
                             except Exception:
-                                logging.exception('[EXEC] Execution failed for %s', symbol)
+                                record_exception(
+                                    "main.run_cycle",
+                                    operation="execute_order",
+                                    logger=logging.getLogger(__name__),
+                                    symbol=symbol,
+                                    timeframe=primary_tf,
+                                    recoverable=True,
+                                )
                                 continue
                     else:
                         if verbose:
@@ -482,14 +795,26 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 else:
                     logging.warning('[SCAN] %s: No market data', symbol)
             
-            except Exception as e:
-                logging.exception('[SCAN] Error analyzing %s', symbol)
+            except Exception:
+                record_exception(
+                    "main.run_cycle",
+                    operation="analyze_symbol",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    timeframe=scan_tf,
+                    recoverable=True,
+                )
                 continue
         
         logging.info('[HEARTBEAT] Scan complete: %d signals generated', signals_count)
     
     except Exception:
-        logging.exception('Error in run_cycle')
+        record_exception(
+            "main.run_cycle",
+            operation="run_cycle_outer",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
     
     return signals_count
 
@@ -497,12 +822,14 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
     """Manage active trade positions: check Take Profit, trailing Stop Loss, partial TP."""
     try:
-        if len(active_trades) == 0:
+        global _last_management_tf_logged
+        active_snapshot = _active_trades_snapshot()
+        if len(active_snapshot) == 0:
             if verbose:
                 logging.debug('[TRADE_MGR] No active trades')
             return
         
-        logging.info('[TRADE_MGR] Managing %d active trade(s)', len(active_trades))
+        logging.info('[TRADE_MGR] Managing %d active trade(s)', len(active_snapshot))
         from execution_layer.trade_guardian import manage_open_positions
         
         cfg = config_loader.config.load() or {}
@@ -518,45 +845,67 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
         trailing_enabled = bool(execution_cfg.get('trailing_enabled', True))
         trailing_start_rr = float(execution_cfg.get('trailing_start_rr', 0.0))
         trailing_step_rr = float(execution_cfg.get('trailing_step_rr', 0.0))
-        scan_tf = _resolve_scan_timeframe(cfg)
+        management_tf = _resolve_management_timeframe(cfg)
+        if _last_management_tf_logged != management_tf:
+            logging.info('[TRADE_MGR] management timeframe=%s', management_tf)
+            _last_management_tf_logged = management_tf
 
         # In live mode, drop locally persisted trades that are already closed on broker.
         if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
             try:
                 broker_positions = engine_obj.get_open_positions()
                 open_tickets = {str(p.get('ticket')) for p in broker_positions if p.get('ticket') is not None}
-                stale = [
-                    t for t in list(active_trades)
+                stale_tickets = [
+                    t.get('position_ticket')
+                    for t in _active_trades_snapshot()
                     if t.get('position_ticket') is not None and str(t.get('position_ticket')) not in open_tickets
                 ]
-                if stale:
-                    for t in stale:
-                        try:
-                            active_trades.remove(t)
-                        except ValueError:
-                            pass
+                removed = _remove_active_trades_by_tickets(stale_tickets, context='manage_active_prune')
+                if removed:
+                    for t in removed:
                         try:
                             completed_trades.append(dict(t))
                         except Exception:
-                            pass
+                            record_exception(
+                                "main.manage_active_trades",
+                                operation="append_completed_trade",
+                                logger=logging.getLogger(__name__),
+                                symbol=str(t.get("symbol") or ""),
+                                timeframe=management_tf,
+                                recoverable=True,
+                            )
                         try:
                             if state_mgr is not None:
                                 state_mgr.remove_trade(str(t.get('position_ticket')))
                         except Exception:
-                            logging.exception('[TRADE_MGR] Failed to remove stale trade %s from state DB', t.get('position_ticket'))
-                    logging.info('[TRADE_MGR] Removed %d stale local trade(s) already closed on broker', len(stale))
+                            record_exception(
+                                "main.manage_active_trades",
+                                operation="remove_state_trade",
+                                logger=logging.getLogger(__name__),
+                                symbol=str(t.get("symbol") or ""),
+                                timeframe=management_tf,
+                                recoverable=True,
+                                extra={"ticket": t.get("position_ticket")},
+                            )
+                    logging.info('[TRADE_MGR] Removed %d stale local trade(s) already closed on broker', len(removed))
             except Exception:
-                logging.exception('[TRADE_MGR] Failed syncing local active_trades with broker open positions')
+                record_exception(
+                    "main.manage_active_trades",
+                    operation="sync_with_broker_open_positions",
+                    logger=logging.getLogger(__name__),
+                    timeframe=management_tf,
+                    recoverable=True,
+                )
         
         if engine_obj and hasattr(engine_obj, 'fetch_symbol_data'):
             by_symbol = {}
-            for t in active_trades:
+            for t in _active_trades_snapshot():
                 sym = t.get('symbol')
                 if sym:
                     by_symbol.setdefault(sym, []).append(t)
 
             for symbol, symbol_trades in by_symbol.items():
-                df = engine_obj.fetch_symbol_data(symbol, scan_tf)
+                df = engine_obj.fetch_symbol_data(symbol, management_tf)
                 if df is None or len(df) == 0:
                     continue
                 tick_size = None
@@ -576,6 +925,14 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
                                 or getattr(sinfo, 'point', None)
                             )
                 except Exception:
+                    record_exception(
+                        "main.manage_active_trades",
+                        operation="get_symbol_info_for_tick_size",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=management_tf,
+                        recoverable=True,
+                    )
                     tick_size = None
 
                 updated_symbol_trades = manage_open_positions(
@@ -607,18 +964,38 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
                             try:
                                 engine_obj.modify_position(ticket, sl=new_sl, tp=new_tp)
                             except Exception:
-                                logging.exception('[TRADE_MGR] Failed to sync SL/TP for %s ticket %s', symbol, ticket)
+                                record_exception(
+                                    "main.manage_active_trades",
+                                    operation="sync_sltp_to_broker",
+                                    logger=logging.getLogger(__name__),
+                                    symbol=symbol,
+                                    timeframe=management_tf,
+                                    recoverable=True,
+                                    extra={"ticket": ticket},
+                                )
                     except Exception:
-                        logging.exception('[TRADE_MGR] Failed preparing SL/TP sync for %s', symbol)
-
-                    old_trade.clear()
-                    old_trade.update(new_trade)
+                        record_exception(
+                            "main.manage_active_trades",
+                            operation="prepare_sltp_sync",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=management_tf,
+                            recoverable=True,
+                        )
+                    ticket = new_trade.get('position_ticket') or old_trade.get('position_ticket')
+                    if not _update_active_trade_by_ticket(ticket, new_trade):
+                        logging.debug('[RACE-GUARD] Skipped active trade update; ticket not found (%s)', ticket)
 
             if verbose:
                 logging.info('[TRADE_MGR] Updated trades')
     
     except Exception:
-        logging.exception('Error in manage_active_trades')
+        record_exception(
+            "main.manage_active_trades",
+            operation="manage_active_outer",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+        )
 
 
 def main() -> None:
@@ -647,13 +1024,26 @@ def main() -> None:
                         raw_pid = f.read().strip()
                     old_pid = int(raw_pid)
                 except Exception:
+                    record_exception(
+                        "main.main",
+                        operation="read_stale_pidfile",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                        extra={"pidfile": stale_pidfile},
+                    )
                     old_pid = None
 
                 if old_pid is None or old_pid == os.getpid():
                     try:
                         os.remove(stale_pidfile)
                     except Exception:
-                        pass
+                        record_exception(
+                            "main.main",
+                            operation="remove_stale_pidfile",
+                            logger=logging.getLogger(__name__),
+                            recoverable=True,
+                            extra={"pidfile": stale_pidfile},
+                        )
                 else:
                     try:
                         os.kill(old_pid, 0)
@@ -661,9 +1051,20 @@ def main() -> None:
                         try:
                             os.remove(stale_pidfile)
                         except Exception:
-                            pass
+                            record_exception(
+                                "main.main",
+                                operation="remove_dead_process_pidfile",
+                                logger=logging.getLogger(__name__),
+                                recoverable=True,
+                                extra={"pidfile": stale_pidfile, "old_pid": old_pid},
+                            )
         except Exception:
-            logging.exception('Stale pidfile cleanup failed')
+            record_exception(
+                "main.main",
+                operation="stale_pidfile_cleanup",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
 
         # Setup logging via startup_manager
         from core.startup_manager import (
@@ -682,8 +1083,14 @@ def main() -> None:
         def _init_engine_thread():
             try:
                 engine_result[0] = init_engine(args.skip_mt5, BASE_DIR)
-            except Exception as e:
-                logging.exception('[BOOT] Engine init failed')
+            except Exception:
+                record_exception(
+                    "main.main",
+                    operation="init_engine_thread",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                    extra={"skip_mt5": bool(args.skip_mt5)},
+                )
                 engine_result[0] = NullEngine()
         
         engine_thread = threading.Thread(target=_init_engine_thread, daemon=True)
@@ -708,6 +1115,12 @@ def main() -> None:
             try:
                 db_result[0] = DatabaseManager(os.path.join(BASE_DIR, 'bot_data.db'))
             except Exception:
+                record_exception(
+                    "main.main",
+                    operation="init_db_thread",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                )
                 db_result[0] = NullDatabase()
         
         db_thread = threading.Thread(target=_init_db, daemon=True)
@@ -722,7 +1135,8 @@ def main() -> None:
         state_mgr = init_state_manager(BASE_DIR, config_loader)
         restored = restore_active_trades(state_mgr)
         if restored:
-            active_trades.extend(restored)
+            with _active_trades_guard('restore_active_trades'):
+                active_trades.extend(restored)
         load_bot_state()  # Restore last_daily_report_date
         logging.info('[BOOT] Restored %d active trades', len(restored) if restored else 0)
         print('[BOOT] [05/07] State manager ready')
@@ -730,7 +1144,15 @@ def main() -> None:
         # Setup graceful shutdown (registers atexit + signal handlers)
         print('[BOOT] [05/07] Setting up shutdown handlers...')
         logging.info('[BOOT] Registering signal handlers and atexit')
-        pidfile = setup_shutdown_handlers(BASE_DIR, engine, db, state_mgr, active_trades)
+        pidfile = setup_shutdown_handlers(
+            BASE_DIR,
+            engine,
+            db,
+            state_mgr,
+            active_trades,
+            active_trades_lock=_active_trades_lock,
+            shutdown_event=_stop_event,
+        )
         print('[BOOT] [06/07] Shutdown handlers registered')
         
         # Check single-instance lock
@@ -748,7 +1170,12 @@ def main() -> None:
         try:
             config_loader.config._loaded = False
         except Exception:
-            pass
+            record_exception(
+                "main.main",
+                operation="reset_config_loader_cache",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
         # Load symbols from config
         cfg = config_loader.config.load() or {}
         # CLI override of execution.dry_run_orders must take precedence
@@ -763,10 +1190,31 @@ def main() -> None:
                 try:
                     config_loader.config._data = cfg
                 except Exception:
-                    pass
+                    record_exception(
+                        "main.main",
+                        operation="apply_cli_dry_run_override_to_cache",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                    )
         except Exception:
-            logging.exception('Failed to apply CLI override for dry_run_orders')
+            record_exception(
+                "main.main",
+                operation="apply_cli_dry_run_override",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
         symbols: List[str] = cfg.get('symbols', [])
+        try:
+            strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
+            tf_cfg = config_loader.resolve_timeframes(cfg)
+            sell_enabled = bool(strategy_cfg.get('sell_signals_enabled', False))
+            logging.info(
+                '[INIT] SELL signals enabled=%s (mtf_enabled=%s)',
+                sell_enabled,
+                bool(tf_cfg.get('mtf_enabled', False)),
+            )
+        except Exception:
+            logging.exception('[INIT] Failed to resolve SELL enablement summary')
         logging.info('[INIT] Loaded %d symbols from config', len(symbols))
         print(f'[BOOT] [07/07] Ready! Loaded {len(symbols)} symbols')
         logging.info('[BOOT] ========== STARTUP COMPLETE ==========')
@@ -774,163 +1222,74 @@ def main() -> None:
         
         # Run core loop(s)
         if args.once:
-            # Start a watchdog that will hard-exit if the single-run hangs
-            def _force_exit_watchdog():
-                try:
-                    logging.warning('Single-run timeout reached; forcing hard exit')
-                    pidfile_local = os.path.join(BASE_DIR, 'bot.pid')
-                    try:
-                        if os.path.exists(pidfile_local):
-                            os.remove(pidfile_local)
-                    except Exception:
-                        pass
-                finally:
-                    os._exit(0)
-
-            watchdog = threading.Timer(60.0, _force_exit_watchdog)
-            watchdog.daemon = True
-            watchdog.start()
             # Single cycle: run_cycle then exit
             try:
                 run_cycle(engine, symbols, verbose=args.verbose)
-            except Exception as e:
-                logging.exception('[ONCE] Exception in run_cycle: %s', e)
-            finally:
-                try:
-                    watchdog.cancel()
-                except Exception:
-                    pass
-
-                # Perform explicit cleanup so process exits cleanly (engine, DB, pidfile)
-                try:
-                    try:
-                        print('[SHUTDOWN] Engine shutdown...')
-                        if engine:
-                            engine.shutdown()
-                    except Exception:
-                        pass
-
-                    try:
-                        print('[SHUTDOWN] DB close...')
-                        if db:
-                            db.close()
-                    except Exception:
-                        pass
-
-                    try:
-                        if os.path.exists(pidfile):
-                            os.remove(pidfile)
-                    except Exception:
-                        pass
-                except Exception:
-                    logging.exception('Error during single-run cleanup')
-
-            shutdown_flag = True
-            print('[SHUTDOWN] Finalizing and forcing process exit')
-            try:
-                try:
-                    sys.stdout.flush()
-                except Exception:
-                    pass
-
-                # Gracefully try to shut down async runtime
-                try:
-                    from core import async_runtime
-                    try:
-                        async_runtime.initiate_shutdown_from_signal(timeout=2.0)
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
-
-                # Start one watchdog to forcibly exit after 3 seconds if still running
-                def _force_exit():
-                    try:
-                        logging.warning('[SHUTDOWN] Force exit triggered')
-                    except Exception:
-                        pass
-                    os._exit(0)
-
-                wt = threading.Timer(3.0, _force_exit)
-                wt.daemon = True
-                wt.start()
-
-                # Exit normally; watchdog will force if needed
-                sys.exit(0)
-            except SystemExit:
-                pass
             except Exception:
-                logging.exception('[SHUTDOWN] Exception during exit sequence')
-                os._exit(1)
+                record_exception(
+                    "main.main",
+                    operation="once_run_cycle",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                )
+            finally:
+                shutdown_flag = True
+                _stop_event.set()
+                _request_async_shutdown(timeout=2.0)
+                _cleanup_process_resources(pidfile=pidfile)
+            return
         else:
             # Continuous mode: delegate to orchestrator
             run_orchestrator(
                 run_cycle, manage_active_trades, tg_manage,
                 engine, symbols, args,
-                active_trades, config_loader.config, log_path, trim_log
+                active_trades, config_loader.config, log_path, trim_log,
+                stop_event=_stop_event,
             )
+            shutdown_flag = True
+            _stop_event.set()
+            _request_async_shutdown(timeout=2.0)
+            _cleanup_process_resources(pidfile=pidfile)
+            return
     
     except KeyboardInterrupt:
         print('\n[STOP] Shutting down gracefully...')
         try:
             logging.info('KeyboardInterrupt: sending offline log and shutting down')
         except Exception:
-            pass
-        try:
-            # If async runtime exists, request shutdown
-            from core import async_runtime
-            try:
-                async_runtime.initiate_shutdown_from_signal(timeout=2.0)
-            except Exception:
-                pass
-        except Exception:
-            pass
-        # Start a watchdog to force exit if shutdown hangs
-        try:
-            import threading, os as _os
-            wt = threading.Timer(2.0, lambda: _os._exit(0))
-            wt.daemon = True
-            wt.start()
-        except Exception:
-            pass
+            record_exception(
+                "main.main",
+                operation="keyboard_interrupt_log",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+        shutdown_flag = True
+        _stop_event.set()
+        _request_async_shutdown(timeout=2.0)
+        _cleanup_process_resources()
+        return
     except Exception:
-        try:
-            logging.exception('Unhandled exception (crash)')
-        except Exception:
-            pass
-        try:
-            from core import async_runtime
-            try:
-                async_runtime.initiate_shutdown_from_signal(timeout=2.0)
-            except Exception:
-                pass
-        except Exception:
-            pass
-        try:
-            import threading, os as _os
-            wt = threading.Timer(2.0, lambda: _os._exit(0))
-            wt.daemon = True
-            wt.start()
-        except Exception:
-            pass
+        record_exception(
+            "main.main",
+            operation="main_outer_unhandled",
+            logger=logging.getLogger(__name__),
+            recoverable=False,
+        )
+        shutdown_flag = True
+        _stop_event.set()
+        _request_async_shutdown(timeout=2.0)
+        _cleanup_process_resources()
         raise
-
-    # Final hard exit to ensure no lingering threads/processes
-    try:
-        pidfile = os.path.join(BASE_DIR, 'bot.pid')
-        try:
-            if os.path.exists(pidfile):
-                os.remove(pidfile)
-        except Exception:
-            pass
-    except Exception:
-        pass
-    os._exit(0)
 
 
 if __name__ == '__main__':
     try:
         main()
     except Exception:
-        logging.exception('Fatal error in main')
+        record_exception(
+            "main.__main__",
+            operation="fatal_error",
+            logger=logging.getLogger(__name__),
+            recoverable=False,
+        )
         raise

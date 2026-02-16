@@ -6,6 +6,7 @@ import threading
 from typing import Any, List, Dict, Tuple, Optional
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from core.exception_hygiene import record_exception
 
 logger = logging.getLogger(__name__)
 
@@ -18,15 +19,27 @@ def setup_logging(base_dir: str, trim_log_fn: Any = None) -> str:
     logs_dir = os.path.join(base_dir, 'logs')
     try:
         os.makedirs(logs_dir, exist_ok=True)
-    except Exception:
-        pass
+    except OSError:
+        record_exception(
+            "core.startup_manager.setup_logging",
+            operation="create_logs_dir",
+            logger=logger,
+            recoverable=True,
+            extra={"logs_dir": logs_dir},
+        )
     log_path = os.path.join(logs_dir, 'bot_log.txt')
     # trim log at startup if function provided
     if trim_log_fn is not None:
         try:
             trim_log_fn(log_path, max_lines=10000)
         except Exception:
-            pass
+            record_exception(
+                "core.startup_manager.setup_logging",
+                operation="trim_startup_log",
+                logger=logger,
+                recoverable=True,
+                extra={"log_path": log_path},
+            )
     fh = logging.FileHandler(log_path, encoding='utf-8')
     fmt = '[%(asctime)s] %(levelname)s: %(message)s'
     fh.setFormatter(TehranFormatter(fmt=fmt, datefmt='%Y-%m-%d %H:%M:%S %Z'))
@@ -42,6 +55,12 @@ def init_state_manager(base_dir: str, config_loader: Any):
         try:
             cfg = config_loader.config.load() if config_loader is not None else {}
         except Exception:
+            record_exception(
+                "core.startup_manager.init_state_manager",
+                operation="load_config",
+                logger=logger,
+                recoverable=True,
+            )
             cfg = {}
         state_db_cfg = cfg.get('state_db') if isinstance(cfg, dict) else None
         if state_db_cfg:
@@ -53,7 +72,12 @@ def init_state_manager(base_dir: str, config_loader: Any):
             state_db_path = os.path.join(base_dir, 'bot_state.db')
         return get_state_manager(state_db_path)
     except Exception:
-        logger.exception('Failed to init state manager')
+        record_exception(
+            "core.startup_manager.init_state_manager",
+            operation="get_state_manager",
+            logger=logger,
+            recoverable=True,
+        )
         return None
 
 
@@ -70,7 +94,7 @@ def restore_active_trades(state_mgr: Any) -> List[Dict[str, Any]]:
                         ticket_val = None
                         try:
                             ticket_val = int(ticket)
-                        except Exception:
+                        except (TypeError, ValueError):
                             ticket_val = ticket
                         pos = {
                             'symbol': t.get('symbol'),
@@ -87,14 +111,33 @@ def restore_active_trades(state_mgr: Any) -> List[Dict[str, Any]]:
                         }
                         active_trades.append(pos)
                     except Exception:
-                        logger.exception('Failed to restore persisted trade %s', t)
+                        record_exception(
+                            "core.startup_manager.restore_active_trades",
+                            operation="restore_trade_row",
+                            logger=logger,
+                            recoverable=True,
+                            extra={"trade": t},
+                        )
                 logger.info('Restored %s persisted open trades into active_trades', len(loaded))
     except Exception:
-        logger.exception('Failed to restore persisted open trades at startup')
+        record_exception(
+            "core.startup_manager.restore_active_trades",
+            operation="restore_open_trades",
+            logger=logger,
+            recoverable=True,
+        )
     return active_trades
 
 
-def setup_shutdown_handlers(base_dir: str, engine: Any, db: Any, state_mgr: Any, active_trades: List[Dict[str, Any]]) -> str:
+def setup_shutdown_handlers(
+    base_dir: str,
+    engine: Any,
+    db: Any,
+    state_mgr: Any,
+    active_trades: List[Dict[str, Any]],
+    active_trades_lock: Any = None,
+    shutdown_event: Any = None,
+) -> str:
     """Register graceful shutdown (atexit + signal handlers). Returns pidfile_path."""
     pidfile = os.path.join(base_dir, 'bot.pid')
 
@@ -102,35 +145,80 @@ def setup_shutdown_handlers(base_dir: str, engine: Any, db: Any, state_mgr: Any,
         try:
             logger.info('Safe shutdown: notifier removed, proceeding with engine/db cleanup')
         except Exception:
-            pass
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.safe_shutdown",
+                operation="log_shutdown_start",
+                logger=logger,
+                recoverable=True,
+            )
         try:
             if engine:
                 try:
                     engine.shutdown()
                 except Exception:
-                    pass
+                    record_exception(
+                        "core.startup_manager.setup_shutdown_handlers.safe_shutdown",
+                        operation="engine_shutdown",
+                        logger=logger,
+                        recoverable=True,
+                    )
         except Exception:
-            pass
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.safe_shutdown",
+                operation="engine_shutdown_outer",
+                logger=logger,
+                recoverable=True,
+            )
         try:
             if db:
                 try:
                     db.close()
                 except Exception:
-                    pass
+                    record_exception(
+                        "core.startup_manager.setup_shutdown_handlers.safe_shutdown",
+                        operation="db_close",
+                        logger=logger,
+                        recoverable=True,
+                    )
         except Exception:
-            pass
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.safe_shutdown",
+                operation="db_close_outer",
+                logger=logger,
+                recoverable=True,
+            )
         try:
             if os.path.exists(pidfile):
                 os.remove(pidfile)
-        except Exception:
-            pass
+        except OSError:
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.safe_shutdown",
+                operation="remove_pidfile",
+                logger=logger,
+                recoverable=True,
+                extra={"pidfile": pidfile},
+            )
 
     # Persist active trades before shutdown
     def persist_trades() -> None:
         try:
             if state_mgr is None:
                 return
-            for t in list(active_trades):
+            if active_trades_lock is not None:
+                try:
+                    with active_trades_lock:
+                        trades_snapshot = [dict(t) for t in list(active_trades)]
+                except Exception:
+                    record_exception(
+                        "core.startup_manager.setup_shutdown_handlers.persist_trades",
+                        operation="snapshot_with_lock",
+                        logger=logger,
+                        recoverable=True,
+                    )
+                    trades_snapshot = [dict(t) for t in list(active_trades)]
+            else:
+                trades_snapshot = [dict(t) for t in list(active_trades)]
+            for t in trades_snapshot:
                 try:
                     ticket = t.get('position_ticket') or t.get('ticket')
                     if ticket is None:
@@ -149,41 +237,60 @@ def setup_shutdown_handlers(base_dir: str, engine: Any, db: Any, state_mgr: Any,
                         'opened_at': t.get('timestamp') or datetime.now(__import__('datetime').timezone.utc).isoformat()
                     })
                 except Exception:
-                    logger.exception('Failed persisting trade %s', t)
+                    record_exception(
+                        "core.startup_manager.setup_shutdown_handlers.persist_trades",
+                        operation="save_open_trade",
+                        logger=logger,
+                        recoverable=True,
+                        extra={"trade": t},
+                    )
         except Exception:
-            logger.exception('Failed during shutdown persistence')
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.persist_trades",
+                operation="persist_shutdown_snapshot",
+                logger=logger,
+                recoverable=True,
+            )
 
     atexit.register(persist_trades)
     atexit.register(safe_shutdown)
     # Stronger signal handling: ensure shutdown proceeds and force-exit if it hangs
     def _signal_handler(signum, frame):
         logger.info('Received signal %s, initiating graceful shutdown', signum)
+        try:
+            if shutdown_event is not None and hasattr(shutdown_event, 'set'):
+                shutdown_event.set()
+        except Exception:
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.signal_handler",
+                operation="set_shutdown_event",
+                logger=logger,
+                recoverable=True,
+            )
 
         def _do_shutdown():
             try:
                 persist_trades()
             except Exception:
-                logger.exception('Error persisting trades during signal shutdown')
+                record_exception(
+                    "core.startup_manager.setup_shutdown_handlers.signal_handler",
+                    operation="persist_trades_from_signal",
+                    logger=logger,
+                    recoverable=True,
+                )
             try:
                 safe_shutdown()
             except Exception:
-                logger.exception('Error during safe_shutdown in signal handler')
+                record_exception(
+                    "core.startup_manager.setup_shutdown_handlers.signal_handler",
+                    operation="safe_shutdown_from_signal",
+                    logger=logger,
+                    recoverable=True,
+                )
 
         # run shutdown in a separate thread so signal handler returns quickly
         t = threading.Thread(target=_do_shutdown, name='shutdown-thread', daemon=True)
         t.start()
-
-        # schedule a forced exit if shutdown does not complete in time
-        def _force_exit():
-            logger.warning('Forced exit triggered after shutdown timeout')
-            try:
-                os._exit(1)
-            except Exception:
-                pass
-
-        timer = threading.Timer(5.0, _force_exit)
-        timer.daemon = True
-        timer.start()
 
         # Also attempt to trigger async runtime shutdown if available
         try:
@@ -191,16 +298,33 @@ def setup_shutdown_handlers(base_dir: str, engine: Any, db: Any, state_mgr: Any,
             try:
                 async_runtime.initiate_shutdown_from_signal(timeout=5.0)
             except Exception:
-                logger.exception('Failed to initiate async runtime shutdown from signal')
+                record_exception(
+                    "core.startup_manager.setup_shutdown_handlers.signal_handler",
+                    operation="initiate_async_shutdown",
+                    logger=logger,
+                    recoverable=True,
+                )
         except Exception:
-            pass
+            record_exception(
+                "core.startup_manager.setup_shutdown_handlers.signal_handler",
+                operation="import_async_runtime",
+                logger=logger,
+                recoverable=True,
+            )
 
     # Register OS signals
     try:
         signal.signal(signal.SIGINT, _signal_handler)
         signal.signal(signal.SIGTERM, _signal_handler)
+        if hasattr(signal, 'SIGBREAK'):
+            signal.signal(signal.SIGBREAK, _signal_handler)
     except Exception:
-        logger.exception('Failed to register signal handlers')
+        record_exception(
+            "core.startup_manager.setup_shutdown_handlers",
+            operation="register_signal_handlers",
+            logger=logger,
+            recoverable=True,
+        )
     return pidfile
 
 
@@ -217,17 +341,30 @@ def setup_pidfile(pidfile: str, interval: int) -> bool:
                     print(f"[LOCK] Another instance is running (pid={oldpid}). Exiting.")
                     logger.info('Another instance detected (pid=%s). Exiting.', oldpid)
                     return False
-                except Exception:
-                    pass
+                except OSError:
+                    # stale pidfile; continue and overwrite.
+                    logger.info('Stale pidfile detected for pid=%s; overwriting pidfile', oldpid)
             except Exception:
-                pass
+                record_exception(
+                    "core.startup_manager.setup_pidfile",
+                    operation="parse_old_pid",
+                    logger=logger,
+                    recoverable=True,
+                    extra={"raw_old_pid": old},
+                )
         with open(pidfile, 'w', encoding='utf-8') as f:
             f.write(str(os.getpid()))
         logger.info('Started bot with pid %s and interval %s', os.getpid(), interval)
         print(f"[START] PID: {os.getpid()} | Interval: {interval} seconds")
         return True
     except Exception:
-        logger.exception('Failed to create pidfile')
+        record_exception(
+            "core.startup_manager.setup_pidfile",
+            operation="write_pidfile",
+            logger=logger,
+            recoverable=True,
+            extra={"pidfile": pidfile},
+        )
         return False
 
 
@@ -239,4 +376,10 @@ def startup_notify(dry_run: bool):
         else:
             print('[NOTIFIER][DRY] Skipping System Online message (dry-run)')
     except Exception:
-        logger.exception('Startup notify log failed')
+        record_exception(
+            "core.startup_manager.startup_notify",
+            operation="startup_notify_log",
+            logger=logger,
+            recoverable=True,
+            extra={"dry_run": bool(dry_run)},
+        )

@@ -1,5 +1,5 @@
 from typing import Dict, Any, Optional
-from ai_engine.context_processor import get_dxy_bias
+from ai_engine.context_processor import compute_dxy_context_adjustment
 
 
 def _weighted_technical_score(
@@ -51,12 +51,9 @@ def apply_contextual_scoring(
     weighted_technical = _weighted_technical_score(technical_score, factor_scores=factor_scores, regime=regime)
 
     ctx = 0.0
-    bias = get_dxy_bias()
-    if symbol.upper() == 'EURUSD' and direction.lower() == 'buy':
-        if bias.lower() == 'bearish':
-            ctx += 15.0
-        elif bias.lower() == 'bullish':
-            ctx -= 20.0
+    dxy_ctx = compute_dxy_context_adjustment(symbol, direction)
+    ctx += float(dxy_ctx.get('delta_score', 0.0) or 0.0)
+    bias = str(dxy_ctx.get('bias', 'Neutral'))
 
     # Inducement boost: prioritize institutional setups
     if bool(inducement_swept):
@@ -79,6 +76,8 @@ def apply_contextual_scoring(
         'final_score': float(final),
         'allowed': bool(allowed),
         'dxy_bias': bias,
+        'dxy_context': dxy_ctx,
+        'dxy_adjustment': float(dxy_ctx.get('delta_score', 0.0) or 0.0),
         'required_score': float(required_score),
         'sl_buffer_multiplier': float(sl_buffer_multiplier),
         'volatility_regime': regime,

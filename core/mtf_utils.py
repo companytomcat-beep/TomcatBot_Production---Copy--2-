@@ -13,6 +13,13 @@ from core import config_loader
 from signal_layers.sweep_detector import check_liquidity_sweep
 
 
+def _safe_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except Exception:
+        return int(default)
+
+
 def _normalize_timeframe(tf: Optional[str], default: str) -> str:
     try:
         raw = str(tf).strip().upper()
@@ -42,14 +49,72 @@ def _with_time_column(df: Optional[pd.DataFrame]) -> pd.DataFrame:
     return out
 
 
-def _load_symbol_df(base_dir: str, symbol: str, timeframe: str, engine: Any) -> pd.DataFrame:
+def compute_required_mtf_bar_counts(cfg: Dict[str, Any]) -> Dict[str, int]:
+    """Compute deterministic minimum bars required per MTF role."""
+    strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+    base_swing = max(1, _safe_int(strategy_cfg.get("swing_window", 5), 5))
+    trend_swing = max(1, _safe_int(strategy_cfg.get("trend_swing_window", base_swing), base_swing))
+    entry_swing = max(1, _safe_int(strategy_cfg.get("entry_swing_window", base_swing), base_swing))
+
+    trend_lookback = max(50, _safe_int(strategy_cfg.get("trend_structure_lookback", 200), 200))
+    confirm_lookback = max(50, _safe_int(strategy_cfg.get("confirm_structure_lookback", trend_lookback), trend_lookback))
+    entry_struct_lookback = max(50, _safe_int(strategy_cfg.get("entry_structure_lookback", 200), 200))
+    liquidity_lb = max(50, _safe_int(strategy_cfg.get("liquidity_context_lookback_bars", 160), 160))
+    sweep_anchor_lb = max(20, _safe_int(strategy_cfg.get("sweep_anchor_lookback_bars", 60), 60))
+    warmup_bars = max(10, _safe_int(strategy_cfg.get("structure_warmup_bars", 50), 50))
+
+    trend_required = trend_lookback + (2 * trend_swing) + warmup_bars
+    confirm_required = confirm_lookback + (2 * trend_swing) + warmup_bars
+    entry_required = max(entry_struct_lookback, liquidity_lb, sweep_anchor_lb) + (2 * entry_swing) + warmup_bars
+
+    trend_fetch_override = _safe_int(strategy_cfg.get("trend_fetch_bars", 0), 0)
+    confirm_fetch_override = _safe_int(strategy_cfg.get("confirm_fetch_bars", 0), 0)
+    entry_fetch_override = _safe_int(strategy_cfg.get("entry_fetch_bars", 0), 0)
+
+    if trend_fetch_override > 0:
+        trend_required = max(trend_required, trend_fetch_override)
+    if confirm_fetch_override > 0:
+        confirm_required = max(confirm_required, confirm_fetch_override)
+    if entry_fetch_override > 0:
+        entry_required = max(entry_required, entry_fetch_override)
+
+    return {
+        "trend": int(trend_required),
+        "confirm": int(confirm_required),
+        "entry": int(entry_required),
+    }
+
+
+def _load_symbol_df(
+    base_dir: str,
+    symbol: str,
+    timeframe: str,
+    engine: Any,
+    *,
+    count_required: Optional[int] = None,
+) -> pd.DataFrame:
     """Load symbol candles from engine first, then CSV fallback."""
     tf = _normalize_timeframe(timeframe, "H4")
+    req = None
+    try:
+        if count_required is not None and int(count_required) > 0:
+            req = int(count_required)
+    except Exception:
+        req = None
     try:
         if engine is not None and hasattr(engine, "fetch_symbol_data"):
-            df = engine.fetch_symbol_data(symbol, tf)
+            if req is not None:
+                try:
+                    df = engine.fetch_symbol_data(symbol, tf, count=req)
+                except TypeError:
+                    df = engine.fetch_symbol_data(symbol, tf)
+            else:
+                df = engine.fetch_symbol_data(symbol, tf)
             if isinstance(df, pd.DataFrame) and not df.empty:
-                return _with_time_column(df)
+                out_df = _with_time_column(df)
+                if req is not None and len(out_df) > req:
+                    out_df = out_df.tail(req).reset_index(drop=True)
+                return out_df
     except Exception:
         pass
 
@@ -57,7 +122,10 @@ def _load_symbol_df(base_dir: str, symbol: str, timeframe: str, engine: Any) -> 
         csv_path = os.path.join(base_dir, "data_history", f"{symbol}_{tf}.csv")
         if os.path.exists(csv_path):
             df = pd.read_csv(csv_path)
-            return _with_time_column(df)
+            out_df = _with_time_column(df)
+            if req is not None and len(out_df) > req:
+                out_df = out_df.tail(req).reset_index(drop=True)
+            return out_df
     except Exception:
         pass
     return pd.DataFrame()
@@ -807,9 +875,16 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
     confirm_tf = _normalize_timeframe(tf_cfg.get("confirm_tf"), "H1")
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
     entry_tf = _normalize_timeframe(tf_cfg.get("entry_tf"), "M15")
+    bars_required = compute_required_mtf_bar_counts(cfg)
 
     if not mtf_enabled:
-        df_primary = _load_symbol_df(base_dir, symbol, trend_tf, engine)
+        df_primary = _load_symbol_df(
+            base_dir,
+            symbol,
+            trend_tf,
+            engine,
+            count_required=bars_required.get("trend"),
+        )
         if isinstance(df_primary, pd.DataFrame) and not df_primary.empty:
             df_primary = df_primary.copy()
             df_primary["trend_state"] = "NEUTRAL"
@@ -827,11 +902,34 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
             "df_trend": df_primary,
             "df_confirm": None,
             "df_entry": df_primary,
+            "bars_required": bars_required,
         }
 
-    df_trend = _load_symbol_df(base_dir, symbol, trend_tf, engine)
-    df_entry = _load_symbol_df(base_dir, symbol, entry_tf, engine)
-    df_confirm = _load_symbol_df(base_dir, symbol, confirm_tf, engine) if confirm_enabled else None
+    df_trend = _load_symbol_df(
+        base_dir,
+        symbol,
+        trend_tf,
+        engine,
+        count_required=bars_required.get("trend"),
+    )
+    df_entry = _load_symbol_df(
+        base_dir,
+        symbol,
+        entry_tf,
+        engine,
+        count_required=bars_required.get("entry"),
+    )
+    df_confirm = (
+        _load_symbol_df(
+            base_dir,
+            symbol,
+            confirm_tf,
+            engine,
+            count_required=bars_required.get("confirm"),
+        )
+        if confirm_enabled
+        else None
+    )
 
     if not df_entry.empty:
         df_entry = compute_entry_structure_df(df_entry)
@@ -852,4 +950,5 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
         "df_trend": df_trend,
         "df_confirm": df_confirm,
         "df_entry": df_entry,
+        "bars_required": bars_required,
     }

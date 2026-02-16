@@ -3,32 +3,53 @@ import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import Callable, Any, List, Dict
+from core.exception_hygiene import record_exception
 
 logger = logging.getLogger(__name__)
 
 
-async def _scan_and_signal_loop(run_cycle: Callable[..., int], engine: Any, symbols: List[str], interval: int, log_path: str, trim_log_fn: Callable[[str, int], None], args: Any):
+async def _scan_and_signal_loop(
+    run_cycle: Callable[..., int],
+    engine: Any,
+    symbols: List[str],
+    interval: int,
+    log_path: str,
+    trim_log_fn: Callable[[str, int], None],
+    args: Any,
+    stop_event: Any,
+):
     loop = asyncio.get_running_loop()
     sent_in_hour_local = 0
     last_hour_check_local = datetime.now(tz=ZoneInfo('Asia/Tehran'))
-    while True:
+    while not stop_event.is_set():
         try:
             sent_this_cycle = await loop.run_in_executor(None, run_cycle, engine, symbols, args.verbose)
             sent_in_hour_local += sent_this_cycle
 
-            # If orchestrator was started in once-mode, break after a single scan
             try:
                 if getattr(args, 'once', False):
                     logger.info('once flag detected in scan loop; exiting scan loop')
+                    stop_event.set()
                     return
             except Exception:
-                pass
+                record_exception(
+                    "core.orchestrator._scan_and_signal_loop",
+                    operation="check_once_flag",
+                    logger=logger,
+                    recoverable=True,
+                    extra={"interval": interval},
+                )
         except Exception:
-            logger.exception('Error during scan cycle')
-            await asyncio.sleep(60)
+            record_exception(
+                "core.orchestrator._scan_and_signal_loop",
+                operation="run_cycle",
+                logger=logger,
+                recoverable=True,
+                extra={"symbols_count": len(symbols), "interval": interval},
+            )
+            await asyncio.sleep(1)
             continue
 
-        # hourly keepalive
         now_tehran = datetime.now(tz=ZoneInfo('Asia/Tehran'))
         if (now_tehran - last_hour_check_local) >= timedelta(hours=1):
             if sent_in_hour_local == 0:
@@ -40,122 +61,178 @@ async def _scan_and_signal_loop(run_cycle: Callable[..., int], engine: Any, symb
             sent_in_hour_local = 0
 
         try:
-            # Call using positional args so Callable typing accepts it
             trim_log_fn(log_path, 10000)
         except Exception:
-            pass
+            record_exception(
+                "core.orchestrator._scan_and_signal_loop",
+                operation="trim_log",
+                logger=logger,
+                recoverable=True,
+                extra={"log_path": log_path},
+            )
 
         remaining = int(interval)
-        while remaining > 0:
+        while remaining > 0 and not stop_event.is_set():
             await asyncio.sleep(1)
             remaining -= 1
 
 
-async def _trade_management_loop(manage_active_trades_fn: Callable[..., None], tg_manage_fn: Callable[..., List[Dict[str, Any]]], engine: Any, active_trades: List[Dict[str, Any]], config_loader: Any):
+async def _trade_management_loop(
+    manage_active_trades_fn: Callable[..., None],
+    tg_manage_fn: Callable[..., List[Dict[str, Any]]],
+    engine: Any,
+    active_trades: List[Dict[str, Any]],
+    config_loader: Any,
+    stop_event: Any,
+):
+    _ = tg_manage_fn
+    _ = active_trades
+    _ = config_loader
     loop = asyncio.get_running_loop()
-    while True:
+    while not stop_event.is_set():
         try:
-            # Single source of truth for trade management is `manage_active_trades_fn`.
-            # This prevents duplicate guardian passes and conflicting SL/TP updates.
             await loop.run_in_executor(None, manage_active_trades_fn, engine, False)
         except Exception:
-            logging.exception('Error in trade management loop')
+            record_exception(
+                "core.orchestrator._trade_management_loop",
+                operation="manage_active_trades",
+                logger=logger,
+                recoverable=True,
+            )
         await asyncio.sleep(1)
 
 
-def run_orchestrator(run_cycle: Callable[..., int], manage_active_trades_fn: Callable[..., None], tg_manage_fn: Callable[..., List[Dict[str, Any]]], engine: Any, symbols: List[str], args: Any, active_trades: List[Dict[str, Any]], config_loader: Any, log_path: str, trim_log_fn: Callable[[str, int], None]):
-    """Start the two concurrent loops: scanning/signals and trade management.
+def run_orchestrator(
+    run_cycle: Callable[..., int],
+    manage_active_trades_fn: Callable[..., None],
+    tg_manage_fn: Callable[..., List[Dict[str, Any]]],
+    engine: Any,
+    symbols: List[str],
+    args: Any,
+    active_trades: List[Dict[str, Any]],
+    config_loader: Any,
+    log_path: str,
+    trim_log_fn: Callable[[str, int], None],
+    stop_event: Any = None,
+):
+    """Start scan and trade-management loops and stop gracefully on shutdown."""
+    import threading
+    from core import async_runtime
 
-    - `run_cycle` should be a callable(engine, symbols, verbose) -> int (number signals sent)
-    - `manage_active_trades_fn` should be callable(engine, verbose)
-    - `tg_manage_fn` should be the trade_guardian manage_open_positions function
-    """
+    stop_evt = stop_event if stop_event is not None else threading.Event()
+
     async def _orchestrator():
-        from core import async_runtime
         loop = asyncio.get_running_loop()
         async_runtime.set_event_loop(loop)
 
-        task_a = asyncio.create_task(_scan_and_signal_loop(run_cycle, engine, symbols, args.interval, log_path, trim_log_fn, args))
-        task_b = asyncio.create_task(_trade_management_loop(manage_active_trades_fn, tg_manage_fn, engine, active_trades, config_loader))
+        task_a = asyncio.create_task(
+            _scan_and_signal_loop(
+                run_cycle,
+                engine,
+                symbols,
+                args.interval,
+                log_path,
+                trim_log_fn,
+                args,
+                stop_evt,
+            )
+        )
+        task_b = asyncio.create_task(
+            _trade_management_loop(
+                manage_active_trades_fn,
+                tg_manage_fn,
+                engine,
+                active_trades,
+                config_loader,
+                stop_evt,
+            )
+        )
 
-        # register tasks in central registry for coordinated shutdown
         try:
             async_runtime.register_task(task_a)
             async_runtime.register_task(task_b)
         except Exception:
-            logger.exception('Failed to register orchestrator tasks')
+            record_exception(
+                "core.orchestrator.run_orchestrator",
+                operation="register_tasks",
+                logger=logger,
+                recoverable=True,
+            )
 
         try:
             await asyncio.gather(task_a, task_b)
         except asyncio.CancelledError:
-            pass
+            logger.info("Orchestrator tasks cancelled during shutdown")
         finally:
-            # ensure cleanup of any remaining registered tasks
+            for t in (task_a, task_b):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(task_a, task_b, return_exceptions=True)
             try:
                 await async_runtime.shutdown_async_runtime()
             except Exception:
-                logger.exception('Error during orchestrator shutdown')
-
-    from core import async_runtime
-    import sys, os, threading, gc
+                record_exception(
+                    "core.orchestrator.run_orchestrator",
+                    operation="shutdown_async_runtime",
+                    logger=logger,
+                    recoverable=True,
+                )
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     async_runtime.set_event_loop(loop)
 
     try:
+        loop.run_until_complete(_orchestrator())
+    except KeyboardInterrupt:
+        logger.info('KeyboardInterrupt received; initiating graceful shutdown')
+        stop_evt.set()
         try:
-            loop.run_until_complete(_orchestrator())
-        except KeyboardInterrupt:
-            print('\n[STOP] Received KeyboardInterrupt, shutting down.')
-            try:
-                logging.info('KeyboardInterrupt received; initiating shutdown')
-            except Exception:
-                pass
-            try:
-                async_runtime.initiate_shutdown_from_signal(timeout=5.0)
-            except Exception:
-                pass
-    finally:
-        # Finalize async runtime (tasks, asyncgens, executors)
-        try:
-            try:
-                logger.info('[EXIT] Running force_shutdown')
-                loop.run_until_complete(async_runtime.force_shutdown(timeout=2.0))
-            except Exception:
-                logger.exception('Error during force_shutdown')
-
-            logger.info('[EXIT] Loop stop')
-            try:
-                loop.stop()
-            except Exception:
-                pass
-
-            logger.info('[EXIT] Loop close')
-            try:
-                loop.close()
-            except Exception:
-                pass
-
-            # Final GC and quick exit watchdog
-            try:
-                gc.collect()
-            except Exception:
-                pass
-
-            logger.info('[EXIT] Process exit (watchdog 2s)')
-            def _force():
-                try:
-                    os._exit(0)
-                except Exception:
-                    pass
-
-            t = threading.Timer(2.0, _force)
-            t.daemon = True
-            t.start()
-            try:
-                sys.exit(0)
-            except SystemExit:
-                pass
+            async_runtime.initiate_shutdown_from_signal(timeout=5.0)
         except Exception:
-            logger.exception('Unexpected error during orchestrator finalization')
+            record_exception(
+                "core.orchestrator.run_orchestrator",
+                operation="initiate_shutdown_from_signal",
+                logger=logger,
+                recoverable=True,
+            )
+    finally:
+        stop_evt.set()
+        try:
+            loop.run_until_complete(async_runtime.force_shutdown(timeout=5.0))
+        except Exception:
+            record_exception(
+                "core.orchestrator.run_orchestrator",
+                operation="force_shutdown",
+                logger=logger,
+                recoverable=True,
+            )
+        try:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        except Exception:
+            record_exception(
+                "core.orchestrator.run_orchestrator",
+                operation="shutdown_asyncgens",
+                logger=logger,
+                recoverable=True,
+            )
+        try:
+            shutdown_default_executor = getattr(loop, 'shutdown_default_executor', None)
+            if callable(shutdown_default_executor):
+                loop.run_until_complete(shutdown_default_executor())
+        except Exception:
+            record_exception(
+                "core.orchestrator.run_orchestrator",
+                operation="shutdown_default_executor",
+                logger=logger,
+                recoverable=True,
+            )
+        try:
+            loop.close()
+        except Exception:
+            record_exception(
+                "core.orchestrator.run_orchestrator",
+                operation="loop_close",
+                logger=logger,
+                recoverable=True,
+            )

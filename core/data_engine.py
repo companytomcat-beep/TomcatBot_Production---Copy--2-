@@ -9,6 +9,7 @@ from typing import Dict, Optional, Any, List
 import requests
 from datetime import datetime, timedelta, timezone
 import math
+from core.exception_hygiene import record_exception
 
 # base directory for path management
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -34,7 +35,13 @@ class MetaTraderEngine:
         try:
             load_dotenv(dotenv_path=dotenv_path, override=False)
         except Exception:
-            pass
+            record_exception(
+                "core.data_engine.MetaTraderEngine.__init__",
+                operation="load_dotenv",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+                extra={"dotenv_path": dotenv_path},
+            )
 
         self.login = os.getenv('MT5_LOGIN')
         self.password = os.getenv('MT5_PASSWORD')
@@ -52,8 +59,13 @@ class MetaTraderEngine:
                 if not self.server:
                     self.server = secrets.get('MT5_SERVER')
                 logging.info('[MT5] Credentials loaded (env preferred, config fallback)')
-        except Exception as e:
-            logging.error('[MT5] Failed to load config_loader: %s', e)
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.__init__",
+                operation="load_config_loader_secrets",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
         
         # Validate credentials loaded
         if not self.login or not self.password or not self.server:
@@ -85,12 +97,23 @@ class MetaTraderEngine:
             try:
                 login_val = int(self.login) if self.login and str(self.login).isdigit() else self.login
             except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.connect",
+                    operation="normalize_login",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                )
                 login_val = self.login
 
             try:
                 ok = mt5.initialize(login=login_val, password=self.password, server=self.server)
-            except Exception as e:
-                logging.error("mt5.initialize() raised exception: %s", e)
+            except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.connect",
+                    operation="mt5_initialize",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                )
                 ok = False
 
             if ok:
@@ -100,6 +123,12 @@ class MetaTraderEngine:
                     logging.info('Connected to MT5 Account: %s', acct_num)
                     print(f"[SUCCESS] Connected to MT5 Account: {acct_num}")
                 except Exception:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.connect",
+                        operation="account_info_after_connect",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                    )
                     logging.info('Connected to MT5 (account info unavailable)')
                 self.connected = True
                 return
@@ -138,7 +167,14 @@ class MetaTraderEngine:
                 try:
                     rates = mt5.copy_rates_from_pos(symbol, tf_const, 0, count)
                 except Exception as e:
-                    print(f"[DATA][ERROR] Exception fetching {symbol} {tf_name}: {e}")
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.fetch_all_data",
+                        operation="copy_rates_from_pos",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=tf_name,
+                        recoverable=True,
+                    )
                     rates = None
 
                 if rates is None:
@@ -157,6 +193,14 @@ class MetaTraderEngine:
                         try:
                             df['time'] = pd.to_datetime(df['time'], unit='s', utc=True)
                         except Exception:
+                            record_exception(
+                                "core.data_engine.MetaTraderEngine.fetch_all_data",
+                                operation="parse_time_utc",
+                                logger=logging.getLogger(__name__),
+                                symbol=symbol,
+                                timeframe=tf_name,
+                                recoverable=True,
+                            )
                             try:
                                 # fallback: convert without utc then localize
                                 df['time'] = pd.to_datetime(df['time'], unit='s')
@@ -164,7 +208,14 @@ class MetaTraderEngine:
                                     df['time'] = df['time'].dt.tz_localize('UTC')
                             except Exception:
                                 # leave as-is; callers will handle
-                                pass
+                                record_exception(
+                                    "core.data_engine.MetaTraderEngine.fetch_all_data",
+                                    operation="parse_time_fallback",
+                                    logger=logging.getLogger(__name__),
+                                    symbol=symbol,
+                                    timeframe=tf_name,
+                                    recoverable=True,
+                                )
                     if len(df) < count:
                         logging.warning('Data: %s %s got %s/%s candles', symbol, tf_name, len(df), count)
                     # store in in-memory cache (keep last 500 rows)
@@ -201,6 +252,14 @@ class MetaTraderEngine:
             try:
                 self.connect()
             except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                    operation="connect_before_fetch",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    timeframe=str(timeframe),
+                    recoverable=True,
+                )
                 logging.warning('fetch_symbol_data: not connected and connect() failed')
                 return pd.DataFrame(columns=expected)
 
@@ -221,6 +280,14 @@ class MetaTraderEngine:
             else:
                 tf_const = timeframe
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                operation="resolve_timeframe_constant",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                timeframe=str(timeframe),
+                recoverable=True,
+            )
             tf_const = timeframe
 
         if tf_const is None:
@@ -230,7 +297,14 @@ class MetaTraderEngine:
         try:
             rates = mt5.copy_rates_from_pos(symbol, tf_const, 0, int(count))
         except Exception as e:
-            logging.exception('fetch_symbol_data: mt5.copy_rates_from_pos failed for %s %s: %s', symbol, str(timeframe), e)
+            record_exception(
+                "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                operation="copy_rates_from_pos",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                timeframe=str(timeframe),
+                recoverable=True,
+            )
             rates = None
 
         if rates is None:
@@ -238,7 +312,14 @@ class MetaTraderEngine:
             try:
                 mt5_err = mt5.last_error()
             except Exception:
-                pass
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                    operation="mt5_last_error_after_no_rates",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    timeframe=str(timeframe),
+                    recoverable=True,
+                )
             logging.warning('fetch_symbol_data: no data for %s %s -> %s', symbol, str(timeframe), mt5_err)
             df = pd.DataFrame(columns=expected)
         else:
@@ -249,19 +330,41 @@ class MetaTraderEngine:
                 try:
                     df['time'] = pd.to_datetime(df['time'], unit='s', utc=True)
                 except Exception:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                        operation="parse_time_utc",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=str(timeframe),
+                        recoverable=True,
+                    )
                     try:
                         df['time'] = pd.to_datetime(df['time'], unit='s')
                         if df['time'].dt.tz is None:
                             df['time'] = df['time'].dt.tz_localize('UTC')
                     except Exception:
-                        pass
+                        record_exception(
+                            "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                            operation="parse_time_fallback",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=str(timeframe),
+                            recoverable=True,
+                        )
             if len(df) < int(count):
                 logging.warning('fetch_symbol_data: %s %s got %s/%s candles', symbol, str(timeframe), len(df), count)
             # update cache
             try:
                 self._update_cache(symbol, str(timeframe), df)
             except Exception:
-                logging.exception('fetch_symbol_data: failed to update cache for %s %s', symbol, timeframe)
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                    operation="update_cache",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    timeframe=str(timeframe),
+                    recoverable=True,
+                )
 
         return df.copy() if isinstance(df, pd.DataFrame) else pd.DataFrame(columns=expected)
 
@@ -280,6 +383,12 @@ class MetaTraderEngine:
             atr = tr.rolling(window=period, min_periods=1).mean()
             return float(atr.iloc[-1])
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine._compute_atr",
+                operation="compute_atr",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
             return None
 
     def get_market_context(self, symbol: str) -> Dict[str, Optional[float]]:
@@ -298,7 +407,13 @@ class MetaTraderEngine:
                 if ask is not None and bid is not None:
                     spread = float(abs(ask - bid))
         except Exception:
-            pass
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_market_context",
+                operation="symbol_info_tick",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
 
         # attempt H1 cached data then H4/M15 fallback
         h1 = self.get_cached(symbol, 'H1')
@@ -317,13 +432,24 @@ class MetaTraderEngine:
                 return None
             return float(getattr(info, 'balance', 0.0))
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_account_balance",
+                operation="account_info",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
             return None
 
     def shutdown(self):
         try:
             mt5.shutdown()
         except Exception:
-            pass
+            record_exception(
+                "core.data_engine.MetaTraderEngine.shutdown",
+                operation="mt5_shutdown",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
         self.connected = False
 
     def get_symbol_point(self, symbol: str) -> Optional[float]:
@@ -333,6 +459,13 @@ class MetaTraderEngine:
                 return None
             return float(getattr(info, 'point', 0.0))
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_symbol_point",
+                operation="symbol_info_point",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
             return None
 
     def get_symbol_info(self, symbol: str) -> Dict[str, Optional[float]]:
@@ -374,6 +507,13 @@ class MetaTraderEngine:
                 try:
                     tick_val = float(contract) * float(point)
                 except Exception:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.get_symbol_info",
+                        operation="derive_tick_value",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        recoverable=True,
+                    )
                     tick_val = None
             spread_points = getattr(info, 'spread', None)
             stops_level_points = getattr(info, 'trade_stops_level', None) or getattr(info, 'stops_level', None)
@@ -381,14 +521,35 @@ class MetaTraderEngine:
             try:
                 spread_price = float(spread_points) * float(point) if spread_points is not None and point is not None else None
             except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.get_symbol_info",
+                    operation="derive_spread_price",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    recoverable=True,
+                )
                 spread_price = None
             try:
                 stops_level_price = float(stops_level_points) * float(point) if stops_level_points is not None and point is not None else None
             except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.get_symbol_info",
+                    operation="derive_stops_level_price",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    recoverable=True,
+                )
                 stops_level_price = None
             try:
                 freeze_level_price = float(freeze_level_points) * float(point) if freeze_level_points is not None and point is not None else None
             except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.get_symbol_info",
+                    operation="derive_freeze_level_price",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    recoverable=True,
+                )
                 freeze_level_price = None
 
             return {
@@ -408,6 +569,13 @@ class MetaTraderEngine:
                 'freeze_level_price': float(freeze_level_price) if freeze_level_price is not None else None,
             }
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_symbol_info",
+                operation="symbol_info",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
             return {
                 'volume_min': None,
                 'volume_step': None,
@@ -471,6 +639,14 @@ class MetaTraderEngine:
                 return None
             return float(round(vol, 2))
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.normalize_volume",
+                operation="normalize_volume",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+                extra={"raw_volume": raw_volume},
+            )
             return None
 
     def get_symbol_tick_value(self, symbol: str) -> Optional[float]:
@@ -507,6 +683,13 @@ class MetaTraderEngine:
             pos = mt5.positions_get(symbol=symbol)
             return bool(pos and len(pos) > 0)
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.check_open_positions",
+                operation="positions_get",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
             return False
 
     def get_open_positions(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -547,6 +730,13 @@ class MetaTraderEngine:
                     return True
             return False
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.check_open_position_side",
+                operation="check_position_side",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
             return False
 
     def execute_trade(self, symbol: str, action: str, volume: float, sl: Optional[float] = None, tp: Optional[float] = None, deviation: int = 20) -> Dict[str, Any]:
@@ -567,6 +757,14 @@ class MetaTraderEngine:
                     try:
                         self.connect()
                     except Exception:
+                        record_exception(
+                            "core.data_engine.MetaTraderEngine.execute_trade",
+                            operation="connect_before_trade",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            recoverable=True,
+                            extra={"action": action},
+                        )
                         return {'success': False, 'error': 'not connected'}
 
                 # normalize volume to broker constraints
@@ -603,7 +801,13 @@ class MetaTraderEngine:
                     check_res = mt5.order_check(request)
                 except Exception as e:
                     check_res = None
-                    logging.exception('mt5.order_check threw exception for %s: %s', symbol, e)
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.execute_trade",
+                        operation="order_check",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        recoverable=True,
+                    )
 
                 try:
                     from core.mt5_connector import order_check_adapter, estimate_required_margin
@@ -651,7 +855,13 @@ class MetaTraderEngine:
                         logging.warning('Order check returned non-zero retcode %s for %s; aborting', check_retcode, symbol)
                         return {'success': False, 'error': 'order_check_failed', 'retcode': check_retcode, 'check': str(check_res)}
                 except Exception:
-                    logging.exception('Error while processing order_check result for %s', symbol)
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.execute_trade",
+                        operation="process_order_check_result",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        recoverable=True,
+                    )
 
                 result = mt5.order_send(request)
                 # normalize result
@@ -671,11 +881,23 @@ class MetaTraderEngine:
                 try:
                     success_codes.add(int(mt5.TRADE_RETCODE_DONE))
                 except Exception:
-                    pass
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.execute_trade",
+                        operation="resolve_trade_retcode_done",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        recoverable=True,
+                    )
                 try:
                     success_codes.add(int(mt5.TRADE_RETCODE_PLACED))
                 except Exception:
-                    pass
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.execute_trade",
+                        operation="resolve_trade_retcode_placed",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        recoverable=True,
+                    )
 
                 # fallback: some setups return 0 on success
                 success = (ret.get('retcode') in success_codes) or (ret.get('retcode') == 0)
@@ -726,15 +948,36 @@ class MetaTraderEngine:
                                     if sl_ok and tp_ok:
                                         verified = True
                             except Exception:
+                                record_exception(
+                                    "core.data_engine.MetaTraderEngine.execute_trade",
+                                    operation="post_open_verify_position_row",
+                                    logger=logging.getLogger(__name__),
+                                    symbol=symbol,
+                                    recoverable=True,
+                                )
                                 continue
                     ret['verified'] = verified
                     ret['positions'] = pos_info
                 except Exception:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.execute_trade",
+                        operation="post_open_verification",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        recoverable=True,
+                    )
                     ret['verified'] = False
 
                 return ret
             except Exception as e:
-                logging.exception('execute_trade raised exception on attempt %s', attempt + 1)
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.execute_trade",
+                    operation="execute_trade_attempt",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    recoverable=True,
+                    extra={"attempt": attempt + 1, "action": action},
+                )
                 last_err = {'success': False, 'error': str(e)}
                 attempt += 1
                 if attempt < max_attempts:
@@ -755,6 +998,13 @@ class MetaTraderEngine:
                 try:
                     self.connect(max_retries=2)
                 except Exception as e:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.modify_position",
+                        operation="connect_before_modify",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                        extra={"ticket": position_ticket},
+                    )
                     return {'success': False, 'error': f'not_connected:{e}'}
 
             # build request for SL/TP modification
@@ -775,6 +1025,13 @@ class MetaTraderEngine:
                 try:
                     res = mt5.order_send(req)
                 except Exception as e:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.modify_position",
+                        operation="order_send_modify",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                        extra={"ticket": position_ticket},
+                    )
                     last_ret = {'success': False, 'error': str(e)}
                     attempts += 1
                     time.sleep(1)
@@ -801,7 +1058,13 @@ class MetaTraderEngine:
                     try:
                         ret['mt5_last_error'] = mt5.last_error()
                     except Exception:
-                        pass
+                        record_exception(
+                            "core.data_engine.MetaTraderEngine.modify_position",
+                            operation="mt5_last_error_modify",
+                            logger=logging.getLogger(__name__),
+                            recoverable=True,
+                            extra={"ticket": position_ticket},
+                        )
                     last_ret = ret
                     attempts += 1
                     time.sleep(1)
@@ -811,6 +1074,13 @@ class MetaTraderEngine:
             # exhausted retries
             return last_ret if last_ret is not None else {'success': False, 'error': 'modify_failed'}
         except Exception as e:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.modify_position",
+                operation="modify_position_outer",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+                extra={"ticket": position_ticket},
+            )
             return {'success': False, 'error': str(e)}
 
     def close_position(self, position_ticket: int, symbol: str, volume: Optional[float] = None, position_type: Optional[str] = None, deviation: int = 20) -> Dict[str, Any]:
@@ -890,10 +1160,22 @@ class MetaTraderEngine:
                         currencies = [c.strip().upper() for c in currencies.replace('/', ',').split(',') if c.strip()]
                     events.append({'time': ev_time, 'impact': impact, 'currencies': currencies, 'title': ev.get('title')})
                 except Exception:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine.fetch_news_calendar",
+                        operation="normalize_news_event",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                    )
                     continue
             return events
         except Exception:
-            logging.exception('Failed to fetch economic calendar from %s', url)
+            record_exception(
+                "core.data_engine.MetaTraderEngine.fetch_news_calendar",
+                operation="fetch_news_calendar_http",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+                extra={"url": url},
+            )
             return []
 
     def get_recent_high_impact_events(self, window_minutes: int = 30) -> list:
@@ -931,4 +1213,11 @@ class MetaTraderEngine:
                     return True
             return False
         except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.is_news_blocking",
+                operation="is_news_blocking",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
             return False

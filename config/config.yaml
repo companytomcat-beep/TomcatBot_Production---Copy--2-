@@ -8,6 +8,9 @@ risk:
   max_open_trades: 5
   max_lot_cap: 1.0
   max_spread: 0.4
+  max_spread_points: 40
+  max_spread_points_by_symbol:
+    XAUUSD: 70
   min_stop_points: 10
   min_volume_policy: REJECT
   max_risk_multiplier_when_rounding: 1.2
@@ -37,11 +40,13 @@ symbols:
 strategy:
   atr_window: 14
   swing_window: 5
+  sell_signals_enabled: false
   mtf_enabled: false
   trend_tf: H4
   confirm_tf: H1
   confirm_tf_enabled: false
   entry_tf: M15
+  liquidity_fallback_mode: LEGACY
   session_times:
     london:
     - 7
@@ -59,6 +64,9 @@ strategy:
   news_filter_fail_mode: ALLOW
   news_filter_window_minutes: 30
 ai:
+  dxy_bias_enabled: false
+  dxy_bias_strength: 5.0
+  dxy_symbols_allowlist: []
   dxy_bias: Neutral
 execution:
   partial_tp_pct: 0.5
