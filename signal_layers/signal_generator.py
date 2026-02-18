@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 import pandas as pd
 
@@ -10,9 +10,15 @@ from signal_layers.entry_validator import calculate_displacement_velocity
 from signal_layers.time_filters import is_trading_allowed
 from analytic_layers import gap_engine
 from ai_engine.scoring_matrix import apply_contextual_scoring
-from core.economic_calendar import evaluate_news_filter, is_high_impact_within  # is_high_impact_within kept for test/backward monkeypatch compatibility
+from core.economic_calendar import (
+    NEWS_FILTER_REASON_DISABLED,
+    evaluate_news_filter,
+    is_high_impact_within,  # kept for test/backward monkeypatch compatibility
+)
 from ai_engine.volatility_analyzer import analyze_volatility
 from core.config_loader import config
+from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
+from core.scoring_v2 import ScoringV2Breakdown, assign_rank_positions, build_scoring_v2_breakdown, safe_process_scoring_v2
 
 
 @dataclass
@@ -25,6 +31,8 @@ class Signal:
     confidence_score: float
     setup_type: str = "GENERIC"
     setup_level: Optional[float] = None
+    scoring_v2: Optional[ScoringV2Breakdown] = None
+    rank_position: Optional[int] = None
 
 
 # Per-call diagnostics snapshot for backtest/reporting aggregation.
@@ -32,6 +40,13 @@ LAST_SWEEP_DIAGNOSTICS = {}
 LAST_NEWS_FILTER_STATUS = {}
 LAST_DXY_CONTEXT_DIAGNOSTICS = {}
 LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS = {}
+LAST_SIGNAL_LOG_DIAGNOSTICS = {}
+LAST_SCORING_V2_SELECTION_DIAGNOSTICS = {}
+_SCORING_V2_RUNTIME_STATE: Dict[str, Dict[str, Any]] = {}
+_SCORING_V2_SELECTION_LAST_BAR: Dict[str, int] = {}
+_SCORING_V2_SELECTION_LAST_TIME: Dict[str, Any] = {}
+
+_SIGNAL_DETECT_RATE_CACHE: Dict[Tuple[str, str, int], bool] = {}
 
 
 def _atr_from_df(df: pd.DataFrame, period: int = 14) -> float:
@@ -101,6 +116,40 @@ def _build_sell_levels(
         return None
 
 
+def _resolve_signal_logging_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    logging_cfg = cfg.get('logging', {}) if isinstance(cfg, dict) else {}
+    return {
+        'enabled': bool(logging_cfg.get('signal_detect_log_enabled', False)),
+        'level': level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG),
+        'rate_limit_per_bar': bool(logging_cfg.get('signal_detect_rate_limit_per_bar', True)),
+        'include_features': bool(logging_cfg.get('signal_detect_include_features', True)),
+        'log_even_if_rejected': bool(logging_cfg.get('signal_detect_log_even_if_rejected', True)),
+    }
+
+
+def _row_state(df: pd.DataFrame, idx: Optional[int], col: str, default: str = "NA") -> str:
+    if idx is None or idx < 0 or idx >= len(df):
+        return str(default)
+    if col not in df.columns:
+        return str(default)
+    try:
+        raw = str(df[col].iat[int(idx)]).strip().upper()
+        return raw if raw else str(default)
+    except Exception:
+        return str(default)
+
+
+def _row_time(df: pd.DataFrame, idx: Optional[int]) -> str:
+    if idx is None or idx < 0 or idx >= len(df):
+        return ""
+    if 'time' not in df.columns:
+        return ""
+    try:
+        return str(df['time'].iat[int(idx)])
+    except Exception:
+        return ""
+
+
 def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     """Orchestrate detectors and return candidate Signals.
 
@@ -139,6 +188,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'liquidity_fallback_blocked_count': 0,
         'liquidity_fallback_reasons': {},
     }
+    global LAST_SCORING_V2_SELECTION_DIAGNOSTICS
+    LAST_SCORING_V2_SELECTION_DIAGNOSTICS = {
+        'symbol': symbol,
+        'enabled': False,
+        'scope': 'PER_SYMBOL',
+        'top_n': 1,
+        'shadow_mode': False,
+        'production_enabled_effective': False,
+        'fallback_triggered': False,
+        'v2_error_count': 0,
+        'monitoring_enabled': True,
+        'candidate_count': 0,
+        'post_min_filter_count': 0,
+        'selected_count': 0,
+        'execution_selected_count': 0,
+        'legacy_accept_count': 0,
+        'v2_selected_count': 0,
+        'monitoring': {
+            'total_candidates': 0,
+            'legacy_accept_count': 0,
+            'v2_selected_count': 0,
+            'shadow_mode': False,
+            'production_enabled_effective': False,
+            'fallback_triggered': False,
+            'v2_error_count': 0,
+        },
+        'rows': [],
+    }
     if df is None or df.empty:
         return signals
 
@@ -146,10 +223,150 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         cfg = config.load() or {}
         strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
     except Exception:
+        cfg = {}
         strategy_cfg = {}
 
     # SELL gate is explicit and independent from mtf_enabled.
     sell_enabled = bool(strategy_cfg.get('sell_signals_enabled', False))
+    signal_log_cfg = _resolve_signal_logging_settings(cfg if isinstance(cfg, dict) else {})
+    signal_log_diag = {
+        'symbol': symbol,
+        'detected_count': 0,
+        'accepted_count': 0,
+        'rejected_count': 0,
+        'rate_limited_count': 0,
+        'reject_reasons': {},
+    }
+    if bool(signal_log_cfg.get('enabled', False)):
+        install_signal_console_coloring()
+
+    entry_tf_label = str(strategy_cfg.get('entry_tf', strategy_cfg.get('trend_tf', 'H4'))).upper()
+    log_level = int(signal_log_cfg.get('level', logging.DEBUG))
+
+    def _bump_log_reject_reason(reason: str) -> None:
+        rkey = str(reason or 'UNKNOWN')
+        hist = signal_log_diag.get('reject_reasons', {})
+        hist[rkey] = int(hist.get(rkey, 0)) + 1
+        signal_log_diag['reject_reasons'] = hist
+
+    def _emit_signal_log(
+        event: str,
+        direction: str,
+        *,
+        bar_idx: Optional[int],
+        raw_score: Optional[float] = None,
+        entry: Optional[float] = None,
+        sl: Optional[float] = None,
+        tp: Optional[float] = None,
+        reason: Optional[str] = None,
+        rejected_candidate: bool = False,
+        sweep_candidate: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if not bool(signal_log_cfg.get('enabled', False)):
+            return
+
+        event_key = str(event or '').upper()
+        dir_key = 'BUY' if str(direction).upper().startswith('B') else 'SELL'
+        idx_i = int(bar_idx) if bar_idx is not None else -1
+
+        if event_key == 'SIGNAL_DETECTED' and rejected_candidate and not bool(signal_log_cfg.get('log_even_if_rejected', True)):
+            return
+        if event_key == 'SIGNAL_DETECTED' and bool(signal_log_cfg.get('rate_limit_per_bar', True)) and idx_i >= 0:
+            key = (str(symbol).upper(), dir_key, idx_i)
+            if key in _SIGNAL_DETECT_RATE_CACHE:
+                signal_log_diag['rate_limited_count'] = int(signal_log_diag.get('rate_limited_count', 0)) + 1
+                return
+            _SIGNAL_DETECT_RATE_CACHE[key] = True
+            if len(_SIGNAL_DETECT_RATE_CACHE) > 200000:
+                _SIGNAL_DETECT_RATE_CACHE.clear()
+
+        trend_state = _row_state(df, idx_i if idx_i >= 0 else None, 'trend_state', default='NA')
+        confirm_state = _row_state(df, idx_i if idx_i >= 0 else None, 'confirm_state', default='NA')
+        ts = _row_time(df, idx_i if idx_i >= 0 else None)
+
+        fields = [
+            f'event={event_key}',
+            f'symbol={symbol}',
+            f'direction={dir_key}',
+            f'tf={entry_tf_label}',
+            f'bar_idx={idx_i if idx_i >= 0 else "NA"}',
+            f'time={ts or "NA"}',
+            f'trend_state={trend_state}',
+            f'confirm_state={confirm_state}',
+        ]
+        if entry is not None:
+            fields.append(f'entry={float(entry):.5f}')
+        if sl is not None:
+            fields.append(f'sl={float(sl):.5f}')
+        if tp is not None:
+            fields.append(f'tp={float(tp):.5f}')
+        if raw_score is not None:
+            fields.append(f'raw_score={float(raw_score):.2f}')
+        if reason:
+            fields.append(f'reason={str(reason)}')
+
+        if bool(signal_log_cfg.get('include_features', True)) and isinstance(sweep_candidate, dict):
+            src = sweep_candidate.get('source', 'NA')
+            fields.append(f'sweep_src={src}')
+            fields.append(f'sweep_idx={sweep_candidate.get("sweep_idx", "NA")}')
+            fields.append(f'return_idx={sweep_candidate.get("return_idx", "NA")}')
+            fields.append(f'dist={float(sweep_candidate.get("distance_to_level", 0.0) or 0.0):.6f}')
+            fields.append(f'vol_ok={bool(sweep_candidate.get("volume_confirmed", False))}')
+            fields.append(f'div={bool(sweep_candidate.get("divergence", False))}')
+
+        emit_signal_event(
+            logging.getLogger(__name__),
+            level=log_level,
+            event=event_key,
+            symbol=symbol,
+            direction=dir_key,
+            message=' | '.join(fields),
+            extra={
+                'signal_bar_index': idx_i,
+                'signal_reason': str(reason or ''),
+                'signal_tf': entry_tf_label,
+            },
+        )
+
+        if event_key == 'SIGNAL_DETECTED':
+            signal_log_diag['detected_count'] = int(signal_log_diag.get('detected_count', 0)) + 1
+        elif event_key == 'SIGNAL_ACCEPTED':
+            signal_log_diag['accepted_count'] = int(signal_log_diag.get('accepted_count', 0)) + 1
+        elif event_key == 'SIGNAL_REJECTED':
+            signal_log_diag['rejected_count'] = int(signal_log_diag.get('rejected_count', 0)) + 1
+            _bump_log_reject_reason(str(reason or 'UNKNOWN'))
+
+    def _compute_scoring_v2(
+        direction: str,
+        decision_idx: int,
+        feature_inputs: Dict[str, Any],
+    ) -> Optional[ScoringV2Breakdown]:
+        try:
+            state_raw = str(struct.get('state', 'neutral')).strip().upper()
+        except Exception:
+            state_raw = "NEUTRAL"
+        if state_raw == "BULLISH":
+            structure_state = "BULLISH"
+        elif state_raw == "BEARISH":
+            structure_state = "BEARISH"
+        else:
+            structure_state = "NEUTRAL"
+        payload = dict(feature_inputs or {})
+        payload["structure_state"] = structure_state
+        payload["trend_state"] = _row_state(df, decision_idx, "trend_state", default="NA")
+        payload["confirm_state"] = _row_state(df, decision_idx, "confirm_state", default="NA")
+        try:
+            return build_scoring_v2_breakdown(
+                symbol=symbol,
+                direction=direction,
+                feature_inputs=payload,
+                df_entry=df,
+                decision_idx=decision_idx,
+                cfg=cfg if isinstance(cfg, dict) else {},
+            )
+        except Exception:
+            logging.exception('[%s] [SCORING_V2] failed to build breakdown', symbol)
+            return None
 
     try:
         rr_target = float(strategy_cfg.get('rr_target', 2.0))
@@ -288,37 +505,53 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         return signals
 
     # News filter with explicit fail-mode behavior.
-    try:
-        news_status = evaluate_news_filter(
-            symbol=symbol,
-            window_minutes=news_window_minutes,
-            enabled=news_filter_enabled,
-            fail_mode=news_filter_fail_mode,
-        )
-    except Exception:
-        logging.exception('Economic calendar check failed; defaulting to fail_mode behavior')
+    if not bool(news_filter_enabled):
         news_status = {
-            'blocked': bool(news_filter_fail_mode == 'BLOCK' and news_filter_enabled),
-            'unavailable': True,
-            'reason': 'NEWS_FILTER_EXCEPTION',
+            'blocked': False,
+            'unavailable': False,
+            'reason': NEWS_FILTER_REASON_DISABLED,
             'fail_mode': news_filter_fail_mode,
-            'enabled': news_filter_enabled,
+            'enabled': False,
             'window_minutes': news_window_minutes,
             'cache_hit': False,
-            'cache_miss': True,
-            'fetch_failure': True,
+            'cache_miss': False,
+            'fetch_failure': False,
             'cache_age_seconds': None,
             'cache_ttl_seconds': None,
+            'disabled': True,
         }
+    else:
+        try:
+            news_status = evaluate_news_filter(
+                symbol=symbol,
+                window_minutes=news_window_minutes,
+                enabled=True,
+                fail_mode=news_filter_fail_mode,
+            )
+        except Exception:
+            logging.exception('Economic calendar check failed; defaulting to fail_mode behavior')
+            news_status = {
+                'blocked': bool(news_filter_fail_mode == 'BLOCK'),
+                'unavailable': True,
+                'reason': 'NEWS_FILTER_EXCEPTION',
+                'fail_mode': news_filter_fail_mode,
+                'enabled': True,
+                'window_minutes': news_window_minutes,
+                'cache_hit': False,
+                'cache_miss': True,
+                'fetch_failure': True,
+                'cache_age_seconds': None,
+                'cache_ttl_seconds': None,
+            }
     LAST_NEWS_FILTER_STATUS = {'symbol': symbol, **dict(news_status or {})}
-    if bool(news_status.get('unavailable', False)):
+    if bool(news_status.get('enabled', True)) and bool(news_status.get('unavailable', False)):
         logging.warning(
             '[%s] News filter unavailable: fail_mode=%s reason=%s',
             symbol,
             news_status.get('fail_mode'),
             news_status.get('reason'),
         )
-    if bool(news_status.get('blocked', False)):
+    if bool(news_status.get('enabled', True)) and bool(news_status.get('blocked', False)):
         logging.info(
             '[%s] Blocking signals due to news filter (reason=%s, fail_mode=%s)',
             symbol,
@@ -435,6 +668,22 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         return_idx = int(cand.get('return_idx')) if cand.get('return_idx') is not None else None
         decision_idx = return_idx if return_idx is not None else sweep_idx
         if decision_idx < (len(df) - int(sweep_signal_max_age)):
+            _emit_signal_log(
+                'SIGNAL_DETECTED',
+                'BUY',
+                bar_idx=decision_idx,
+                reason='STALE_SWEEP_CANDIDATE',
+                rejected_candidate=True,
+                sweep_candidate=cand,
+            )
+            _emit_signal_log(
+                'SIGNAL_REJECTED',
+                'BUY',
+                bar_idx=decision_idx,
+                reason='STALE_SWEEP_CANDIDATE',
+                rejected_candidate=True,
+                sweep_candidate=cand,
+            )
             _bump_side_reason('buy', 'STALE_SWEEP_CANDIDATE')
             continue
         formed_idx = cand.get('formed_idx')
@@ -460,19 +709,28 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         )
         score = 40  # base sweep
         logging.info('[%s] [SCORE] Base sweep: 40pt', symbol)
-        if sweep_check['volume_confirmed']:
+        volume_confirmed = bool(sweep_check['volume_confirmed'])
+        if volume_confirmed:
             score += 20
             logging.info('[%s] [SCORE] Volume confirmed: +20pt (total: %d)', symbol, score)
 
         vel = calculate_displacement_velocity(df, sweep_idx, return_idx=sweep_check.get('return_idx', None))
-        if vel.get('displacement'):
+        displacement_detected = bool(vel.get('displacement'))
+        if displacement_detected:
             score += 25
             logging.info('[%s] [SCORE] Displacement velocity detected: +25pt (total: %d)', symbol, score)
 
-        if any(f.get('type') == 'bullish' and (f.get('from_idx') is not None and f.get('to_idx') is not None and f.get('from_idx') < anchor_idx < f.get('to_idx')) for f in fvg):
+        fvg_overlap = any(
+            f.get('type') == 'bullish'
+            and (f.get('from_idx') is not None and f.get('to_idx') is not None and f.get('from_idx') < anchor_idx < f.get('to_idx'))
+            for f in fvg
+        )
+        if fvg_overlap:
             score += 15
             logging.info('[%s] [SCORE] FVG overlap: +15pt (total: %d)', symbol, score)
-        if sweep_check.get('divergence'):
+        divergence = bool(sweep_check.get('divergence'))
+        divergence_score = float(sweep_check.get('divergence_score', 0.0) or 0.0)
+        if divergence:
             score += 5
             logging.info('[%s] [SCORE] Volume-Price divergence: +5pt (total: %d)', symbol, score)
 
@@ -500,8 +758,30 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         except Exception:
             pass
 
+        entry_for_log = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
+        score_rejected = score < score_threshold
+        _emit_signal_log(
+            'SIGNAL_DETECTED',
+            'BUY',
+            bar_idx=decision_idx,
+            raw_score=float(score),
+            entry=entry_for_log,
+            reason='SCORE_BELOW_THRESHOLD' if score_rejected else None,
+            rejected_candidate=score_rejected,
+            sweep_candidate=cand,
+        )
         if score < score_threshold:
             logging.info('[%s] [SCORE] Score %d < threshold %d; rejecting', symbol, score, score_threshold)
+            _emit_signal_log(
+                'SIGNAL_REJECTED',
+                'BUY',
+                bar_idx=decision_idx,
+                raw_score=float(score),
+                entry=entry_for_log,
+                reason='SCORE_BELOW_THRESHOLD',
+                rejected_candidate=True,
+                sweep_candidate=cand,
+            )
             continue
         logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold, score)
 
@@ -537,12 +817,47 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             rr_target=rr_target,
         )
         if levels is None:
+            _emit_signal_log(
+                'SIGNAL_REJECTED',
+                'BUY',
+                bar_idx=decision_idx,
+                raw_score=float(score),
+                entry=entry,
+                reason='LEVEL_BUILD_FAILED',
+                rejected_candidate=True,
+                sweep_candidate=cand,
+            )
             continue
         sl, tp = levels
+        breakdown_buy = _compute_scoring_v2(
+            "BUY",
+            decision_idx,
+            {
+                "base_sweep_score": 40.0,
+                "volume_confirmed": volume_confirmed,
+                "displacement": displacement_detected,
+                "displacement_ratio": float(vel.get("ratio", 0.0) or 0.0),
+                "fvg_overlap": fvg_overlap,
+                "divergence": divergence,
+                "divergence_score": divergence_score,
+                "inducement_swept": bool(inducement_swept),
+            },
+        )
         if ctx is not None:
             if ctx.get('allowed'):
                 logging.info('[%s] [SIGNAL READY] BUY @ %.5f | SL=%.5f | TP=%.5f | AI Score=%.2f',
                              symbol, entry, sl, tp, ctx.get('final_score', score))
+                _emit_signal_log(
+                    'SIGNAL_ACCEPTED',
+                    'BUY',
+                    bar_idx=decision_idx,
+                    raw_score=float(ctx.get('final_score', score)),
+                    entry=entry,
+                    sl=sl,
+                    tp=tp,
+                    reason='LOCAL_GATES_PASSED',
+                    sweep_candidate=cand,
+                )
                 signals.append(
                     Signal(
                         symbol=symbol,
@@ -553,23 +868,47 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                         confidence_score=ctx.get('final_score', score),
                         setup_type='LIQUIDITY_SWEEP',
                         setup_level=float(level_price),
+                        scoring_v2=breakdown_buy,
                     )
+                )
+            else:
+                _emit_signal_log(
+                    'SIGNAL_REJECTED',
+                    'BUY',
+                    bar_idx=decision_idx,
+                    raw_score=float(ctx.get('final_score', score)),
+                    entry=entry,
+                    reason='AI_CONTEXT_REJECTED',
+                    rejected_candidate=True,
+                    sweep_candidate=cand,
                 )
         else:
             logging.info('[%s] [SIGNAL READY] BUY @ %.5f | SL=%.5f | TP=%.5f | Technical Score=%d',
                          symbol, entry, sl, tp, score)
-            signals.append(
-                Signal(
-                    symbol=symbol,
-                    direction='buy',
-                    entry_price=entry,
-                    sl=sl,
-                    tp=tp,
-                    confidence_score=score,
-                    setup_type='LIQUIDITY_SWEEP',
-                    setup_level=float(level_price),
-                )
+            _emit_signal_log(
+                'SIGNAL_ACCEPTED',
+                'BUY',
+                bar_idx=decision_idx,
+                raw_score=float(score),
+                entry=entry,
+                sl=sl,
+                tp=tp,
+                reason='LOCAL_GATES_PASSED',
+                sweep_candidate=cand,
             )
+            signals.append(
+                    Signal(
+                        symbol=symbol,
+                        direction='buy',
+                        entry_price=entry,
+                        sl=sl,
+                        tp=tp,
+                        confidence_score=score,
+                        setup_type='LIQUIDITY_SWEEP',
+                        setup_level=float(level_price),
+                        scoring_v2=breakdown_buy,
+                    )
+                )
 
     # SELL candidate path (symmetric to BUY), controlled by explicit sell_signals_enabled.
     if sell_enabled:
@@ -637,6 +976,22 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 return_idx = int(cand.get('return_idx')) if cand.get('return_idx') is not None else None
                 decision_idx = return_idx if return_idx is not None else sweep_idx
                 if decision_idx < (len(df) - int(sweep_signal_max_age)):
+                    _emit_signal_log(
+                        'SIGNAL_DETECTED',
+                        'SELL',
+                        bar_idx=decision_idx,
+                        reason='STALE_SWEEP_CANDIDATE',
+                        rejected_candidate=True,
+                        sweep_candidate=cand,
+                    )
+                    _emit_signal_log(
+                        'SIGNAL_REJECTED',
+                        'SELL',
+                        bar_idx=decision_idx,
+                        reason='STALE_SWEEP_CANDIDATE',
+                        rejected_candidate=True,
+                        sweep_candidate=cand,
+                    )
                     _bump_side_reason('sell', 'STALE_SWEEP_CANDIDATE')
                     continue
                 formed_idx = cand.get('formed_idx')
@@ -663,19 +1018,28 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
 
                 score = 40
                 logging.info('[%s] [SCORE] Base sweep: 40pt', symbol)
-                if sweep_check['volume_confirmed']:
+                volume_confirmed = bool(sweep_check['volume_confirmed'])
+                if volume_confirmed:
                     score += 20
                     logging.info('[%s] [SCORE] Volume confirmed: +20pt (total: %d)', symbol, score)
 
                 vel = calculate_displacement_velocity(df, sweep_idx, return_idx=sweep_check.get('return_idx', None))
-                if vel.get('displacement'):
+                displacement_detected = bool(vel.get('displacement'))
+                if displacement_detected:
                     score += 25
                     logging.info('[%s] [SCORE] Displacement velocity detected: +25pt (total: %d)', symbol, score)
 
-                if any(f.get('type') == 'bearish' and (f.get('from_idx') is not None and f.get('to_idx') is not None and f.get('from_idx') < anchor_idx < f.get('to_idx')) for f in fvg):
+                fvg_overlap = any(
+                    f.get('type') == 'bearish'
+                    and (f.get('from_idx') is not None and f.get('to_idx') is not None and f.get('from_idx') < anchor_idx < f.get('to_idx'))
+                    for f in fvg
+                )
+                if fvg_overlap:
                     score += 15
                     logging.info('[%s] [SCORE] FVG overlap: +15pt (total: %d)', symbol, score)
-                if sweep_check.get('divergence'):
+                divergence = bool(sweep_check.get('divergence'))
+                divergence_score = float(sweep_check.get('divergence_score', 0.0) or 0.0)
+                if divergence:
                     score += 5
                     logging.info('[%s] [SCORE] Volume-Price divergence: +5pt (total: %d)', symbol, score)
 
@@ -703,8 +1067,30 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 except Exception:
                     pass
 
+                entry_for_log = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
+                score_rejected = score < score_threshold
+                _emit_signal_log(
+                    'SIGNAL_DETECTED',
+                    'SELL',
+                    bar_idx=decision_idx,
+                    raw_score=float(score),
+                    entry=entry_for_log,
+                    reason='SCORE_BELOW_THRESHOLD' if score_rejected else None,
+                    rejected_candidate=score_rejected,
+                    sweep_candidate=cand,
+                )
                 if score < score_threshold:
                     logging.info('[%s] [SCORE] Score %d < threshold %d; rejecting', symbol, score, score_threshold)
+                    _emit_signal_log(
+                        'SIGNAL_REJECTED',
+                        'SELL',
+                        bar_idx=decision_idx,
+                        raw_score=float(score),
+                        entry=entry_for_log,
+                        reason='SCORE_BELOW_THRESHOLD',
+                        rejected_candidate=True,
+                        sweep_candidate=cand,
+                    )
                     continue
                 logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold, score)
 
@@ -741,12 +1127,47 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     rr_target=rr_target,
                 )
                 if levels is None:
+                    _emit_signal_log(
+                        'SIGNAL_REJECTED',
+                        'SELL',
+                        bar_idx=decision_idx,
+                        raw_score=float(score),
+                        entry=entry,
+                        reason='LEVEL_BUILD_FAILED',
+                        rejected_candidate=True,
+                        sweep_candidate=cand,
+                    )
                     continue
                 sl, tp = levels
+                breakdown_sell = _compute_scoring_v2(
+                    "SELL",
+                    decision_idx,
+                    {
+                        "base_sweep_score": 40.0,
+                        "volume_confirmed": volume_confirmed,
+                        "displacement": displacement_detected,
+                        "displacement_ratio": float(vel.get("ratio", 0.0) or 0.0),
+                        "fvg_overlap": fvg_overlap,
+                        "divergence": divergence,
+                        "divergence_score": divergence_score,
+                        "inducement_swept": bool(inducement_swept),
+                    },
+                )
                 if ctx is not None:
                     if ctx.get('allowed'):
                         logging.info('[%s] [SIGNAL READY] SELL @ %.5f | SL=%.5f | TP=%.5f | AI Score=%.2f',
                                      symbol, entry, sl, tp, ctx.get('final_score', score))
+                        _emit_signal_log(
+                            'SIGNAL_ACCEPTED',
+                            'SELL',
+                            bar_idx=decision_idx,
+                            raw_score=float(ctx.get('final_score', score)),
+                            entry=entry,
+                            sl=sl,
+                            tp=tp,
+                            reason='LOCAL_GATES_PASSED',
+                            sweep_candidate=cand,
+                        )
                         signals.append(
                             Signal(
                                 symbol=symbol,
@@ -757,11 +1178,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                                 confidence_score=ctx.get('final_score', score),
                                 setup_type='LIQUIDITY_SWEEP',
                                 setup_level=float(level_price),
+                                scoring_v2=breakdown_sell,
                             )
+                        )
+                    else:
+                        _emit_signal_log(
+                            'SIGNAL_REJECTED',
+                            'SELL',
+                            bar_idx=decision_idx,
+                            raw_score=float(ctx.get('final_score', score)),
+                            entry=entry,
+                            reason='AI_CONTEXT_REJECTED',
+                            rejected_candidate=True,
+                            sweep_candidate=cand,
                         )
                 else:
                     logging.info('[%s] [SIGNAL READY] SELL @ %.5f | SL=%.5f | TP=%.5f | Technical Score=%d',
                                  symbol, entry, sl, tp, score)
+                    _emit_signal_log(
+                        'SIGNAL_ACCEPTED',
+                        'SELL',
+                        bar_idx=decision_idx,
+                        raw_score=float(score),
+                        entry=entry,
+                        sl=sl,
+                        tp=tp,
+                        reason='LOCAL_GATES_PASSED',
+                        sweep_candidate=cand,
+                    )
                     signals.append(
                         Signal(
                             symbol=symbol,
@@ -772,10 +1216,185 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                             confidence_score=score,
                             setup_type='LIQUIDITY_SWEEP',
                             setup_level=float(level_price),
+                            scoring_v2=breakdown_sell,
                         )
                     )
 
+    assign_rank_positions(signals)
+    legacy_signals = list(signals)
+    current_bar_index = max(0, len(df) - 1)
+    current_bar_time: Any = None
+    if "time" in df.columns and len(df) > 0:
+        try:
+            current_bar_time = pd.to_datetime(df["time"].iat[current_bar_index], utc=True, errors="coerce")
+        except Exception:
+            current_bar_time = None
+
+    symbol_key = str(symbol or "").upper()
+    runtime_state = _SCORING_V2_RUNTIME_STATE.setdefault(symbol_key, {})
+    selection_state = runtime_state.setdefault("selection_state", {})
+    last_bar_idx = _SCORING_V2_SELECTION_LAST_BAR.get(symbol_key)
+    last_bar_time = _SCORING_V2_SELECTION_LAST_TIME.get(symbol_key)
+    if (last_bar_idx is not None and current_bar_index < last_bar_idx) or (
+        last_bar_time is not None and current_bar_time is not None and current_bar_time < last_bar_time
+    ):
+        runtime_state.clear()
+        runtime_state["selection_state"] = {}
+        selection_state.clear()
+    runtime_state["symbol"] = symbol_key
+    runtime_state["current_bar_index"] = int(current_bar_index)
+    runtime_state["current_time"] = current_bar_time
+
+    signals_for_execution, v2_meta = safe_process_scoring_v2(
+        legacy_signals,
+        cfg if isinstance(cfg, dict) else {},
+        runtime_state,
+    )
+    _SCORING_V2_SELECTION_LAST_BAR[symbol_key] = int(current_bar_index)
+    _SCORING_V2_SELECTION_LAST_TIME[symbol_key] = current_bar_time
+
+    selection_summary = dict(v2_meta.get("selection_summary") or {})
+    dropped_signals = list(v2_meta.get("dropped_signals") or [])
+    sel_enabled = bool(selection_summary.get("enabled", False))
+    shadow_mode = bool(v2_meta.get("shadow_mode", False))
+    production_effective = bool(v2_meta.get("production_enabled_effective", False))
+    fallback_triggered = bool(v2_meta.get("fallback_triggered", False))
+    v2_error_count = int(v2_meta.get("v2_error_count", 0) or 0)
+    monitoring_enabled = bool(v2_meta.get("monitoring_enabled", True))
+    sel_scope = str(selection_summary.get("scope", "PER_SYMBOL"))
+    sel_top_n = int(selection_summary.get("top_n", 1))
+    execution_selected_ids = {id(s) for s in signals_for_execution}
+    shadow_selected_raw = v2_meta.get("shadow_selected_ids", set())
+    if isinstance(shadow_selected_raw, set):
+        shadow_selected_ids = set(shadow_selected_raw)
+    elif isinstance(shadow_selected_raw, list):
+        shadow_selected_ids = {int(x) for x in shadow_selected_raw}
+    else:
+        shadow_selected_ids = set()
+    dropped_reason_by_id: Dict[int, str] = {}
+    decision_reason_by_id: Dict[int, str] = {}
+    summary_decision_map = selection_summary.get("decision_reason_by_signal_id", {})
+    if isinstance(summary_decision_map, dict):
+        for key, val in summary_decision_map.items():
+            try:
+                decision_reason_by_id[int(key)] = str(val or "")
+            except Exception:
+                continue
+    for d in dropped_signals:
+        try:
+            dropped_reason_by_id[id(d.get("signal"))] = str(d.get("reason_code") or "")
+        except Exception:
+            continue
+
+    sel_rows: List[Dict[str, Any]] = []
+    for sig in legacy_signals:
+        breakdown = getattr(sig, "scoring_v2", None)
+        if isinstance(breakdown, ScoringV2Breakdown):
+            b = breakdown.to_dict()
+        elif isinstance(breakdown, dict):
+            b = dict(breakdown)
+        else:
+            continue
+        drop_reason = "" if shadow_mode else dropped_reason_by_id.get(id(sig), "")
+        selection_decision_reason = str(decision_reason_by_id.get(id(sig), "") or "")
+        sel_rows.append(
+            {
+                "symbol": symbol,
+                "direction": str(getattr(sig, "direction", "")).upper(),
+                "quality": float(b.get("quality_score_0_100", 0.0) or 0.0),
+                "confidence": float(b.get("confidence_0_1", 0.0) or 0.0),
+                "final_rank_score": float(b.get("final_rank_score_0_100", 0.0) or 0.0),
+                "rank_position": b.get("rank_position"),
+                "selected": bool(id(sig) in execution_selected_ids),
+                "drop_reason": str(drop_reason),
+                "shadow_selected": bool(shadow_mode and (id(sig) in shadow_selected_ids)),
+                "selection_decision_reason": selection_decision_reason,
+                "selection_scope": sel_scope,
+                "top_n": sel_top_n,
+                "reason_codes": list(b.get("reason_codes") or []),
+            }
+        )
+
+    LAST_SCORING_V2_SELECTION_DIAGNOSTICS = {
+        "symbol": symbol,
+        "enabled": sel_enabled,
+        "scope": sel_scope,
+        "top_n": sel_top_n,
+        "shadow_mode": shadow_mode,
+        "production_enabled_effective": production_effective,
+        "fallback_triggered": fallback_triggered,
+        "v2_error_count": v2_error_count,
+        "monitoring_enabled": monitoring_enabled,
+        "window_mode": str(selection_summary.get("window_mode", "NONE")),
+        "window_bars": int(selection_summary.get("window_bars", 1)),
+        "window_key": selection_summary.get("window_key"),
+        "sticky_winner_enabled": bool(selection_summary.get("sticky_winner_enabled", False)),
+        "sticky_winner_bars": int(selection_summary.get("sticky_winner_bars", 2)),
+        "min_rank_margin": float(selection_summary.get("min_rank_margin", 0.0) or 0.0),
+        "candidate_count": int(selection_summary.get("candidate_count", len(legacy_signals))),
+        "post_min_filter_count": int(selection_summary.get("post_min_filter_count", len(legacy_signals))),
+        "selected_count": int(selection_summary.get("selected_count", len(signals_for_execution))),
+        "execution_selected_count": int(len(signals_for_execution)),
+        "legacy_accept_count": int(len(legacy_signals)),
+        "v2_selected_count": int(v2_meta.get("v2_selected_count", len(signals_for_execution))),
+        "monitoring": {
+            "total_candidates": int(v2_meta.get("total_candidates", len(legacy_signals))),
+            "legacy_accept_count": int(v2_meta.get("legacy_accept_count", len(legacy_signals))),
+            "v2_selected_count": int(v2_meta.get("v2_selected_count", len(signals_for_execution))),
+            "shadow_mode": bool(shadow_mode),
+            "production_enabled_effective": bool(production_effective),
+            "fallback_triggered": bool(fallback_triggered),
+            "v2_error_count": int(v2_error_count),
+        },
+        "rows": sel_rows,
+    }
+
+    if sel_enabled:
+        logging.info(
+            "[%s] [SCORING_V2_SELECT] candidates=%d post_min=%d selected=%d scope=%s top_n=%d shadow=%s prod_effective=%s",
+            symbol,
+            int(selection_summary.get("candidate_count", len(legacy_signals))),
+            int(selection_summary.get("post_min_filter_count", len(legacy_signals))),
+            int(v2_meta.get("v2_selected_count", len(signals_for_execution))),
+            sel_scope,
+            sel_top_n,
+            str(shadow_mode),
+            str(production_effective),
+        )
+        if dropped_signals:
+            sample = ", ".join([str(d.get("reason_code")) for d in dropped_signals[:3]])
+            logging.info(
+                "[%s] [SCORING_V2_SELECT] dropped=%d sample_reasons=%s",
+                symbol,
+                len(dropped_signals),
+                sample,
+            )
+    if fallback_triggered:
+        logging.warning(
+            "[%s] [SCORING_V2_SELECT] fallback_triggered=true v2_error_count=%d",
+            symbol,
+            v2_error_count,
+        )
+
+    signals = list(signals_for_execution)
+    for sig in signals:
+        breakdown = getattr(sig, "scoring_v2", None)
+        if not isinstance(breakdown, ScoringV2Breakdown):
+            continue
+        reasons = ",".join(list(breakdown.reason_codes)[:4]) if breakdown.reason_codes else "OK"
+        logging.info(
+            "[%s] [SCORING_V2] direction=%s quality=%.2f confidence=%.3f final_rank=%.2f rank_position=%s reasons=%s",
+            symbol,
+            str(getattr(sig, "direction", "")).upper(),
+            float(breakdown.quality_score_0_100),
+            float(breakdown.confidence_0_1),
+            float(breakdown.final_rank_score_0_100),
+            int(breakdown.rank_position) if breakdown.rank_position is not None else "NA",
+            reasons,
+        )
+
     global LAST_SWEEP_DIAGNOSTICS
+    global LAST_SIGNAL_LOG_DIAGNOSTICS
     LAST_SWEEP_DIAGNOSTICS = {
         'symbol': symbol,
         'buy': sweep_diag.get('buy', {}),
@@ -792,5 +1411,13 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'liquidity_fallback_used_count': int(fallback_diag.get('liquidity_fallback_used_count', 0) or 0),
         'liquidity_fallback_blocked_count': int(fallback_diag.get('liquidity_fallback_blocked_count', 0) or 0),
         'liquidity_fallback_reasons': dict(fallback_diag.get('liquidity_fallback_reasons', {}) or {}),
+    }
+    LAST_SIGNAL_LOG_DIAGNOSTICS = {
+        'symbol': symbol,
+        'detected_count': int(signal_log_diag.get('detected_count', 0) or 0),
+        'accepted_count': int(signal_log_diag.get('accepted_count', 0) or 0),
+        'rejected_count': int(signal_log_diag.get('rejected_count', 0) or 0),
+        'rate_limited_count': int(signal_log_diag.get('rate_limited_count', 0) or 0),
+        'reject_reasons': dict(signal_log_diag.get('reject_reasons', {}) or {}),
     }
     return signals

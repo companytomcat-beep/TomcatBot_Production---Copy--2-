@@ -1,11 +1,23 @@
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 import logging
 import math
 import pandas as pd
 from analytic_layers.structure_analyzer import identify_swings
 from core.state_manager import get_state_manager
+from execution_layer.time_management import evaluate_trade_time_state
 
 logger = logging.getLogger(__name__)
+
+
+_TIME_MGMT_CLOSE_EVENT_MAP = {
+    "EDGE_INVALID_AFTER_TIME": "TIME_MGMT_CLOSE_EDGE_INVALID",
+    "EDGE_INVALID_HARD_LIMIT": "TIME_MGMT_CLOSE_EDGE_INVALID",
+    "STALLED_AFTER_TIME": "TIME_MGMT_CLOSE_STALLED",
+    "STALLED_HARD_LIMIT": "TIME_MGMT_CLOSE_STALLED",
+    "EDGE_INVALID_SMALL_LOSS_EXIT": "TIME_MGMT_CLOSE_SMALL_LOSS",
+    "STALLED_SMALL_LOSS_EXIT": "TIME_MGMT_CLOSE_SMALL_LOSS",
+}
 
 
 def _last_price(df: pd.DataFrame) -> float:
@@ -83,6 +95,145 @@ def _resolve_initial_risk(pos: Dict[str, Any], side: str, entry: float, sl: Opti
     return None
 
 
+def _resolve_trade_entry_price(pos: Dict[str, Any]) -> Optional[float]:
+    for key in ("entry_price", "fill_price_open", "entry"):
+        try:
+            value = pos.get(key)
+            if value is None:
+                continue
+            return float(value)
+        except Exception:
+            continue
+    return None
+
+
+def _resolve_time_mgmt_cfg(
+    raw_cfg: Optional[Dict[str, Any]],
+    *,
+    management_timeframe: Optional[str] = None,
+    entry_timeframe: Optional[str] = None,
+) -> Dict[str, Any]:
+    cfg = dict(raw_cfg or {})
+    enabled = bool(cfg.get("time_mgmt_enabled", False))
+    entry_tf_only = bool(cfg.get("time_mgmt_entry_tf_only", True))
+    if enabled and entry_tf_only:
+        mgmt_tf = str(management_timeframe or "").strip().upper()
+        entry_tf = str(entry_timeframe or "").strip().upper()
+        if mgmt_tf and entry_tf and mgmt_tf != entry_tf:
+            enabled = False
+    cfg["time_mgmt_enabled"] = bool(enabled)
+    cfg["time_mgmt_entry_tf_only"] = bool(entry_tf_only)
+    cfg["time_mgmt_grace_bars"] = int(cfg.get("time_mgmt_grace_bars", 12) or 12)
+    cfg["time_mgmt_protection_bars"] = int(cfg.get("time_mgmt_protection_bars", 24) or 24)
+    cfg["time_mgmt_hard_bars"] = int(cfg.get("time_mgmt_hard_bars", 48) or 48)
+    cfg["time_mgmt_allow_loss_exit"] = bool(cfg.get("time_mgmt_allow_loss_exit", False))
+    cfg["time_mgmt_max_loss_r_multiple"] = float(cfg.get("time_mgmt_max_loss_r_multiple", 0.2) or 0.2)
+    cfg["time_mgmt_min_progress_r"] = float(cfg.get("time_mgmt_min_progress_r", 0.2) or 0.2)
+    return cfg
+
+
+def _event_time_from_engine(engine: Any) -> datetime:
+    try:
+        t = getattr(engine, "_context_time", None)
+        if isinstance(t, datetime):
+            return t
+    except Exception:
+        pass
+    return datetime.now(timezone.utc)
+
+
+def _append_time_mgmt_event(
+    engine: Any,
+    p: Dict[str, Any],
+    *,
+    event_type: str,
+    reason_code: str,
+    age_bars: int,
+    progress_r: float,
+    invalid_reasons: List[str],
+    current_price: Optional[float],
+) -> None:
+    if engine is None or not hasattr(engine, "management_events"):
+        return
+    try:
+        entry_time = p.get("entry_time") or p.get("timestamp") or p.get("opened_at")
+        if isinstance(entry_time, datetime):
+            entry_time = entry_time.isoformat()
+        inv_joined = "|".join([str(x) for x in (invalid_reasons or []) if str(x).strip()])
+        rec = {
+            "time": _event_time_from_engine(engine).isoformat(),
+            "symbol": p.get("symbol"),
+            "ticket": p.get("position_ticket"),
+            "id": p.get("position_ticket"),
+            "direction": str(p.get("type", "")).upper(),
+            "entry_time": entry_time,
+            "age_bars": int(age_bars),
+            "progress_r": float(progress_r),
+            "reason_code": str(reason_code),
+            "invalid_reasons": inv_joined,
+            "current_price": float(current_price) if current_price is not None else None,
+            "sl": p.get("sl"),
+            "tp": p.get("tp"),
+            "event": event_type,
+            "event_type": event_type,
+        }
+        engine.management_events.append(rec)
+    except Exception:
+        logger.exception("Failed to append time-management event for %s", p.get("position_ticket"))
+
+
+def _close_trade_with_reason(engine: Any, p: Dict[str, Any], reason_code: str) -> bool:
+    if engine is None or not hasattr(engine, "close_position"):
+        return False
+    ticket = p.get("position_ticket")
+    symbol = p.get("symbol")
+    if ticket is None or not symbol:
+        return False
+    side = str(p.get("type", "")).upper()
+    try:
+        close_res = engine.close_position(ticket, symbol, position_type=side, reason=reason_code)
+    except TypeError:
+        try:
+            close_res = engine.close_position(ticket, symbol, position_type=side)
+        except TypeError:
+            close_res = engine.close_position(ticket, symbol)
+    except Exception:
+        logger.exception("Time-management close failed for %s ticket %s", symbol, ticket)
+        return False
+
+    if isinstance(close_res, dict):
+        return bool(close_res.get("success"))
+    return bool(close_res)
+
+
+def _tighten_protective_sl(
+    *,
+    side: str,
+    entry: float,
+    sl: Optional[float],
+    initial_risk: Optional[float],
+    last_price: float,
+) -> Optional[float]:
+    if initial_risk is None or initial_risk <= 0:
+        return None
+    half_r = float(initial_risk) * 0.5
+    if side == "buy":
+        candidate = float(entry - half_r)
+        if sl is not None and candidate <= float(sl):
+            return None
+        if candidate >= float(last_price):
+            return None
+        return candidate
+    if side == "sell":
+        candidate = float(entry + half_r)
+        if sl is not None and candidate >= float(sl):
+            return None
+        if candidate <= float(last_price):
+            return None
+        return candidate
+    return None
+
+
 def manage_open_positions(
     positions: List[Dict[str, Any]],
     current_df: pd.DataFrame,
@@ -98,6 +249,9 @@ def manage_open_positions(
     trailing_start_rr: float = 0.0,
     trailing_step_rr: float = 0.0,
     tick_size: Optional[float] = None,
+    time_mgmt_cfg: Optional[Dict[str, Any]] = None,
+    management_timeframe: Optional[str] = None,
+    entry_timeframe: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Manage open positions: apply break-even and structure-based trailing stop with ATR buffer.
 
@@ -144,13 +298,23 @@ def manage_open_positions(
         and float(trailing_start_rr) <= 0.0
         and float(trailing_step_rr) <= 0.0
     )
+    tm_cfg = _resolve_time_mgmt_cfg(
+        time_mgmt_cfg,
+        management_timeframe=management_timeframe,
+        entry_timeframe=entry_timeframe,
+    )
+    tm_enabled = bool(tm_cfg.get("time_mgmt_enabled", False))
 
     updated = []
     for pos in positions:
         try:
             p = dict(pos)
             typ = str(p.get('type', '')).lower()
-            entry = float(p.get('entry'))
+            entry = _resolve_trade_entry_price(p)
+            if entry is None:
+                logger.warning("Missing canonical entry price for position %s", p.get("position_ticket"))
+                updated.append(p)
+                continue
             sl = float(p.get('sl')) if p.get('sl') is not None else None
             tp = float(p.get('tp')) if p.get('tp') is not None else None
             # optional volume for partial close; prefer explicit field
@@ -161,6 +325,8 @@ def manage_open_positions(
             last_sl_update_bar = p.get("_tm_last_sl_update_bar")
             can_update_sl = not (bar_token is not None and str(last_sl_update_bar) == str(bar_token))
             sl_updated_this_bar = False
+            rr = None
+            rr_trigger = None
 
             # compute current RR for buy and sell
             if typ == 'buy':
@@ -453,6 +619,154 @@ def manage_open_positions(
 
             else:
                 logger.debug('Unknown position type %s for pos %s', typ, p.get('position_ticket'))
+
+            if typ in ('buy', 'sell') and tm_enabled:
+                try:
+                    time_state = evaluate_trade_time_state(p, current_df, tm_cfg)
+                    age_bars = int(time_state.get("age_bars", 0) or 0)
+                    progress_r = float(time_state.get("progress_r", 0.0) or 0.0)
+                    edge_invalid = bool(time_state.get("is_edge_invalid", False))
+                    invalid_reasons = [str(x) for x in (time_state.get("invalid_reasons") or []) if str(x).strip()]
+                    stalled = bool(time_state.get("is_stalled", False))
+
+                    p["_tm_time_age_bars"] = age_bars
+                    p["_tm_time_progress_r"] = progress_r
+                    p["_tm_time_invalid_reasons"] = "|".join(invalid_reasons)
+
+                    grace_bars = int(tm_cfg.get("time_mgmt_grace_bars", 12))
+                    protection_bars = int(tm_cfg.get("time_mgmt_protection_bars", 24))
+                    hard_bars = int(tm_cfg.get("time_mgmt_hard_bars", 48))
+                    allow_loss_exit = bool(tm_cfg.get("time_mgmt_allow_loss_exit", False))
+                    max_loss_r = float(tm_cfg.get("time_mgmt_max_loss_r_multiple", 0.2))
+                    min_progress_r = float(tm_cfg.get("time_mgmt_min_progress_r", 0.2))
+
+                    new_phase = None
+                    if age_bars > hard_bars:
+                        new_phase = "HARD"
+                    elif age_bars > grace_bars:
+                        new_phase = "PROTECTION"
+                    if new_phase and str(p.get("_tm_time_phase", "")) != new_phase:
+                        p["_tm_time_phase"] = new_phase
+                        logger.info(
+                            "TIME_MGMT phase transition ticket=%s symbol=%s phase=%s age_bars=%s progress_r=%.3f",
+                            p.get("position_ticket"),
+                            p.get("symbol"),
+                            new_phase,
+                            age_bars,
+                            progress_r,
+                        )
+
+                    close_reason = None
+                    mark_invalid_protected = False
+                    should_tighten = False
+                    at_or_above_be = bool(progress_r >= 0.0)
+                    within_small_loss_cap = bool(progress_r < 0.0 and abs(progress_r) <= max_loss_r)
+
+                    if age_bars <= grace_bars:
+                        pass
+                    elif age_bars <= protection_bars:
+                        if abs(progress_r) < min_progress_r:
+                            should_tighten = True
+                    elif age_bars <= hard_bars:
+                        if edge_invalid:
+                            if at_or_above_be:
+                                close_reason = "EDGE_INVALID_AFTER_TIME"
+                            elif allow_loss_exit and within_small_loss_cap:
+                                close_reason = "EDGE_INVALID_SMALL_LOSS_EXIT"
+                            else:
+                                mark_invalid_protected = True
+                                should_tighten = True
+                        elif stalled:
+                            if at_or_above_be:
+                                close_reason = "STALLED_AFTER_TIME"
+                            elif allow_loss_exit and within_small_loss_cap:
+                                close_reason = "STALLED_SMALL_LOSS_EXIT"
+                    else:
+                        if edge_invalid and at_or_above_be:
+                            close_reason = "EDGE_INVALID_HARD_LIMIT"
+                        elif stalled and at_or_above_be:
+                            close_reason = "STALLED_HARD_LIMIT"
+                        elif allow_loss_exit and within_small_loss_cap:
+                            if edge_invalid:
+                                close_reason = "EDGE_INVALID_SMALL_LOSS_EXIT"
+                            elif stalled:
+                                close_reason = "STALLED_SMALL_LOSS_EXIT"
+                        elif edge_invalid and (not allow_loss_exit):
+                            mark_invalid_protected = True
+                            should_tighten = True
+
+                    if close_reason:
+                        close_ok = _close_trade_with_reason(engine, p, close_reason)
+                        if close_ok:
+                            evt_type = _TIME_MGMT_CLOSE_EVENT_MAP.get(close_reason, "TIME_MGMT_CLOSE_EDGE_INVALID")
+                            _append_time_mgmt_event(
+                                engine,
+                                p,
+                                event_type=evt_type,
+                                reason_code=close_reason,
+                                age_bars=age_bars,
+                                progress_r=progress_r,
+                                invalid_reasons=invalid_reasons,
+                                current_price=last_price,
+                            )
+                            p["_tm_time_closed_reason"] = close_reason
+                            p["_tm_time_closed"] = True
+                            logger.info(
+                                "TIME_MGMT close ticket=%s symbol=%s reason=%s age_bars=%s progress_r=%.3f",
+                                p.get("position_ticket"),
+                                p.get("symbol"),
+                                close_reason,
+                                age_bars,
+                                progress_r,
+                            )
+                            updated.append(p)
+                            continue
+                        logger.warning(
+                            "TIME_MGMT close requested but failed ticket=%s symbol=%s reason=%s",
+                            p.get("position_ticket"),
+                            p.get("symbol"),
+                            close_reason,
+                        )
+
+                    if mark_invalid_protected:
+                        if not bool(p.get("_tm_time_invalid_but_protected_logged", False)):
+                            p["_tm_time_invalid_but_protected_logged"] = True
+                            logger.info(
+                                "TIME_MGMT protected invalid edge ticket=%s symbol=%s age_bars=%s progress_r=%.3f reasons=%s",
+                                p.get("position_ticket"),
+                                p.get("symbol"),
+                                age_bars,
+                                progress_r,
+                                ",".join(invalid_reasons),
+                            )
+                            _append_time_mgmt_event(
+                                engine,
+                                p,
+                                event_type="TIME_MGMT_EDGE_INVALID_PROTECTED",
+                                reason_code="EDGE_INVALID_PROTECTED",
+                                age_bars=age_bars,
+                                progress_r=progress_r,
+                                invalid_reasons=invalid_reasons,
+                                current_price=last_price,
+                            )
+
+                    if should_tighten and can_update_sl and (not sl_updated_this_bar):
+                        protect_sl = _tighten_protective_sl(
+                            side=typ,
+                            entry=entry,
+                            sl=sl,
+                            initial_risk=initial_risk,
+                            last_price=last_price,
+                        )
+                        if protect_sl is not None:
+                            p["sl"] = float(protect_sl)
+                            sl = float(protect_sl)
+                            sl_updated_this_bar = True
+                            p["_tm_last_sl_update_reason"] = "TIME_MGMT_PROTECT"
+                            if bar_token is not None:
+                                p["_tm_last_sl_update_bar"] = bar_token
+                except Exception:
+                    logger.exception("Time-management evaluation failed for position %s", p.get("position_ticket"))
 
             updated.append(p)
         except Exception:

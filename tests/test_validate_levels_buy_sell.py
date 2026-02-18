@@ -10,6 +10,7 @@ from core.order_validation import (
     LEVEL_OK,
     NAN_OR_ZERO,
     NOT_ALIGNED_TO_TICK,
+    SL_TOO_CLOSE_FOR_SPREAD,
     SL_TOO_CLOSE,
     SL_WRONG_SIDE,
     SPREAD_TOO_HIGH,
@@ -72,6 +73,17 @@ def test_validate_levels_reason_codes():
         "EURUSD", "BUY", 1.1000, 1.0990, 1.1010, spread=0.0005, max_spread=0.0002
     )
     assert ok is False and reason == SPREAD_TOO_HIGH
+
+    ok, reason, _, _ = validate_levels(
+        "EURUSD",
+        "BUY",
+        1.1000,
+        1.0997,
+        1.1010,
+        spread=0.0002,
+        min_sl_spread_ratio=2.0,
+    )
+    assert ok is False and reason == SL_TOO_CLOSE_FOR_SPREAD
 
     ok, reason, _, _ = validate_levels(
         "EURUSD", "BUY", 1.1000, 1.09937, 1.10163, tick_size=0.0001, strict_tick_alignment=True

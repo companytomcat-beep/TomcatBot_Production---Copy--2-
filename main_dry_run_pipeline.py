@@ -14,6 +14,7 @@ from core.mt5_manager import init_engine
 from core.order_validation import validate_levels
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
+from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from execution_layer.dry_order_executor import execute_dry_order
 from signal_layers.signal_generator import generate_signals
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
@@ -52,6 +53,11 @@ def main():
     dedup_enabled = bool(strategy_cfg.get('signal_dedup_enabled', False))
     dedup_cooldown_bars = max(1, int(strategy_cfg.get('signal_dedup_cooldown_bars', 12)))
     dedup_bucket_atr_mult = float(strategy_cfg.get('signal_dedup_atr_bucket_mult', 0.25))
+    logging_cfg = cfg.get('logging', {}) if isinstance(cfg, dict) else {}
+    signal_log_enabled = bool(logging_cfg.get('signal_detect_log_enabled', False))
+    signal_log_level = level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG)
+    if signal_log_enabled:
+        install_signal_console_coloring()
 
     for symbol in symbols:
         try:
@@ -117,6 +123,10 @@ def main():
                     except Exception:
                         max_spread_cfg = 0.0
                     try:
+                        min_sl_spread_ratio_cfg = float((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('min_sl_spread_ratio', 0.0))
+                    except Exception:
+                        min_sl_spread_ratio_cfg = 0.0
+                    try:
                         cfg_min_stop_price = (float(point) * float(min_stop_points)) if point is not None else None
                     except Exception:
                         cfg_min_stop_price = None
@@ -141,9 +151,23 @@ def main():
                         min_stop_distance=min_stop_distance,
                         freeze_level=freeze_level_price,
                         max_spread=max_spread_cfg if max_spread_cfg > 0 else None,
+                        min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
                     )
                     if not lv_ok:
                         logging.info('Signal %s level validation failed: %s', getattr(s, 'symbol', None), lv_reason)
+                        if signal_log_enabled:
+                            emit_signal_event(
+                                logging.getLogger(__name__),
+                                level=signal_log_level,
+                                event='SIGNAL_REJECTED',
+                                symbol=getattr(s, 'symbol', symbol),
+                                direction=direction,
+                                message=(
+                                    f'event=SIGNAL_REJECTED | symbol={getattr(s, "symbol", symbol)} | '
+                                    f'direction={direction} | tf={entry_tf} | reason=INVALID_LEVELS_{lv_reason}'
+                                ),
+                                extra={'signal_reason': f'INVALID_LEVELS_{lv_reason}', 'signal_tf': str(entry_tf)},
+                            )
                         continue
                     sl_val = float(norm_sl) if norm_sl is not None else sl_val
                     tp_val = float(norm_tp) if norm_tp is not None else tp_val
@@ -215,6 +239,19 @@ def main():
                     )
                     if (not vol_ok) or vol is None or float(vol) <= 0:
                         logging.info('Signal %s risk sizing rejected: %s', getattr(s, 'symbol', None), vol_reason)
+                        if signal_log_enabled:
+                            emit_signal_event(
+                                logging.getLogger(__name__),
+                                level=signal_log_level,
+                                event='SIGNAL_REJECTED',
+                                symbol=getattr(s, 'symbol', symbol),
+                                direction=direction,
+                                message=(
+                                    f'event=SIGNAL_REJECTED | symbol={getattr(s, "symbol", symbol)} | '
+                                    f'direction={direction} | tf={entry_tf} | reason=RISK_CALC_{vol_reason}'
+                                ),
+                                extra={'signal_reason': f'RISK_CALC_{vol_reason}', 'signal_tf': str(entry_tf)},
+                            )
                         continue
                     risk_output = {'volume': vol}
 

@@ -1,0 +1,105 @@
+mt5:
+  path: ''
+  login: ''
+  password: ''
+  server: ''
+risk:
+  risk_percent: 1.0
+  max_open_trades: 5
+  max_lot_cap: 1.0
+  max_spread: 0.4
+  max_spread_points: 40
+  max_spread_points_by_symbol:
+    XAUUSD: 70
+  min_stop_points: 10
+  min_volume_policy: REJECT
+  max_risk_multiplier_when_rounding: 1.2
+symbols:
+- XAUUSD
+- EURUSD
+- GBPUSD
+- USDJPY
+- AUDJPY
+- CADJPY
+- AUDUSD
+- GBPAUD
+- EURGBP
+- GBPCAD
+- BTCUSD
+- AUDCHF
+- CADCHF
+- CHFJPY
+- EURAUD
+- EURCHF
+- EURJPY
+- GBPCHF
+- USDCAD
+- USDCHF
+- EURCAD
+- DXY
+strategy:
+  atr_window: 14
+  swing_window: 5
+  sell_signals_enabled: false
+  mtf_enabled: false
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: false
+  entry_tf: M15
+  liquidity_fallback_mode: LEGACY
+  session_times:
+    london:
+    - 7
+    - 16
+    ny:
+    - 12
+    - 21
+  score_threshold: 70
+  signal_dedup_enabled: false
+  signal_dedup_cooldown_bars: 12
+  signal_dedup_atr_bucket_mult: 0.25
+  setup_invalidation_enabled: false
+  setup_invalidation_move_atr_mult: 1.5
+  news_filter_enabled: true
+  news_filter_fail_mode: ALLOW
+  news_filter_window_minutes: 30
+  backtest_disable_news_filter: true
+ai:
+  dxy_bias_enabled: false
+  dxy_bias_strength: 5.0
+  dxy_symbols_allowlist: []
+  dxy_bias: Neutral
+execution:
+  partial_tp_pct: 0.5
+  partial_rr: 2.0
+  trail_atr_multiplier: 0.2
+  atr_window: 14
+  be_enabled: true
+  be_trigger_rr: 0.8
+  be_offset_ticks: 2
+  trailing_enabled: true
+  trailing_start_rr: 1.2
+  trailing_step_rr: 0.3
+  time_mgmt_enabled: false
+  time_mgmt_entry_tf_only: true
+  time_mgmt_grace_bars: 12
+  time_mgmt_protection_bars: 24
+  time_mgmt_hard_bars: 48
+  time_mgmt_allow_loss_exit: false
+  time_mgmt_max_loss_r_multiple: 0.2
+  time_mgmt_min_progress_r: 0.2
+state_db: bot_state.db
+trading_sessions:
+  london: true
+  new_york: true
+  asia: true
+  ignore_time_filters: true
+secrets:
+  MT5_LOGIN: ''
+  MT5_PASSWORD: ''
+  MT5_SERVER: ''
+  TELEGRAM_BOT_TOKEN: ''
+  TELEGRAM_GROUP_ID: ''
+  TELEGRAM_CONF_THRESHOLD: ''
+  MAX_LOT_CAP: ''
+  MIN_AI_SCORE: ''

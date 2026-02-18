@@ -25,14 +25,18 @@ from utils import NullEngine, NullDatabase
 from core import config_loader
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
 from core.order_validation import (
+    MODIFY_REJECTED_AFTER_FILL,
     resolve_max_spread_points,
+    reanchor_levels_to_fill,
     spread_price_to_points,
     validate_levels,
+    validate_levels_relative_to_fill,
 )
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
+from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception, snapshot_exception_counters
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
@@ -62,6 +66,13 @@ _active_trades_stats: Dict[str, int] = {
     'duplicate_ticket_prevented': 0,
     'duplicate_side_prevented': 0,
     'missing_trade_update_skips': 0,
+}
+_post_fill_stats: Dict[str, int] = {
+    'post_fill_reanchor_count': 0,
+    'post_fill_invalid_levels_count': 0,
+    'post_fill_modify_attempts': 0,
+    'post_fill_modify_failures': 0,
+    'post_fill_force_close_count': 0,
 }
 
 
@@ -296,6 +307,138 @@ def _resolve_max_open_trades(cfg: dict) -> int:
         return 5
 
 
+def _safe_float(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except Exception:
+        return None
+
+
+def _bump_post_fill_stat(key: str, amount: int = 1) -> None:
+    try:
+        _post_fill_stats[key] = int(_post_fill_stats.get(key, 0)) + int(amount)
+    except Exception:
+        pass
+
+
+def _extract_fill_position(exec_res: Dict[str, Any], action: str, requested_volume: Optional[float]) -> Optional[Dict[str, Any]]:
+    positions = exec_res.get("positions") if isinstance(exec_res, dict) else None
+    if not isinstance(positions, list) or not positions:
+        return None
+    expected_side = str(action or "").upper()
+    requested_ticket = exec_res.get("order") or exec_res.get("deal")
+    requested_ticket_s = str(requested_ticket) if requested_ticket is not None else None
+    req_vol = _safe_float(requested_volume)
+    best: Optional[Dict[str, Any]] = None
+    best_score = -10_000
+    for row in positions:
+        if not isinstance(row, dict):
+            continue
+        score = 0
+        side = str(row.get("type") or "").upper()
+        if expected_side and side == expected_side:
+            score += 5
+        elif expected_side and side and side != expected_side:
+            score -= 3
+        ticket = row.get("ticket")
+        if requested_ticket_s and ticket is not None and str(ticket) == requested_ticket_s:
+            score += 6
+        pos_vol = _safe_float(row.get("volume"))
+        if req_vol is not None and req_vol > 0 and pos_vol is not None:
+            if abs(pos_vol - req_vol) <= max(0.0001, req_vol * 0.05):
+                score += 2
+        if _safe_float(row.get("price_open")) is not None:
+            score += 1
+        if score > best_score:
+            best_score = score
+            best = dict(row)
+    return best
+
+
+def _append_post_fill_event(
+    engine_obj: Any,
+    *,
+    event_type: str,
+    reason_code: str,
+    symbol: str,
+    direction: str,
+    ticket: Any,
+    signal_entry: Optional[float],
+    fill_price: Optional[float],
+    sl: Optional[float],
+    tp: Optional[float],
+    corrected_sl: Optional[float] = None,
+    corrected_tp: Optional[float] = None,
+) -> None:
+    if engine_obj is None or not hasattr(engine_obj, "management_events"):
+        return
+    try:
+        engine_obj.management_events.append(
+            {
+                "time": datetime.now(timezone.utc).isoformat(),
+                "symbol": symbol,
+                "ticket": ticket,
+                "event": event_type,
+                "event_type": event_type,
+                "reason_code": str(reason_code),
+                "direction": str(direction or "").upper(),
+                "signal_entry": signal_entry,
+                "fill_price_open": fill_price,
+                "sl": sl,
+                "tp": tp,
+                "corrected_sl": corrected_sl,
+                "corrected_tp": corrected_tp,
+            }
+        )
+    except Exception:
+        record_exception(
+            "main._append_post_fill_event",
+            operation="append_management_event",
+            logger=logging.getLogger(__name__),
+            symbol=symbol,
+            recoverable=True,
+            extra={"event_type": event_type, "ticket": ticket},
+        )
+
+
+def _close_position_safe(engine_obj: Any, ticket: Any, symbol: str, action: str, reason: str) -> bool:
+    if engine_obj is None or not hasattr(engine_obj, "close_position"):
+        return False
+    if ticket is None or not symbol:
+        return False
+    try:
+        close_res = engine_obj.close_position(ticket, symbol, position_type=str(action or "").upper(), reason=reason)
+    except TypeError:
+        try:
+            close_res = engine_obj.close_position(ticket, symbol, position_type=str(action or "").upper())
+        except TypeError:
+            close_res = engine_obj.close_position(ticket, symbol)
+        except Exception:
+            record_exception(
+                "main._close_position_safe",
+                operation="close_position_retry_without_reason",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+                extra={"ticket": ticket, "reason": reason},
+            )
+            return False
+    except Exception:
+        record_exception(
+            "main._close_position_safe",
+            operation="close_position",
+            logger=logging.getLogger(__name__),
+            symbol=symbol,
+            recoverable=True,
+            extra={"ticket": ticket, "reason": reason},
+        )
+        return False
+
+    if isinstance(close_res, dict):
+        return bool(close_res.get("success"))
+    return bool(close_res)
+
+
 def _request_async_shutdown(timeout: float = 2.0) -> None:
     try:
         from core import async_runtime
@@ -330,6 +473,14 @@ def _cleanup_process_resources(pidfile: Optional[str] = None) -> None:
             int(_active_trades_stats.get('duplicate_ticket_prevented', 0)),
             int(_active_trades_stats.get('duplicate_side_prevented', 0)),
             int(_active_trades_stats.get('missing_trade_update_skips', 0)),
+        )
+        logging.info(
+            '[POST-FILL] reanchor=%d invalid=%d modify_attempts=%d modify_failures=%d force_close=%d',
+            int(_post_fill_stats.get('post_fill_reanchor_count', 0)),
+            int(_post_fill_stats.get('post_fill_invalid_levels_count', 0)),
+            int(_post_fill_stats.get('post_fill_modify_attempts', 0)),
+            int(_post_fill_stats.get('post_fill_modify_failures', 0)),
+            int(_post_fill_stats.get('post_fill_force_close_count', 0)),
         )
     except Exception:
         record_exception(
@@ -391,6 +542,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dedup_enabled = bool(strategy_cfg.get('signal_dedup_enabled', False))
             dedup_cooldown_bars = max(1, int(strategy_cfg.get('signal_dedup_cooldown_bars', 12)))
             dedup_bucket_atr_mult = float(strategy_cfg.get('signal_dedup_atr_bucket_mult', 0.25))
+            logging_cfg = cfg_local.get('logging', {}) if isinstance(cfg_local, dict) else {}
+            signal_log_enabled = bool(logging_cfg.get('signal_detect_log_enabled', False))
+            signal_log_level = level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG)
+            if signal_log_enabled:
+                install_signal_console_coloring()
         except Exception:
             record_exception(
                 "main.run_cycle",
@@ -408,6 +564,8 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dedup_enabled = False
             dedup_cooldown_bars = 12
             dedup_bucket_atr_mult = 0.25
+            signal_log_enabled = False
+            signal_log_level = logging.DEBUG
 
         if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
             try:
@@ -546,6 +704,10 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     max_spread_cfg = float(risk_cfg_local.get('max_spread', 0.0))
                                 except Exception:
                                     max_spread_cfg = 0.0
+                                try:
+                                    min_sl_spread_ratio_cfg = float(risk_cfg_local.get('min_sl_spread_ratio', 0.0))
+                                except Exception:
+                                    min_sl_spread_ratio_cfg = 0.0
                                 spread_price = info.get('spread_price')
                                 spread_points = info.get('spread_points')
                                 if spread_points is None:
@@ -587,6 +749,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     freeze_level=freeze_level_price,
                                     max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points is None or max_spread_points <= 0)) else None,
                                     max_spread_points=max_spread_points,
+                                    min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
                                 )
                                 if not is_levels_ok:
                                     logging.warning(
@@ -598,6 +761,22 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                         max_spread_points,
                                         spread_price,
                                     )
+                                    if signal_log_enabled:
+                                        emit_signal_event(
+                                            logging.getLogger(__name__),
+                                            level=signal_log_level,
+                                            event='SIGNAL_REJECTED',
+                                            symbol=symbol,
+                                            direction=action,
+                                            message=(
+                                                f'event=SIGNAL_REJECTED | symbol={symbol} | direction={action} | '
+                                                f'tf={primary_tf} | reason=INVALID_LEVELS_{levels_reason}'
+                                            ),
+                                            extra={
+                                                'signal_reason': f'INVALID_LEVELS_{levels_reason}',
+                                                'signal_tf': str(primary_tf),
+                                            },
+                                        )
                                     continue
 
                                 sl_val = float(norm_sl) if norm_sl is not None else float(sl_val)
@@ -652,6 +831,22 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 )
                                 if (not vol_ok) or vol is None or float(vol) <= 0:
                                     logging.warning('[EXEC] Risk calc rejected for %s %s: %s', symbol, action, vol_reason)
+                                    if signal_log_enabled:
+                                        emit_signal_event(
+                                            logging.getLogger(__name__),
+                                            level=signal_log_level,
+                                            event='SIGNAL_REJECTED',
+                                            symbol=symbol,
+                                            direction=action,
+                                            message=(
+                                                f'event=SIGNAL_REJECTED | symbol={symbol} | direction={action} | '
+                                                f'tf={primary_tf} | reason=RISK_CALC_{vol_reason}'
+                                            ),
+                                            extra={
+                                                'signal_reason': f'RISK_CALC_{vol_reason}',
+                                                'signal_tf': str(primary_tf),
+                                            },
+                                        )
                                     continue
                             except Exception:
                                 record_exception(
@@ -701,14 +896,20 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     logging.info('[EXEC][DRY] mode=DRY symbol=%s signal_id=%s lot=%s risk_percent=%s score=%s result=%s', symbol, getattr(sig, 'signal_id', None), vol, risk_percent_cfg, getattr(sig, 'confidence_score', None), res)
                                     if res.get('ok'):
                                         try:
+                                            signal_entry = _safe_float(entry_val)
+                                            canonical_entry = signal_entry if signal_entry is not None else _safe_float(getattr(sig, "entry_price", None))
                                             sim_ticket = res.get('sim_id')
                                             if sim_ticket is not None:
                                                 appended = _append_active_trade_if_absent({
                                                     'symbol': symbol,
                                                     'type': str(getattr(sig, 'direction', 'buy')).upper(),
-                                                    'entry': float(entry_val),
+                                                    'entry': float(canonical_entry or 0.0),
+                                                    'entry_price': float(canonical_entry or 0.0),
+                                                    'signal_entry': float(signal_entry) if signal_entry is not None else None,
+                                                    'fill_price_open': float(canonical_entry or 0.0),
                                                     'sl': float(sl_val or 0.0),
                                                     'tp': float(tp_val or 0.0),
+                                                    'initial_sl': float(sl_val or 0.0),
                                                     'signal_id': getattr(sig, 'signal_id', None),
                                                     'tg_msg_id': None,
                                                     'position_ticket': sim_ticket,
@@ -734,12 +935,328 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                         raise RuntimeError('MT5 not connected but live execution requested')
                                     # call engine.execute_trade synchronously
                                     exec_res = engine_obj.execute_trade(symbol, action, vol, sl=sl_val, tp=tp_val)
+                                    signal_entry = _safe_float(entry_val)
+                                    live_ticket = exec_res.get('order') or exec_res.get('deal')
+                                    fill_pos = _extract_fill_position(exec_res, action, requested_volume=vol)
+                                    if live_ticket is None and isinstance(fill_pos, dict):
+                                        live_ticket = fill_pos.get('ticket')
+                                    fill_price = _safe_float(fill_pos.get('price_open')) if isinstance(fill_pos, dict) else None
+                                    if fill_price is None:
+                                        fill_price = _safe_float(exec_res.get('price'))
+                                    if fill_price is None:
+                                        fill_price = signal_entry
+                                    canonical_entry = fill_price
+                                    if signal_entry is not None and canonical_entry is not None and abs(canonical_entry - signal_entry) > max(1e-8, abs(signal_entry) * 1e-7):
+                                        _bump_post_fill_stat('post_fill_reanchor_count')
+                                        logging.info(
+                                            '[POST-FILL] Re-anchoring %s %s to fill price (signal_entry=%.8f fill_price=%.8f)',
+                                            symbol,
+                                            action,
+                                            signal_entry,
+                                            canonical_entry,
+                                        )
+                                    final_sl = _safe_float(fill_pos.get('sl')) if isinstance(fill_pos, dict) else None
+                                    if final_sl is None:
+                                        final_sl = _safe_float(sl_val)
+                                    final_tp = _safe_float(fill_pos.get('tp')) if isinstance(fill_pos, dict) else None
+                                    if final_tp is None:
+                                        final_tp = _safe_float(tp_val)
+                                    desired_sl = None
+                                    desired_tp = None
+                                    should_modify_for_reanchor = False
+
+                                    if exec_res.get('success') and canonical_entry is not None:
+                                        try:
+                                            cand_sl, cand_tp = reanchor_levels_to_fill(
+                                                action,
+                                                signal_entry,
+                                                _safe_float(sl_val),
+                                                _safe_float(tp_val),
+                                                canonical_entry,
+                                            )
+                                            if cand_sl is not None and cand_tp is not None:
+                                                lvl_ok, _, norm_sl_fill, norm_tp_fill = validate_levels(
+                                                    symbol=symbol,
+                                                    direction=action,
+                                                    entry_price=float(canonical_entry),
+                                                    sl=float(cand_sl),
+                                                    tp=float(cand_tp),
+                                                    spread=spread_price,
+                                                    spread_points=spread_points,
+                                                    tick_size=tick_size,
+                                                    min_stop_distance=min_stop_distance,
+                                                    freeze_level=freeze_level_price,
+                                                    max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points is None or max_spread_points <= 0)) else None,
+                                                    max_spread_points=max_spread_points,
+                                                    min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                                                )
+                                                if lvl_ok:
+                                                    desired_sl = float(norm_sl_fill) if norm_sl_fill is not None else float(cand_sl)
+                                                    desired_tp = float(norm_tp_fill) if norm_tp_fill is not None else float(cand_tp)
+                                                    tol = max(1e-8, abs(float(canonical_entry)) * 1e-7)
+                                                    if (
+                                                        final_sl is None
+                                                        or final_tp is None
+                                                        or abs(float(final_sl) - float(desired_sl)) > tol
+                                                        or abs(float(final_tp) - float(desired_tp)) > tol
+                                                    ):
+                                                        should_modify_for_reanchor = True
+                                        except Exception:
+                                            desired_sl = None
+                                            desired_tp = None
+                                            should_modify_for_reanchor = False
+
+                                    if exec_res.get('success'):
+                                        if should_modify_for_reanchor and live_ticket is not None and hasattr(engine_obj, 'modify_position'):
+                                            _bump_post_fill_stat('post_fill_modify_attempts')
+                                            modify_ok = False
+                                            modify_res = None
+                                            try:
+                                                modify_res = engine_obj.modify_position(live_ticket, sl=desired_sl, tp=desired_tp)
+                                                if isinstance(modify_res, dict):
+                                                    modify_ok = bool(modify_res.get('success'))
+                                                else:
+                                                    modify_ok = bool(modify_res)
+                                            except Exception:
+                                                modify_ok = False
+                                                modify_res = None
+                                            if modify_ok:
+                                                final_sl = desired_sl
+                                                final_tp = desired_tp
+                                                _append_post_fill_event(
+                                                    engine_obj,
+                                                    event_type='POST_FILL_LEVELS_MODIFIED',
+                                                    reason_code='POST_FILL_REANCHORED',
+                                                    symbol=symbol,
+                                                    direction=action,
+                                                    ticket=live_ticket,
+                                                    signal_entry=signal_entry,
+                                                    fill_price=canonical_entry,
+                                                    sl=final_sl,
+                                                    tp=final_tp,
+                                                    corrected_sl=desired_sl,
+                                                    corrected_tp=desired_tp,
+                                                )
+                                                logging.info(
+                                                    '[POST-FILL] Re-anchored SL/TP for %s %s ticket=%s sl=%s tp=%s',
+                                                    symbol,
+                                                    action,
+                                                    live_ticket,
+                                                    final_sl,
+                                                    final_tp,
+                                                )
+                                            else:
+                                                _bump_post_fill_stat('post_fill_modify_failures')
+                                                logging.error(
+                                                    '[POST-FILL] Re-anchor modify failed for %s %s ticket=%s modify_res=%s',
+                                                    symbol,
+                                                    action,
+                                                    live_ticket,
+                                                    modify_res,
+                                                )
+                                        elif should_modify_for_reanchor:
+                                            logging.warning(
+                                                '[POST-FILL] Re-anchor requested but modify_position unavailable for %s %s ticket=%s',
+                                                symbol,
+                                                action,
+                                                live_ticket,
+                                            )
+                                        side_ok = False
+                                        side_reason = None
+                                        try:
+                                            if canonical_entry is not None and final_sl is not None and final_tp is not None:
+                                                side_ok, side_reason = validate_levels_relative_to_fill(action, canonical_entry, final_sl, final_tp)
+                                            else:
+                                                side_ok = False
+                                                side_reason = 'NAN_OR_ZERO'
+                                        except Exception:
+                                            side_ok = False
+                                            side_reason = 'POST_FILL_SIDE_CHECK_FAILED'
+
+                                        if not side_ok:
+                                            _bump_post_fill_stat('post_fill_invalid_levels_count')
+                                            _append_post_fill_event(
+                                                engine_obj,
+                                                event_type='POST_FILL_LEVELS_INVALID',
+                                                reason_code=str(side_reason or 'POST_FILL_LEVELS_INVALID'),
+                                                symbol=symbol,
+                                                direction=action,
+                                                ticket=live_ticket,
+                                                signal_entry=signal_entry,
+                                                fill_price=canonical_entry,
+                                                sl=final_sl,
+                                                tp=final_tp,
+                                            )
+                                            logging.error(
+                                                '[POST-FILL] Invalid levels after fill for %s %s ticket=%s signal_entry=%s fill_price=%s sl=%s tp=%s reason=%s',
+                                                symbol,
+                                                action,
+                                                live_ticket,
+                                                signal_entry,
+                                                canonical_entry,
+                                                final_sl,
+                                                final_tp,
+                                                side_reason,
+                                            )
+
+                                            corrected_sl = None
+                                            corrected_tp = None
+                                            corrected_ok = False
+                                            try:
+                                                cand_sl, cand_tp = reanchor_levels_to_fill(
+                                                    action,
+                                                    signal_entry,
+                                                    _safe_float(sl_val),
+                                                    _safe_float(tp_val),
+                                                    canonical_entry,
+                                                )
+                                                if cand_sl is not None and cand_tp is not None and canonical_entry is not None:
+                                                    lvl_ok, lvl_reason, norm_sl_fill, norm_tp_fill = validate_levels(
+                                                        symbol=symbol,
+                                                        direction=action,
+                                                        entry_price=float(canonical_entry),
+                                                        sl=float(cand_sl),
+                                                        tp=float(cand_tp),
+                                                        spread=spread_price,
+                                                        spread_points=spread_points,
+                                                        tick_size=tick_size,
+                                                        min_stop_distance=min_stop_distance,
+                                                        freeze_level=freeze_level_price,
+                                                        max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points is None or max_spread_points <= 0)) else None,
+                                                        max_spread_points=max_spread_points,
+                                                        min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                                                    )
+                                                    if lvl_ok:
+                                                        corrected_sl = float(norm_sl_fill) if norm_sl_fill is not None else float(cand_sl)
+                                                        corrected_tp = float(norm_tp_fill) if norm_tp_fill is not None else float(cand_tp)
+                                                        corrected_ok = True
+                                                    else:
+                                                        side_reason = str(lvl_reason)
+                                            except Exception:
+                                                corrected_ok = False
+                                                side_reason = 'POST_FILL_REANCHOR_VALIDATE_FAILED'
+
+                                            if corrected_ok and live_ticket is not None and hasattr(engine_obj, 'modify_position'):
+                                                _bump_post_fill_stat('post_fill_modify_attempts')
+                                                modify_ok = False
+                                                modify_res = None
+                                                try:
+                                                    modify_res = engine_obj.modify_position(live_ticket, sl=corrected_sl, tp=corrected_tp)
+                                                    if isinstance(modify_res, dict):
+                                                        modify_ok = bool(modify_res.get('success'))
+                                                    else:
+                                                        modify_ok = bool(modify_res)
+                                                except Exception:
+                                                    modify_ok = False
+                                                    modify_res = None
+                                                if modify_ok:
+                                                    final_sl = corrected_sl
+                                                    final_tp = corrected_tp
+                                                    side_ok = True
+                                                    _append_post_fill_event(
+                                                        engine_obj,
+                                                        event_type='POST_FILL_LEVELS_MODIFIED',
+                                                        reason_code='POST_FILL_REANCHORED',
+                                                        symbol=symbol,
+                                                        direction=action,
+                                                        ticket=live_ticket,
+                                                        signal_entry=signal_entry,
+                                                        fill_price=canonical_entry,
+                                                        sl=final_sl,
+                                                        tp=final_tp,
+                                                        corrected_sl=corrected_sl,
+                                                        corrected_tp=corrected_tp,
+                                                    )
+                                                    logging.warning(
+                                                        '[POST-FILL] Corrected SL/TP after fill for %s %s ticket=%s sl=%s tp=%s',
+                                                        symbol,
+                                                        action,
+                                                        live_ticket,
+                                                        final_sl,
+                                                        final_tp,
+                                                    )
+                                                else:
+                                                    _bump_post_fill_stat('post_fill_modify_failures')
+                                                    side_reason = MODIFY_REJECTED_AFTER_FILL
+                                                    logging.error(
+                                                        '[POST-FILL] Modify rejected after fill for %s %s ticket=%s modify_res=%s',
+                                                        symbol,
+                                                        action,
+                                                        live_ticket,
+                                                        modify_res,
+                                                    )
+
+                                            if not side_ok:
+                                                close_reason = str(side_reason or MODIFY_REJECTED_AFTER_FILL)
+                                                closed = _close_position_safe(engine_obj, live_ticket, symbol, action, close_reason)
+                                                if closed:
+                                                    _bump_post_fill_stat('post_fill_force_close_count')
+                                                    _append_post_fill_event(
+                                                        engine_obj,
+                                                        event_type='POST_FILL_FORCE_CLOSE',
+                                                        reason_code=close_reason,
+                                                        symbol=symbol,
+                                                        direction=action,
+                                                        ticket=live_ticket,
+                                                        signal_entry=signal_entry,
+                                                        fill_price=canonical_entry,
+                                                        sl=final_sl,
+                                                        tp=final_tp,
+                                                    )
+                                                    logging.error(
+                                                        '[POST-FILL] Force-closed %s %s ticket=%s due to invalid post-fill levels reason=%s',
+                                                        symbol,
+                                                        action,
+                                                        live_ticket,
+                                                        close_reason,
+                                                    )
+                                                    continue
+                                                logging.error(
+                                                    '[POST-FILL] Could not close invalid post-fill position for %s %s ticket=%s reason=%s; keeping for guardian sync',
+                                                    symbol,
+                                                    action,
+                                                    live_ticket,
+                                                    close_reason,
+                                                )
+
                                     # persist live execution to DB and StateManager
                                     try:
                                         if db is not None:
-                                            db.add_trade({'trade_id': exec_res.get('order') or exec_res.get('deal') or f'live-{uuid.uuid4()}', 'pair': symbol, 'entry_price': entry_val, 'status': 'open' if exec_res.get('success') else 'failed', 'opened_at': datetime.now(timezone.utc).isoformat(), 'metadata': {'exec': exec_res}})
+                                            db.add_trade({
+                                                'trade_id': live_ticket or f'live-{uuid.uuid4()}',
+                                                'pair': symbol,
+                                                'entry_price': canonical_entry if canonical_entry is not None else entry_val,
+                                                'status': 'open' if exec_res.get('success') else 'failed',
+                                                'opened_at': datetime.now(timezone.utc).isoformat(),
+                                                'metadata': {
+                                                    'exec': exec_res,
+                                                    'signal_entry': signal_entry,
+                                                    'fill_price_open': canonical_entry,
+                                                    'post_fill_sl': final_sl,
+                                                    'post_fill_tp': final_tp,
+                                                },
+                                            })
                                         if state_mgr is not None and exec_res.get('success'):
-                                            state_mgr.save_open_trade({'ticket': exec_res.get('order') or exec_res.get('deal') or None, 'symbol': symbol, 'entry': entry_val, 'sl': sl_val, 'tp': tp_val, 'volume': vol, 'reason': 'live_exec', 'status': 'open', 'metadata': exec_res, 'partial_taken': 0, 'opened_at': datetime.now(timezone.utc).isoformat()})
+                                            state_mgr.save_open_trade({
+                                                'ticket': live_ticket or None,
+                                                'symbol': symbol,
+                                                'entry': canonical_entry if canonical_entry is not None else entry_val,
+                                                'sl': final_sl if final_sl is not None else sl_val,
+                                                'tp': final_tp if final_tp is not None else tp_val,
+                                                'volume': vol,
+                                                'reason': 'live_exec',
+                                                'status': 'open',
+                                                'metadata': {
+                                                    'exec': exec_res,
+                                                    'signal_entry': signal_entry,
+                                                    'fill_price_open': canonical_entry,
+                                                    'entry_price': canonical_entry if canonical_entry is not None else entry_val,
+                                                    'initial_sl': _safe_float(sl_val),
+                                                    'type': str(action).upper(),
+                                                },
+                                                'partial_taken': 0,
+                                                'opened_at': datetime.now(timezone.utc).isoformat(),
+                                            })
                                     except Exception:
                                         record_exception(
                                             "main.run_cycle",
@@ -752,14 +1269,17 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                                     if exec_res.get('success'):
                                         try:
-                                            live_ticket = exec_res.get('order') or exec_res.get('deal')
                                             if live_ticket is not None:
                                                 appended = _append_active_trade_if_absent({
                                                     'symbol': symbol,
                                                     'type': str(action).upper(),
-                                                    'entry': float(entry_val),
-                                                    'sl': float(sl_val or 0.0),
-                                                    'tp': float(tp_val or 0.0),
+                                                    'entry': float(canonical_entry if canonical_entry is not None else entry_val),
+                                                    'entry_price': float(canonical_entry if canonical_entry is not None else entry_val),
+                                                    'signal_entry': float(signal_entry) if signal_entry is not None else None,
+                                                    'fill_price_open': float(canonical_entry if canonical_entry is not None else entry_val),
+                                                    'sl': float(final_sl if final_sl is not None else (sl_val or 0.0)),
+                                                    'tp': float(final_tp if final_tp is not None else (tp_val or 0.0)),
+                                                    'initial_sl': float(sl_val or 0.0),
                                                     'signal_id': getattr(sig, 'signal_id', None),
                                                     'tg_msg_id': None,
                                                     'position_ticket': live_ticket,
@@ -845,6 +1365,18 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
         trailing_enabled = bool(execution_cfg.get('trailing_enabled', True))
         trailing_start_rr = float(execution_cfg.get('trailing_start_rr', 0.0))
         trailing_step_rr = float(execution_cfg.get('trailing_step_rr', 0.0))
+        time_mgmt_cfg = {
+            'time_mgmt_enabled': bool(execution_cfg.get('time_mgmt_enabled', False)),
+            'time_mgmt_entry_tf_only': bool(execution_cfg.get('time_mgmt_entry_tf_only', True)),
+            'time_mgmt_grace_bars': int(execution_cfg.get('time_mgmt_grace_bars', 12)),
+            'time_mgmt_protection_bars': int(execution_cfg.get('time_mgmt_protection_bars', 24)),
+            'time_mgmt_hard_bars': int(execution_cfg.get('time_mgmt_hard_bars', 48)),
+            'time_mgmt_allow_loss_exit': bool(execution_cfg.get('time_mgmt_allow_loss_exit', False)),
+            'time_mgmt_max_loss_r_multiple': float(execution_cfg.get('time_mgmt_max_loss_r_multiple', 0.2)),
+            'time_mgmt_min_progress_r': float(execution_cfg.get('time_mgmt_min_progress_r', 0.2)),
+        }
+        tf_cfg = config_loader.resolve_timeframes(cfg)
+        entry_tf_cfg = str(tf_cfg.get('entry_tf') or 'M15').upper()
         management_tf = _resolve_management_timeframe(cfg)
         if _last_management_tf_logged != management_tf:
             logging.info('[TRADE_MGR] management timeframe=%s', management_tf)
@@ -949,6 +1481,9 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
                     trailing_start_rr=trailing_start_rr,
                     trailing_step_rr=trailing_step_rr,
                     tick_size=tick_size,
+                    time_mgmt_cfg=time_mgmt_cfg,
+                    management_timeframe=management_tf,
+                    entry_timeframe=entry_tf_cfg,
                 )
 
                 for old_trade, new_trade in zip(symbol_trades, updated_symbol_trades):

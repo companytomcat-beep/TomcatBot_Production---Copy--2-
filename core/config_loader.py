@@ -29,6 +29,39 @@ class StrategyConfig(BaseModel):
     swing_window: int = 5
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
+    # Scoring V2 (diagnostic ranking only in SC0-RANK phase; no accept/reject impact).
+    scoring_v2_quality_weights: Dict[str, float] = Field(
+        default_factory=lambda: {
+            "base_sweep": 0.20,
+            "volume_confirmation": 0.20,
+            "displacement_velocity": 0.20,
+            "fvg_overlap": 0.15,
+            "divergence": 0.10,
+            "inducement_swept": 0.15,
+        }
+    )
+    # SC1-SELECT (opt-in): rank-based final signal selection.
+    scoring_v2_selection_enabled: bool = False
+    scoring_v2_top_n_per_cycle: int = 1
+    scoring_v2_min_quality: float = 0.0
+    scoring_v2_min_confidence: float = 0.0
+    scoring_v2_min_rank_score: float = 0.0
+    scoring_v2_tiebreaker: str = "QUALITY"  # QUALITY | CONFIDENCE
+    scoring_v2_selection_scope: str = "PER_SYMBOL"  # PER_SYMBOL | GLOBAL
+    # SC2-STABILITY (opt-in): stable selection controls; defaults keep current behavior.
+    scoring_v2_window_mode: str = "NONE"  # NONE | FIXED
+    scoring_v2_window_bars: int = 1
+    scoring_v2_sticky_winner_enabled: bool = False
+    scoring_v2_sticky_winner_bars: int = 2
+    scoring_v2_min_rank_margin: float = 0.0
+    scoring_v2_max_selected_per_symbol_per_window: int = 1
+    # SC3-PRODUCTION-SWITCH (all safe/off by default).
+    scoring_v2_production_enabled: bool = False
+    scoring_v2_shadow_mode: bool = False
+    scoring_v2_fallback_on_error: bool = True
+    scoring_v2_kill_switch_enabled: bool = True
+    scoring_v2_kill_switch_error_limit: int = 3
+    scoring_v2_monitoring_enabled: bool = True
     # Explicit SELL gate (must not depend on mtf_enabled).
     sell_signals_enabled: bool = False
     # Multi-timeframe configuration (default to legacy single-TF behavior)
@@ -64,6 +97,8 @@ class StrategyConfig(BaseModel):
     news_filter_enabled: bool = True
     news_filter_fail_mode: str = "ALLOW"  # ALLOW | BLOCK
     news_filter_window_minutes: int = 30
+    # Backtest-only override to fully bypass news filter evaluation (no HTTP/caching work).
+    backtest_disable_news_filter: bool = True
 
 
 class ExecutionConfig(BaseModel):
@@ -78,7 +113,25 @@ class ExecutionConfig(BaseModel):
     trailing_enabled: bool = True
     trailing_start_rr: float = 0.0
     trailing_step_rr: float = 0.0
+    # Edge-aware time management (OFF by default for backward compatibility).
+    time_mgmt_enabled: bool = False
+    time_mgmt_entry_tf_only: bool = True
+    time_mgmt_grace_bars: int = 12
+    time_mgmt_protection_bars: int = 24
+    time_mgmt_hard_bars: int = 48
+    time_mgmt_allow_loss_exit: bool = False
+    time_mgmt_max_loss_r_multiple: float = 0.2
+    time_mgmt_min_progress_r: float = 0.2
     dry_run_orders: bool = True
+
+
+class LoggingConfig(BaseModel):
+    # Candidate signal logging (console visibility; disabled by default).
+    signal_detect_log_enabled: bool = False
+    signal_detect_log_min_level: str = "DEBUG"
+    signal_detect_rate_limit_per_bar: bool = True
+    signal_detect_include_features: bool = True
+    signal_detect_log_even_if_rejected: bool = True
 
 
 class _ConfigModel(BaseModel):
@@ -89,6 +142,7 @@ class _ConfigModel(BaseModel):
     symbols: List[str]
     strategy: StrategyConfig
     execution: ExecutionConfig = ExecutionConfig()
+    logging: LoggingConfig = LoggingConfig()
     secrets: Dict[str, Any] = Field(default_factory=dict)  # Optional: secrets from config.yaml (MT5, Telegram, etc.)
     trading_sessions: Dict[str, Any] = Field(default_factory=dict)  # Optional: trading session overrides
 
@@ -195,5 +249,6 @@ __all__ = [
     "_ConfigModel",
     "RiskConfig",
     "StrategyConfig",
+    "LoggingConfig",
     "resolve_timeframes",
 ]

@@ -5,7 +5,7 @@ import pandas as pd
 import time
 import logging
 from collections import deque
-from typing import Dict, Optional, Any, List
+from typing import Dict, Optional, Any, List, Tuple
 import requests
 from datetime import datetime, timedelta, timezone
 import math
@@ -13,6 +13,77 @@ from core.exception_hygiene import record_exception
 
 # base directory for path management
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _verify_position_row_after_fill(
+    *,
+    expected_side: str,
+    requested_volume: Optional[float],
+    requested_sl: Optional[float],
+    requested_tp: Optional[float],
+    point: Optional[float],
+    position_row: Dict[str, Any],
+) -> Tuple[bool, List[str]]:
+    """Validate one broker position row against post-fill invariants."""
+    reasons: List[str] = []
+    pos_side = str(position_row.get("type") or "").upper()
+    if expected_side in ("BUY", "SELL") and pos_side and pos_side != expected_side:
+        reasons.append("SIDE_MISMATCH")
+
+    try:
+        req_vol = float(requested_volume) if requested_volume is not None else None
+        pos_vol = float(position_row.get("volume")) if position_row.get("volume") is not None else None
+        if req_vol is not None:
+            if pos_vol is None:
+                reasons.append("VOLUME_MISSING")
+            else:
+                tol = max(0.0001, req_vol * 0.01)
+                if abs(pos_vol - req_vol) > tol:
+                    reasons.append("VOLUME_MISMATCH")
+    except Exception:
+        reasons.append("VOLUME_CHECK_FAILED")
+
+    tol_point = 1e-6
+    try:
+        p = float(point) if point is not None else 0.0
+        tol_point = max(p * 10.0, 1e-6)
+    except Exception:
+        tol_point = 1e-6
+    try:
+        if requested_sl is not None:
+            pos_sl = position_row.get("sl")
+            if pos_sl is None:
+                reasons.append("SL_MISSING")
+            elif abs(float(pos_sl) - float(requested_sl)) > tol_point:
+                reasons.append("SL_MISMATCH")
+    except Exception:
+        reasons.append("SL_CHECK_FAILED")
+    try:
+        if requested_tp is not None:
+            pos_tp = position_row.get("tp")
+            if pos_tp is None:
+                reasons.append("TP_MISSING")
+            elif abs(float(pos_tp) - float(requested_tp)) > tol_point:
+                reasons.append("TP_MISMATCH")
+    except Exception:
+        reasons.append("TP_CHECK_FAILED")
+
+    try:
+        from core.order_validation import validate_levels_relative_to_fill
+
+        side_for_validation = expected_side if expected_side in ("BUY", "SELL") else pos_side
+        side_ok, side_reason = validate_levels_relative_to_fill(
+            side_for_validation,
+            float(position_row.get("price_open")),
+            float(position_row.get("sl")),
+            float(position_row.get("tp")),
+        )
+        if not side_ok:
+            reasons.append(str(side_reason))
+    except Exception:
+        reasons.append("VERIFY_SIDE_CHECK_FAILED")
+
+    return len(reasons) == 0, reasons
 
 
 class MetaTraderEngine:
@@ -306,6 +377,30 @@ class MetaTraderEngine:
                 recoverable=True,
             )
             rates = None
+
+        # Some brokers require the symbol to be explicitly selected/visible before rates are available.
+        try:
+            need_retry = rates is None
+            if not need_retry:
+                try:
+                    need_retry = len(rates) == 0
+                except Exception:
+                    need_retry = False
+            if need_retry and hasattr(mt5, "symbol_select"):
+                selected = bool(mt5.symbol_select(symbol, True))
+                if selected:
+                    rates = mt5.copy_rates_from_pos(symbol, tf_const, 0, int(count))
+                else:
+                    logging.warning("fetch_symbol_data: symbol_select failed for %s", symbol)
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.fetch_symbol_data",
+                operation="symbol_select_retry",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                timeframe=str(timeframe),
+                recoverable=True,
+            )
 
         if rates is None:
             mt5_err = None
@@ -928,25 +1023,41 @@ class MetaTraderEngine:
                     positions = mt5.positions_get(symbol=symbol)
                     verified = False
                     pos_info = []
+                    verify_reasons = []
+                    expected_side = str(action or "").upper()
+                    point = float(getattr(info, 'point', 0.0)) if info is not None else 0.0
                     if positions:
                         for p in positions:
                             try:
+                                p_type = getattr(p, 'type', None)
+                                if p_type == getattr(mt5, 'POSITION_TYPE_BUY', 0):
+                                    pos_side = 'BUY'
+                                elif p_type == getattr(mt5, 'POSITION_TYPE_SELL', 1):
+                                    pos_side = 'SELL'
+                                else:
+                                    pos_side = str(p_type)
                                 pos = {
                                     'ticket': getattr(p, 'ticket', None) or getattr(p, 'position', None),
+                                    'symbol': symbol,
                                     'volume': getattr(p, 'volume', None),
                                     'price_open': getattr(p, 'price_open', None) or getattr(p, 'price', None),
                                     'sl': getattr(p, 'sl', None),
                                     'tp': getattr(p, 'tp', None),
+                                    'type': pos_side,
                                 }
                                 pos_info.append(pos)
-                                # basic match: volume approx equals norm_vol
-                                if pos['volume'] is not None and abs(float(pos['volume']) - float(norm_vol)) <= max(0.0001, float(norm_vol) * 0.01):
-                                    # check sl/tp presence if requested
-                                    point = float(getattr(info, 'point', 0.0)) if info is not None else 0.0
-                                    sl_ok = True if sl is None else (pos['sl'] is not None and abs(float(pos['sl']) - float(sl)) <= max(point * 10, 1e-6))
-                                    tp_ok = True if tp is None else (pos['tp'] is not None and abs(float(pos['tp']) - float(tp)) <= max(point * 10, 1e-6))
-                                    if sl_ok and tp_ok:
-                                        verified = True
+                                row_ok, row_reasons = _verify_position_row_after_fill(
+                                    expected_side=expected_side,
+                                    requested_volume=norm_vol,
+                                    requested_sl=sl,
+                                    requested_tp=tp,
+                                    point=point,
+                                    position_row=pos,
+                                )
+                                if row_ok:
+                                    verified = True
+                                else:
+                                    verify_reasons.extend([str(r) for r in row_reasons if str(r).strip()])
                             except Exception:
                                 record_exception(
                                     "core.data_engine.MetaTraderEngine.execute_trade",
@@ -958,6 +1069,15 @@ class MetaTraderEngine:
                                 continue
                     ret['verified'] = verified
                     ret['positions'] = pos_info
+                    if verify_reasons:
+                        uniq_reasons: List[str] = []
+                        seen = set()
+                        for r in verify_reasons:
+                            rs = str(r)
+                            if rs and rs not in seen:
+                                seen.add(rs)
+                                uniq_reasons.append(rs)
+                        ret['verify_reasons'] = uniq_reasons
                 except Exception:
                     record_exception(
                         "core.data_engine.MetaTraderEngine.execute_trade",

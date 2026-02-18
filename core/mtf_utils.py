@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
@@ -10,6 +11,7 @@ import pandas as pd
 from analytic_layers.liquidity_finder import find_equal_levels
 from analytic_layers.structure_analyzer import identify_swings
 from core import config_loader
+from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from signal_layers.sweep_detector import check_liquidity_sweep
 
 
@@ -847,23 +849,103 @@ def filter_signals_by_trend(signals: List[Any], df_entry: Optional[pd.DataFrame]
     """
     if not mtf_enabled:
         return list(signals or [])
+
+    try:
+        cfg = config_loader.config.load() or {}
+    except Exception:
+        cfg = {}
+    logging_cfg = cfg.get("logging", {}) if isinstance(cfg, dict) else {}
+    signal_log_enabled = bool(logging_cfg.get("signal_detect_log_enabled", False))
+    signal_log_level = level_from_name(logging_cfg.get("signal_detect_log_min_level", "DEBUG"), default=logging.DEBUG)
+    if signal_log_enabled:
+        install_signal_console_coloring()
+
+    def _signal_row_time(idx: Optional[int]) -> str:
+        if idx is None or df_entry is None or not isinstance(df_entry, pd.DataFrame) or df_entry.empty:
+            return ""
+        if idx < 0 or idx >= len(df_entry):
+            return ""
+        if "time" not in df_entry.columns:
+            return ""
+        try:
+            return str(df_entry["time"].iat[int(idx)])
+        except Exception:
+            return ""
+
+    def _emit_mtf_reject(sig: Any, idx: Optional[int], reason: str, state: str) -> None:
+        if not signal_log_enabled:
+            return
+        direction = "BUY" if str(getattr(sig, "direction", "")).lower().startswith("b") else "SELL"
+        symbol = str(getattr(sig, "symbol", "") or "")
+        entry = getattr(sig, "entry_price", None)
+        score = getattr(sig, "confidence_score", None)
+        msg = (
+            f"event=SIGNAL_REJECTED | symbol={symbol} | direction={direction} | tf=MTF_GATE | "
+            f"bar_idx={idx if idx is not None else 'NA'} | time={_signal_row_time(idx) or 'NA'} | "
+            f"trend_state={state} | reason={reason}"
+        )
+        if entry is not None:
+            try:
+                msg += f" | entry={float(entry):.5f}"
+            except Exception:
+                pass
+        if score is not None:
+            try:
+                msg += f" | raw_score={float(score):.2f}"
+            except Exception:
+                pass
+        emit_signal_event(
+            logging.getLogger(__name__),
+            level=signal_log_level,
+            event="SIGNAL_REJECTED",
+            symbol=symbol,
+            direction=direction,
+            message=msg,
+            extra={
+                "signal_reason": str(reason),
+                "signal_bar_index": int(idx) if idx is not None else -1,
+                "signal_tf": "MTF_GATE",
+            },
+        )
+
     out: List[Any] = []
     for sig in (signals or []):
         idx = _resolve_signal_row_idx(sig, df_entry)
         state = _trend_state_for_signal(sig, df_entry)
-        if state == "NEUTRAL":
-            continue
         direction = str(getattr(sig, "direction", "")).lower()
-        if direction.startswith("b") and state == "BULLISH":
-            if _entry_structure_confirms_signal(sig, df_entry, idx):
-                if _liquidity_context_confirms_signal(sig, df_entry, idx):
-                    out.append(sig)
+
+        if state == "NEUTRAL":
+            _emit_mtf_reject(sig, idx, "MTF_TREND_NEUTRAL", state)
             continue
-        if direction.startswith("s") and state == "BEARISH":
-            if _entry_structure_confirms_signal(sig, df_entry, idx):
-                if _liquidity_context_confirms_signal(sig, df_entry, idx):
-                    out.append(sig)
+
+        if direction.startswith("b"):
+            if state != "BULLISH":
+                _emit_mtf_reject(sig, idx, "MTF_DIRECTION_MISMATCH", state)
+                continue
+            if not _entry_structure_confirms_signal(sig, df_entry, idx):
+                _emit_mtf_reject(sig, idx, "ENTRY_STRUCTURE_GATE_FAIL", state)
+                continue
+            if not _liquidity_context_confirms_signal(sig, df_entry, idx):
+                _emit_mtf_reject(sig, idx, "LIQUIDITY_CONTEXT_GATE_FAIL", state)
+                continue
+            out.append(sig)
             continue
+
+        if direction.startswith("s"):
+            if state != "BEARISH":
+                _emit_mtf_reject(sig, idx, "MTF_DIRECTION_MISMATCH", state)
+                continue
+            if not _entry_structure_confirms_signal(sig, df_entry, idx):
+                _emit_mtf_reject(sig, idx, "ENTRY_STRUCTURE_GATE_FAIL", state)
+                continue
+            if not _liquidity_context_confirms_signal(sig, df_entry, idx):
+                _emit_mtf_reject(sig, idx, "LIQUIDITY_CONTEXT_GATE_FAIL", state)
+                continue
+            out.append(sig)
+            continue
+
+        _emit_mtf_reject(sig, idx, "INVALID_SIGNAL_DIRECTION", state)
+
     return out
 
 

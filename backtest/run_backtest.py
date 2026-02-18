@@ -33,9 +33,13 @@ if PROJECT_ROOT not in sys.path:
 from core import config_loader
 from core.mtf_utils import attach_trend_state, compute_entry_structure_df, filter_signals_by_trend
 from core.order_validation import (
+    MODIFY_REJECTED_AFTER_FILL,
+    pip_size_for_symbol,
     resolve_max_spread_points,
+    reanchor_levels_to_fill,
     spread_price_to_points,
     validate_levels,
+    validate_levels_relative_to_fill,
 )
 from core.position_sizing import (
     MIN_VOLUME_EXCEEDS_RISK_CAP,
@@ -50,10 +54,25 @@ from core.signal_dedup import (
     make_signal_key,
     serialize_signal_key,
 )
+from core.scoring_v2 import ScoringV2Breakdown
 from core.exception_hygiene import (
     merge_exception_counters_into,
     record_exception,
     reset_exception_counters,
+)
+from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
+from backtest.collision_logger import (
+    get_collision_rows,
+    classify_collision_type,
+    log_collision_event,
+    reset_collision_events,
+    save_collision_report,
+    summarize_collision_events,
+)
+from backtest.collision_sensitivity import (
+    compute_collision_sensitivity,
+    save_collision_sensitivity_csv,
+    save_collision_sensitivity_summary,
 )
 from execution_layer.trade_guardian import manage_open_positions
 from data_layers.market_fetcher import ensure_volume
@@ -101,6 +120,8 @@ class BacktestBroker:
         self._context_symbol: Optional[str] = None
         self._context_price: Optional[float] = None
         self._context_bar_index: Optional[int] = None
+        self._context_high: Optional[float] = None
+        self._context_low: Optional[float] = None
         self.max_open_positions_observed = 0
 
     def get_account_balance(self) -> float:
@@ -218,11 +239,21 @@ class BacktestBroker:
         )
         return {"success": True, "ticket": key}
 
-    def set_bar_context(self, symbol: str, bar_time: datetime, close_price: float, bar_index: int) -> None:
+    def set_bar_context(
+        self,
+        symbol: str,
+        bar_time: datetime,
+        close_price: float,
+        bar_index: int,
+        bar_high: Optional[float] = None,
+        bar_low: Optional[float] = None,
+    ) -> None:
         self._context_symbol = symbol
         self._context_time = bar_time
         self._context_price = float(close_price)
         self._context_bar_index = int(bar_index)
+        self._context_high = float(bar_high) if bar_high is not None else None
+        self._context_low = float(bar_low) if bar_low is not None else None
 
     def open_trade(
         self,
@@ -398,6 +429,31 @@ class BacktestBroker:
             "mae_price": float(pos.get("mae_price", 0.0) or 0.0),
             "rr_realized": float(rr_realized) if rr_realized is not None else None,
         }
+        reason_norm = str(exit_event.get("reason") or "").strip().lower()
+        collision_detected = reason_norm == "sl_and_tp_hit_sl_first"
+        context_matches_trade = bool(self._context_symbol == pos.get("symbol") and self._context_time == exit_time)
+        candle_high = self._context_high if context_matches_trade else None
+        candle_low = self._context_low if context_matches_trade else None
+        collision_type = classify_collision_type(
+            direction=str(pos.get("type", "")),
+            sl=pos.get("sl"),
+            tp=pos.get("tp"),
+            candle_high=candle_high,
+            candle_low=candle_low,
+            collision_detected=collision_detected,
+        )
+        log_collision_event(
+            trade_id=key,
+            symbol=str(pos.get("symbol", "")),
+            candle_timestamp=_to_iso(exit_time),
+            entry_price=pos.get("entry_price"),
+            sl_price=pos.get("sl"),
+            tp_price=pos.get("tp"),
+            candle_high=candle_high,
+            candle_low=candle_low,
+            collision_detected=collision_detected,
+            collision_type=collision_type,
+        )
         self.closed_trades.append(final)
         self.open_positions.pop(key, None)
         return {"success": True, "partial": False, "ticket": key, "closed_volume": close_vol, "pnl": pnl}
@@ -406,7 +462,14 @@ class BacktestBroker:
         high = float(bar["high"])
         low = float(bar["low"])
         close = float(bar["close"])
-        self.set_bar_context(symbol=symbol, bar_time=bar_time, close_price=close, bar_index=bar_index)
+        self.set_bar_context(
+            symbol=symbol,
+            bar_time=bar_time,
+            close_price=close,
+            bar_index=bar_index,
+            bar_high=high,
+            bar_low=low,
+        )
 
         tickets = [k for k, p in self.open_positions.items() if p.get("symbol") == symbol]
         for ticket in tickets:
@@ -499,6 +562,115 @@ def _resolve_risk_percent(cfg: dict) -> float:
         return raw if raw > 0 else 1.0
     except Exception:
         return 1.0
+
+
+def _resolve_pip_size(symbol: str, sym_meta: Dict[str, Any]) -> Optional[float]:
+    pip_size = pip_size_for_symbol(symbol)
+    if pip_size is not None and pip_size > 0:
+        return float(pip_size)
+    try:
+        point = sym_meta.get("point")
+        if point is not None and float(point) > 0:
+            return float(point)
+    except Exception:
+        return None
+    return None
+
+
+def _compute_actual_risk_amount(
+    *,
+    entry_price: float,
+    sl_price: float,
+    volume: float,
+    tick_size: Optional[float],
+    tick_value: Optional[float],
+) -> float:
+    try:
+        dist = abs(float(entry_price) - float(sl_price))
+        vol = float(volume)
+    except Exception:
+        return 0.0
+    if dist <= 0 or vol <= 0:
+        return 0.0
+    try:
+        ts = float(tick_size) if tick_size is not None else None
+        tv = float(tick_value) if tick_value is not None else None
+    except Exception:
+        ts = None
+        tv = None
+    if ts is not None and ts > 0 and tv is not None and tv > 0:
+        return float((dist / ts) * tv * vol)
+    return float(dist * vol)
+
+
+def _safe_pct(numerator: int, denominator: int) -> float:
+    if denominator <= 0:
+        return 0.0
+    return float(numerator) / float(denominator) * 100.0
+
+
+def _build_trade_execution_audit_summary_md(
+    *,
+    run_id: str,
+    run_dir: str,
+    audit_df: pd.DataFrame,
+) -> str:
+    if audit_df is None or audit_df.empty:
+        return "\n".join(
+            [
+                "# Trade Execution Audit Summary",
+                "",
+                f"- Run ID: `{run_id}`",
+                f"- Run directory: `{run_dir}`",
+                "- No rows in `trade_execution_audit.csv` (no executed trades).",
+            ]
+        )
+
+    df = audit_df.copy()
+    for col in [
+        "sl_distance_price",
+        "tp_distance_price",
+        "sl_distance_pips",
+        "tp_distance_pips",
+        "spread_at_entry",
+        "signal_entry",
+        "fill_price_open",
+    ]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    tol = (df["signal_entry"].abs() * 1e-7).fillna(0.0)
+    tol = tol.where(tol > 1e-8, 1e-8)
+    fill_diff = (df["fill_price_open"] - df["signal_entry"]).abs()
+    fill_mismatch = (fill_diff > tol).fillna(False)
+
+    spread_ge_30pct_sl = (df["spread_at_entry"] >= (0.30 * df["sl_distance_price"])).fillna(False)
+    sl_lt_2x_spread = (df["sl_distance_price"] < (2.0 * df["spread_at_entry"])).fillna(False)
+    tp_lt_sl = (df["tp_distance_price"] < df["sl_distance_price"]).fillna(False)
+
+    lines = [
+        "# Trade Execution Audit Summary",
+        "",
+        f"- Run ID: `{run_id}`",
+        f"- Run directory: `{run_dir}`",
+        f"- Rows (executed trades audited): `{len(df)}`",
+        "",
+        "## Required Metrics",
+        "",
+        f"- mean sl_distance_pips: `{float(df['sl_distance_pips'].mean(skipna=True)):.6f}`",
+        f"- median sl_distance_pips: `{float(df['sl_distance_pips'].median(skipna=True)):.6f}`",
+        f"- min sl_distance_pips: `{float(df['sl_distance_pips'].min(skipna=True)):.6f}`",
+        "",
+        f"- mean tp_distance_pips: `{float(df['tp_distance_pips'].mean(skipna=True)):.6f}`",
+        "",
+        f"- mean spread_at_entry: `{float(df['spread_at_entry'].mean(skipna=True)):.6f}`",
+        "",
+        f"- percentage where spread >= 30% of sl_distance: `{_safe_pct(int(spread_ge_30pct_sl.sum()), len(df)):.2f}%`",
+        f"- percentage where sl_distance < spread * 2: `{_safe_pct(int(sl_lt_2x_spread.sum()), len(df)):.2f}%`",
+        f"- percentage where tp_distance < sl_distance: `{_safe_pct(int(tp_lt_sl.sum()), len(df)):.2f}%`",
+        f"- percentage where fill_price_open != signal_entry: `{_safe_pct(int(fill_mismatch.sum()), len(df)):.2f}%`",
+    ]
+    return "\n".join(lines)
 
 
 def _resolve_max_open_trades(cfg: dict) -> int:
@@ -868,6 +1040,14 @@ def _build_report(
             for k, v in rr_grp.items()
             if pd.notna(v)
         }
+    avg_duration_by_exit_reason: Dict[str, float] = {}
+    if total and "exit_reason" in closed.columns and "duration_hours" in closed.columns:
+        dur_grp = closed.groupby("exit_reason")["duration_hours"].mean()
+        avg_duration_by_exit_reason = {
+            str(k): float(v)
+            for k, v in dur_grp.items()
+            if pd.notna(v)
+        }
 
     exits_due_to_be = 0
     exits_due_to_trailing = 0
@@ -944,6 +1124,7 @@ def _build_report(
         "spread_rejects_by_symbol": dict(runtime_stats.get("spread_rejects_by_symbol", {}) or {}),
         "news_filter_unavailable_count": int(runtime_stats.get("news_filter_unavailable_count", 0) or 0),
         "news_filter_blocks_count": int(runtime_stats.get("news_filter_blocks_count", 0) or 0),
+        "news_filter_disabled_count": int(runtime_stats.get("news_filter_disabled_count", 0) or 0),
         "news_cache_hits": int(runtime_stats.get("news_cache_hits", 0) or 0),
         "news_cache_misses": int(runtime_stats.get("news_cache_misses", 0) or 0),
         "news_fetch_failures": int(runtime_stats.get("news_fetch_failures", 0) or 0),
@@ -963,6 +1144,15 @@ def _build_report(
         "exits_due_to_trailing": exits_due_to_trailing,
         "trailing_updates_count": int(management.get("total_trailing_updates", 0) or 0),
         "avg_rr_by_exit_reason": avg_rr_by_exit_reason,
+        "time_mgmt_close_count": int(runtime_stats.get("time_mgmt_close_count", 0) or 0),
+        "time_mgmt_close_reasons": dict(runtime_stats.get("time_mgmt_close_reasons", {}) or {}),
+        "time_mgmt_protected_count": int(runtime_stats.get("time_mgmt_protected_count", 0) or 0),
+        "post_fill_reanchor_count": int(runtime_stats.get("post_fill_reanchor_count", 0) or 0),
+        "post_fill_invalid_levels_count": int(runtime_stats.get("post_fill_invalid_levels_count", 0) or 0),
+        "post_fill_modify_attempts": int(runtime_stats.get("post_fill_modify_attempts", 0) or 0),
+        "post_fill_modify_failures": int(runtime_stats.get("post_fill_modify_failures", 0) or 0),
+        "post_fill_force_close_count": int(runtime_stats.get("post_fill_force_close_count", 0) or 0),
+        "avg_duration_by_exit_reason": avg_duration_by_exit_reason,
         "symbol_performance": symbol_perf,
     }
     return report
@@ -1013,6 +1203,7 @@ def _serialize_trade_rows(trades: List[Dict[str, Any]]) -> pd.DataFrame:
 
 def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
     reset_exception_counters()
+    reset_collision_events()
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cfg = config_loader.config.load() or {}
     tf_cfg = config_loader.resolve_timeframes(cfg)
@@ -1074,11 +1265,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             min_volume_policy_cfg = str(risk_cfg.get("min_volume_policy", "REJECT")).strip().upper()
             max_risk_mult_rounding_cfg = float(risk_cfg.get("max_risk_multiplier_when_rounding", 1.2))
             max_spread_cfg = float(risk_cfg.get("max_spread", 0.0))
+            min_sl_spread_ratio_cfg = float(risk_cfg.get("min_sl_spread_ratio", 0.0))
         except Exception:
             max_lot_cap_cfg = 1.0
             min_volume_policy_cfg = "REJECT"
             max_risk_mult_rounding_cfg = 1.2
             max_spread_cfg = 0.0
+            min_sl_spread_ratio_cfg = 0.0
         execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
         trail_atr_multiplier = float(execution_cfg.get("trail_atr_multiplier", 0.2))
         atr_window = int(execution_cfg.get("atr_window", 14))
@@ -1090,12 +1283,35 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         trailing_enabled = bool(execution_cfg.get("trailing_enabled", True))
         trailing_start_rr = float(execution_cfg.get("trailing_start_rr", 0.0))
         trailing_step_rr = float(execution_cfg.get("trailing_step_rr", 0.0))
+        time_mgmt_cfg = {
+            "time_mgmt_enabled": bool(execution_cfg.get("time_mgmt_enabled", False)),
+            "time_mgmt_entry_tf_only": bool(execution_cfg.get("time_mgmt_entry_tf_only", True)),
+            "time_mgmt_grace_bars": int(execution_cfg.get("time_mgmt_grace_bars", 12)),
+            "time_mgmt_protection_bars": int(execution_cfg.get("time_mgmt_protection_bars", 24)),
+            "time_mgmt_hard_bars": int(execution_cfg.get("time_mgmt_hard_bars", 48)),
+            "time_mgmt_allow_loss_exit": bool(execution_cfg.get("time_mgmt_allow_loss_exit", False)),
+            "time_mgmt_max_loss_r_multiple": float(execution_cfg.get("time_mgmt_max_loss_r_multiple", 0.2)),
+            "time_mgmt_min_progress_r": float(execution_cfg.get("time_mgmt_min_progress_r", 0.2)),
+        }
         strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+        backtest_disable_news_filter = bool(strategy_cfg.get("backtest_disable_news_filter", True))
+        if backtest_disable_news_filter:
+            strategy_cfg["news_filter_enabled"] = False
+            if isinstance(cfg, dict):
+                cfg.setdefault("strategy", {})
+                if isinstance(cfg.get("strategy"), dict):
+                    cfg["strategy"]["news_filter_enabled"] = False
+            logging.info("Backtest news filter disabled by config (strategy.backtest_disable_news_filter=true)")
         dedup_enabled = bool(strategy_cfg.get("signal_dedup_enabled", False))
         dedup_cooldown_bars = max(1, int(strategy_cfg.get("signal_dedup_cooldown_bars", 12)))
         dedup_bucket_atr_mult = float(strategy_cfg.get("signal_dedup_atr_bucket_mult", 0.25))
         setup_invalidation_enabled = bool(strategy_cfg.get("setup_invalidation_enabled", False))
         setup_invalidation_move_atr_mult = float(strategy_cfg.get("setup_invalidation_move_atr_mult", 1.5))
+        logging_cfg = cfg.get("logging", {}) if isinstance(cfg, dict) else {}
+        signal_log_enabled = bool(logging_cfg.get("signal_detect_log_enabled", False))
+        signal_log_level = level_from_name(logging_cfg.get("signal_detect_log_min_level", "DEBUG"), default=logging.DEBUG)
+        if signal_log_enabled:
+            install_signal_console_coloring()
 
         time_index: Dict[datetime, List[Tuple[str, int]]] = {}
         for symbol in symbols:
@@ -1113,6 +1329,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
         last_close_by_symbol: Dict[str, float] = {}
         equity_rows: List[Dict[str, Any]] = []
+        scoring_v2_rows: List[Dict[str, Any]] = []
+        scoring_v2_monitoring_rows: List[Dict[str, Any]] = []
+        trade_execution_audit_rows: List[Dict[str, Any]] = []
         runtime_stats = {
             "risk_percent": risk_percent,
             "max_open_trades": max_open_trades,
@@ -1138,6 +1357,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "spread_rejects_by_symbol": {},
             "news_filter_unavailable_count": 0,
             "news_filter_blocks_count": 0,
+            "news_filter_disabled_count": 0,
             "news_cache_hits": 0,
             "news_cache_misses": 0,
             "news_fetch_failures": 0,
@@ -1152,6 +1372,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "sweep_candidates_buy_found": 0,
             "sweep_candidates_sell_found": 0,
             "sweep_candidates_rejected_reason": {},
+            "time_mgmt_close_count": 0,
+            "time_mgmt_close_reasons": {},
+            "time_mgmt_protected_count": 0,
+            "post_fill_reanchor_count": 0,
+            "post_fill_invalid_levels_count": 0,
+            "post_fill_modify_attempts": 0,
+            "post_fill_modify_failures": 0,
+            "post_fill_force_close_count": 0,
         }
 
         for bar_time in timeline:
@@ -1168,6 +1396,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     continue
                 for order in due:
                     side = order.side.upper()
+                    reason_codes: List[str] = []
+                    post_fill_reanchor_applied = False
                     inv_reason = get_setup_invalidation_reason(
                         direction=side,
                         setup_entry=float(order.signal_entry),
@@ -1242,7 +1472,37 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         min_stop_distance = float(cfg_min_stop_price)
                     elif broker_stop_price is not None:
                         min_stop_distance = float(broker_stop_price)
-                    if side == "BUY":
+                    if abs(float(open_price) - float(order.signal_entry)) > max(1e-8, abs(float(order.signal_entry)) * 1e-7):
+                        runtime_stats["post_fill_reanchor_count"] = int(runtime_stats.get("post_fill_reanchor_count", 0)) + 1
+                    re_sl, re_tp = reanchor_levels_to_fill(
+                        side,
+                        signal_entry=float(order.signal_entry),
+                        signal_sl=float(order.signal_sl),
+                        signal_tp=float(order.signal_tp),
+                        fill_price=float(open_price),
+                    )
+                    if re_sl is not None and re_tp is not None:
+                        tol = max(1e-8, abs(float(order.signal_entry)) * 1e-7)
+                        if abs(float(re_sl) - float(order.signal_sl)) > tol or abs(float(re_tp) - float(order.signal_tp)) > tol:
+                            post_fill_reanchor_applied = True
+                            reason_codes.append("POST_FILL_REANCHORED")
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "POST_FILL_LEVELS_MODIFIED",
+                                    "event_type": "POST_FILL_LEVELS_MODIFIED",
+                                    "reason_code": "POST_FILL_REANCHORED",
+                                    "direction": side,
+                                    "signal_entry": float(order.signal_entry),
+                                    "fill_price_open": float(open_price),
+                                    "sl": float(re_sl),
+                                    "tp": float(re_tp),
+                                }
+                            )
+                        sl = float(re_sl)
+                        tp = float(re_tp)
+                    elif side == "BUY":
                         risk_dist = abs(open_price - sl)
                         tp = open_price + (risk_dist * rr)
                     else:
@@ -1262,12 +1522,26 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         freeze_level=freeze_level_price,
                         max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
                         max_spread_points=max_spread_points_cfg,
+                        min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
                     )
                     if not is_levels_ok:
                         runtime_stats["orders_skipped_invalid_levels"] += 1
                         hist = runtime_stats.get("invalid_levels_reasons", {})
                         hist[str(levels_reason)] = int(hist.get(str(levels_reason), 0)) + 1
                         runtime_stats["invalid_levels_reasons"] = hist
+                        if signal_log_enabled:
+                            emit_signal_event(
+                                logging.getLogger(__name__),
+                                level=signal_log_level,
+                                event="SIGNAL_REJECTED",
+                                symbol=symbol,
+                                direction=side,
+                                message=(
+                                    f"event=SIGNAL_REJECTED | symbol={symbol} | direction={side} | "
+                                    f"tf={primary_timeframe} | reason=INVALID_LEVELS_{levels_reason}"
+                                ),
+                                extra={"signal_reason": f"INVALID_LEVELS_{levels_reason}", "signal_tf": str(primary_timeframe)},
+                            )
                         if str(levels_reason) == "SPREAD_TOO_HIGH":
                             runtime_stats["spread_rejects_count"] = int(runtime_stats.get("spread_rejects_count", 0)) + 1
                             sp_hist = runtime_stats.get("spread_rejects_by_symbol", {})
@@ -1276,6 +1550,93 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         continue
                     sl = float(norm_sl) if norm_sl is not None else sl
                     tp = float(norm_tp) if norm_tp is not None else tp
+                    side_ok, side_reason = validate_levels_relative_to_fill(side, open_price, sl, tp)
+                    if not side_ok:
+                        runtime_stats["post_fill_invalid_levels_count"] = int(runtime_stats.get("post_fill_invalid_levels_count", 0)) + 1
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "POST_FILL_LEVELS_INVALID",
+                                "event_type": "POST_FILL_LEVELS_INVALID",
+                                "reason_code": str(side_reason),
+                                "direction": side,
+                                "signal_entry": float(order.signal_entry),
+                                "fill_price_open": float(open_price),
+                                "sl": float(sl),
+                                "tp": float(tp),
+                            }
+                        )
+
+                        runtime_stats["post_fill_modify_attempts"] = int(runtime_stats.get("post_fill_modify_attempts", 0)) + 1
+                        corr_sl, corr_tp = reanchor_levels_to_fill(
+                            side,
+                            signal_entry=float(order.signal_entry),
+                            signal_sl=float(order.signal_sl),
+                            signal_tp=float(order.signal_tp),
+                            fill_price=float(open_price),
+                        )
+                        corrected = False
+                        if corr_sl is not None and corr_tp is not None:
+                            corr_ok, corr_reason, corr_norm_sl, corr_norm_tp = validate_levels(
+                                symbol=symbol,
+                                direction=side,
+                                entry_price=open_price,
+                                sl=float(corr_sl),
+                                tp=float(corr_tp),
+                                spread=spread_price,
+                                spread_points=spread_points,
+                                tick_size=tick_size,
+                                min_stop_distance=min_stop_distance,
+                                freeze_level=freeze_level_price,
+                                max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                                max_spread_points=max_spread_points_cfg,
+                                min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                            )
+                            if corr_ok:
+                                sl = float(corr_norm_sl) if corr_norm_sl is not None else float(corr_sl)
+                                tp = float(corr_norm_tp) if corr_norm_tp is not None else float(corr_tp)
+                                corrected = True
+                                reason_codes.append("POST_FILL_INVALID_CORRECTED")
+                                broker.management_events.append(
+                                    {
+                                        "time": _to_iso(bar_time),
+                                        "symbol": symbol,
+                                        "event": "POST_FILL_LEVELS_MODIFIED",
+                                        "event_type": "POST_FILL_LEVELS_MODIFIED",
+                                        "reason_code": "POST_FILL_REANCHORED",
+                                        "direction": side,
+                                        "signal_entry": float(order.signal_entry),
+                                        "fill_price_open": float(open_price),
+                                        "sl": float(sl),
+                                        "tp": float(tp),
+                                    }
+                                )
+                            else:
+                                side_reason = str(corr_reason)
+                        if not corrected:
+                            runtime_stats["post_fill_modify_failures"] = int(runtime_stats.get("post_fill_modify_failures", 0)) + 1
+                            runtime_stats["post_fill_force_close_count"] = int(runtime_stats.get("post_fill_force_close_count", 0)) + 1
+                            runtime_stats["orders_skipped_invalid_levels"] += 1
+                            hist = runtime_stats.get("invalid_levels_reasons", {})
+                            reject_reason = str(side_reason or MODIFY_REJECTED_AFTER_FILL)
+                            hist[reject_reason] = int(hist.get(reject_reason, 0)) + 1
+                            runtime_stats["invalid_levels_reasons"] = hist
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "POST_FILL_FORCE_CLOSE",
+                                    "event_type": "POST_FILL_FORCE_CLOSE",
+                                    "reason_code": reject_reason,
+                                    "direction": side,
+                                    "signal_entry": float(order.signal_entry),
+                                    "fill_price_open": float(open_price),
+                                    "sl": float(sl),
+                                    "tp": float(tp),
+                                }
+                            )
+                            continue
                     risk_dist = abs(open_price - sl) if side == "BUY" else abs(sl - open_price)
 
                     try:
@@ -1315,12 +1676,28 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         runtime_stats["sizing_roundup_reasons"] = roundup_hist
                     if is_vol_ok and str(vol_reason) == ROUNDED_TO_MIN_VOLUME:
                         runtime_stats["sizing_roundups_count"] += 1
+                    if is_vol_ok and str(vol_reason) == ROUNDED_TO_MIN_VOLUME:
+                        reason_codes.append(ROUNDED_TO_MIN_VOLUME)
                     if (not is_vol_ok) or vol is None or float(vol) <= 0:
                         runtime_stats["orders_skipped_risk_calc"] += 1
                         hist = runtime_stats.get("risk_calc_reasons", {})
                         hist[str(vol_reason)] = int(hist.get(str(vol_reason), 0)) + 1
                         runtime_stats["risk_calc_reasons"] = hist
+                        if signal_log_enabled:
+                            emit_signal_event(
+                                logging.getLogger(__name__),
+                                level=signal_log_level,
+                                event="SIGNAL_REJECTED",
+                                symbol=symbol,
+                                direction=side,
+                                message=(
+                                    f"event=SIGNAL_REJECTED | symbol={symbol} | direction={side} | "
+                                    f"tf={primary_timeframe} | reason=RISK_CALC_{vol_reason}"
+                                ),
+                                extra={"signal_reason": f"RISK_CALC_{vol_reason}", "signal_tf": str(primary_timeframe)},
+                            )
                         continue
+                    expected_risk_amount = float(broker.get_account_balance()) * (float(risk_percent) / 100.0)
                     res = broker.open_trade(
                         symbol=symbol,
                         side=side,
@@ -1336,6 +1713,52 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     )
                     if res.get("success"):
                         runtime_stats["orders_executed"] += 1
+                        sl_distance_price = abs(float(open_price) - float(sl))
+                        tp_distance_price = abs(float(tp) - float(open_price))
+                        pip_size = _resolve_pip_size(symbol, sym_meta)
+                        sl_distance_pips = (sl_distance_price / pip_size) if pip_size is not None and pip_size > 0 else None
+                        tp_distance_pips = (tp_distance_price / pip_size) if pip_size is not None and pip_size > 0 else None
+                        spread_price_entry = spread_price
+                        if spread_price_entry is None:
+                            try:
+                                if spread_points is not None and point is not None:
+                                    spread_price_entry = float(spread_points) * float(point)
+                            except Exception:
+                                spread_price_entry = None
+                        risk_amount_actual = _compute_actual_risk_amount(
+                            entry_price=float(open_price),
+                            sl_price=float(sl),
+                            volume=float(vol),
+                            tick_size=tick_size,
+                            tick_value=sym_meta.get("tick_value"),
+                        )
+                        if not reason_codes:
+                            reason_codes = [str(vol_reason)] if str(vol_reason).strip() else []
+                        trade_execution_audit_rows.append(
+                            {
+                                "timestamp": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "direction": side,
+                                "signal_entry": float(order.signal_entry),
+                                "fill_price_open": float(open_price),
+                                "sl": float(sl),
+                                "tp": float(tp),
+                                "sl_distance_price": float(sl_distance_price),
+                                "tp_distance_price": float(tp_distance_price),
+                                "sl_distance_pips": float(sl_distance_pips) if sl_distance_pips is not None else None,
+                                "tp_distance_pips": float(tp_distance_pips) if tp_distance_pips is not None else None,
+                                "spread_at_entry": float(spread_price_entry) if spread_price_entry is not None else None,
+                                "digits": sym_meta.get("digits"),
+                                "point_value": float(point) if point is not None else None,
+                                "lot_size": float(vol),
+                                "risk_amount_expected": float(expected_risk_amount),
+                                "risk_amount_actual": float(risk_amount_actual),
+                                "rr_ratio": float(order.rr_ratio),
+                                "post_fill_reanchor_applied": bool(post_fill_reanchor_applied),
+                                "retcode": str(res.get("retcode") or "BACKTEST_OPEN_SUCCESS"),
+                                "reason_codes": "|".join(sorted(set(str(x) for x in reason_codes if str(x).strip()))),
+                            }
+                        )
                 pending_orders = [o for o in pending_orders if not (o.symbol == symbol and o.execute_time == bar_time)]
 
             for symbol, idx in bars:
@@ -1349,7 +1772,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 broker.process_bar(symbol=symbol, bar=bar, bar_time=bar_time, bar_index=idx)
 
                 hist = df.iloc[: idx + 1].copy()
-                broker.set_bar_context(symbol=symbol, bar_time=bar_time, close_price=bar_close, bar_index=idx)
+                broker.set_bar_context(
+                    symbol=symbol,
+                    bar_time=bar_time,
+                    close_price=bar_close,
+                    bar_index=idx,
+                    bar_high=float(bar.get("high")) if "high" in bar else None,
+                    bar_low=float(bar.get("low")) if "low" in bar else None,
+                )
                 sym_positions_before = {
                     p["ticket"]: {"sl": p.get("sl"), "tp": p.get("tp")}
                     for p in broker.get_open_positions(symbol=symbol)
@@ -1362,6 +1792,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 "symbol": p.get("symbol"),
                                 "type": str(p.get("type", "")).lower(),
                                 "entry": p.get("entry_price"),
+                                "entry_price": p.get("entry_price"),
                                 "sl": p.get("sl"),
                                 "tp": p.get("tp"),
                                 "initial_sl": p.get("initial_sl"),
@@ -1376,6 +1807,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         )
                     sym_meta_for_guardian = broker.get_symbol_info(symbol) or {}
                     tick_size_for_guardian = sym_meta_for_guardian.get("tick_size") or sym_meta_for_guardian.get("point")
+                    management_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
                     updated = manage_open_positions(
                         guardian_positions,
                         hist,
@@ -1391,6 +1823,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         trailing_start_rr=trailing_start_rr,
                         trailing_step_rr=trailing_step_rr,
                         tick_size=tick_size_for_guardian,
+                        time_mgmt_cfg=time_mgmt_cfg,
+                        management_timeframe=management_tf_for_symbol,
+                        entry_timeframe=management_tf_for_symbol,
                     )
                     for up in updated:
                         ticket = str(up.get("position_ticket"))
@@ -1432,25 +1867,114 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 }
                 _ = pipeline_frames
                 signals = generate_signals(symbol, hist)
+                selection_diag = getattr(signal_generator_mod, "LAST_SCORING_V2_SELECTION_DIAGNOSTICS", {}) or {}
+                diag_rows = selection_diag.get("rows", []) if isinstance(selection_diag, dict) else []
+                if isinstance(diag_rows, list) and diag_rows:
+                    for row in diag_rows:
+                        reasons = row.get("reason_codes", [])
+                        if isinstance(reasons, list) and reasons:
+                            main_reason = str(reasons[0])
+                        else:
+                            main_reason = "OK"
+                        scoring_v2_rows.append(
+                            {
+                                "timestamp": _to_iso(bar_time),
+                                "symbol": str(row.get("symbol") or symbol),
+                                "direction": str(row.get("direction") or "").upper(),
+                                "quality": float(row.get("quality", 0.0) or 0.0),
+                                "confidence": float(row.get("confidence", 0.0) or 0.0),
+                                "final_rank_score": float(row.get("final_rank_score", 0.0) or 0.0),
+                                "rank_position": row.get("rank_position"),
+                                "selected": bool(row.get("selected", True)),
+                                "drop_reason": str(row.get("drop_reason") or ""),
+                                "shadow_selected": bool(row.get("shadow_selected", False)),
+                                "selection_decision_reason": str(row.get("selection_decision_reason") or ""),
+                                "selection_scope": str(row.get("selection_scope") or ""),
+                                "top_n": int(row.get("top_n", 1) or 1),
+                                "main_reason": main_reason,
+                            }
+                        )
+                else:
+                    for sig in (signals or []):
+                        breakdown = getattr(sig, "scoring_v2", None)
+                        if isinstance(breakdown, ScoringV2Breakdown):
+                            b = breakdown.to_dict()
+                        elif isinstance(breakdown, dict):
+                            b = dict(breakdown)
+                        else:
+                            continue
+                        reasons = b.get("reason_codes", [])
+                        if isinstance(reasons, list) and reasons:
+                            main_reason = str(reasons[0])
+                        else:
+                            main_reason = "OK"
+                        rank_position = getattr(sig, "rank_position", None)
+                        if rank_position is None:
+                            rank_position = b.get("rank_position")
+                        try:
+                            rank_position = int(rank_position) if rank_position is not None else None
+                        except Exception:
+                            rank_position = None
+                        scoring_v2_rows.append(
+                            {
+                                "timestamp": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "direction": str(getattr(sig, "direction", "")).upper(),
+                                "quality": float(b.get("quality_score_0_100", 0.0) or 0.0),
+                                "confidence": float(b.get("confidence_0_1", 0.0) or 0.0),
+                                "final_rank_score": float(b.get("final_rank_score_0_100", 0.0) or 0.0),
+                                "rank_position": rank_position,
+                                "selected": True,
+                                "drop_reason": "",
+                                "shadow_selected": False,
+                                "selection_decision_reason": "Top1 selected",
+                                "selection_scope": "PER_SYMBOL",
+                                "top_n": 1,
+                                "main_reason": main_reason,
+                            }
+                        )
+                monitoring_row = selection_diag.get("monitoring", {}) if isinstance(selection_diag, dict) else {}
+                if isinstance(monitoring_row, dict) and bool(selection_diag.get("monitoring_enabled", True)):
+                    scoring_v2_monitoring_rows.append(
+                        {
+                            "timestamp": _to_iso(bar_time),
+                            "total_candidates": int(monitoring_row.get("total_candidates", len(signals)) or 0),
+                            "legacy_accept_count": int(monitoring_row.get("legacy_accept_count", len(signals)) or 0),
+                            "v2_selected_count": int(monitoring_row.get("v2_selected_count", len(signals)) or 0),
+                            "shadow_mode": bool(monitoring_row.get("shadow_mode", False)),
+                            "production_enabled_effective": bool(
+                                monitoring_row.get("production_enabled_effective", False)
+                            ),
+                            "fallback_triggered": bool(monitoring_row.get("fallback_triggered", False)),
+                            "v2_error_count": int(monitoring_row.get("v2_error_count", 0) or 0),
+                        }
+                    )
                 try:
                     news_diag = getattr(signal_generator_mod, "LAST_NEWS_FILTER_STATUS", {}) or {}
                     if isinstance(news_diag, dict):
-                        if bool(news_diag.get("cache_hit", False)):
-                            runtime_stats["news_cache_hits"] = int(runtime_stats.get("news_cache_hits", 0)) + 1
-                        if bool(news_diag.get("cache_miss", False)):
-                            runtime_stats["news_cache_misses"] = int(runtime_stats.get("news_cache_misses", 0)) + 1
-                        if bool(news_diag.get("fetch_failure", False)):
-                            runtime_stats["news_fetch_failures"] = int(runtime_stats.get("news_fetch_failures", 0)) + 1
-                        if bool(news_diag.get("unavailable", False)) and (
-                            bool(news_diag.get("cache_miss", False)) or bool(news_diag.get("fetch_failure", False))
-                        ):
-                            runtime_stats["news_filter_unavailable_count"] = int(
-                                runtime_stats.get("news_filter_unavailable_count", 0)
+                        reason_code = str(news_diag.get("reason") or "").strip().upper()
+                        disabled = (not bool(news_diag.get("enabled", True))) or (reason_code == "NEWS_FILTER_DISABLED")
+                        if disabled:
+                            runtime_stats["news_filter_disabled_count"] = int(
+                                runtime_stats.get("news_filter_disabled_count", 0)
                             ) + 1
-                        if bool(news_diag.get("blocked", False)):
-                            runtime_stats["news_filter_blocks_count"] = int(
-                                runtime_stats.get("news_filter_blocks_count", 0)
-                            ) + 1
+                        else:
+                            if bool(news_diag.get("cache_hit", False)):
+                                runtime_stats["news_cache_hits"] = int(runtime_stats.get("news_cache_hits", 0)) + 1
+                            if bool(news_diag.get("cache_miss", False)):
+                                runtime_stats["news_cache_misses"] = int(runtime_stats.get("news_cache_misses", 0)) + 1
+                            if bool(news_diag.get("fetch_failure", False)):
+                                runtime_stats["news_fetch_failures"] = int(runtime_stats.get("news_fetch_failures", 0)) + 1
+                            if bool(news_diag.get("unavailable", False)) and (
+                                bool(news_diag.get("cache_miss", False)) or bool(news_diag.get("fetch_failure", False))
+                            ):
+                                runtime_stats["news_filter_unavailable_count"] = int(
+                                    runtime_stats.get("news_filter_unavailable_count", 0)
+                                ) + 1
+                            if bool(news_diag.get("blocked", False)):
+                                runtime_stats["news_filter_blocks_count"] = int(
+                                    runtime_stats.get("news_filter_blocks_count", 0)
+                                ) + 1
                 except Exception:
                     record_exception(
                         "backtest.run_backtest.run_backtest",
@@ -1686,6 +2210,32 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     close_bar_index=int(pos.get("entry_bar_index", 0)),
                 )
 
+        tm_close_reasons: Dict[str, int] = {}
+        tm_close_count = 0
+        tm_protected_count = 0
+        for ev in broker.management_events:
+            evt = str(ev.get("event_type") or ev.get("event") or "").upper()
+            if evt == "TIME_MGMT_EDGE_INVALID_PROTECTED":
+                tm_protected_count += 1
+                continue
+            if evt in {"TIME_MGMT_CLOSE_EDGE_INVALID", "TIME_MGMT_CLOSE_STALLED", "TIME_MGMT_CLOSE_SMALL_LOSS"}:
+                tm_close_count += 1
+                reason = str(ev.get("reason_code") or evt)
+                tm_close_reasons[reason] = int(tm_close_reasons.get(reason, 0)) + 1
+        runtime_stats["time_mgmt_close_count"] = int(tm_close_count)
+        runtime_stats["time_mgmt_close_reasons"] = dict(tm_close_reasons)
+        runtime_stats["time_mgmt_protected_count"] = int(tm_protected_count)
+
+        collision_summary = summarize_collision_events(total_trades=len(broker.closed_trades))
+        runtime_stats["collision_trades"] = int(collision_summary.get("collision_trades", 0) or 0)
+        runtime_stats["collision_rate"] = float(collision_summary.get("collision_rate", 0.0) or 0.0)
+        runtime_stats["collision_win_possible_rate"] = float(
+            collision_summary.get("collision_win_possible_rate", 0.0) or 0.0
+        )
+        runtime_stats["collision_loss_possible_rate"] = float(
+            collision_summary.get("collision_loss_possible_rate", 0.0) or 0.0
+        )
+
         runtime_stats["max_open_positions_observed"] = broker.max_open_positions_observed
         merge_exception_counters_into(runtime_stats)
 
@@ -1709,6 +2259,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "entry_tf": str(
                 (fetch_tf_cfg.get("entry_tf") if bool(mtf_enabled) else primary_timeframe) or primary_timeframe
             ).upper(),
+            "news_filter_enabled_effective": bool((cfg.get("strategy", {}) if isinstance(cfg, dict) else {}).get("news_filter_enabled", True)),
+            "backtest_disable_news_filter": bool((cfg.get("strategy", {}) if isinstance(cfg, dict) else {}).get("backtest_disable_news_filter", True)),
             "symbols_requested": symbols,
             "symbols_with_data": list(symbol_frames.keys()),
             "start_utc": start_utc.isoformat(),
@@ -1733,12 +2285,67 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         equity_path = os.path.join(run_dir, "equity_curve.csv")
         symbol_path = os.path.join(run_dir, "symbol_performance.csv")
         management_path = os.path.join(run_dir, "management_events.csv")
+        scoring_v2_path = os.path.join(run_dir, "scoring_v2.csv")
+        scoring_v2_monitoring_path = os.path.join(run_dir, "scoring_v2_monitoring.csv")
+        trade_execution_audit_path = os.path.join(run_dir, "trade_execution_audit.csv")
+        collision_report_path = os.path.join(run_dir, "collision_report.csv")
+        collision_sensitivity_path = os.path.join(run_dir, "collision_sensitivity.csv")
+        collision_sensitivity_summary_path = os.path.join(run_dir, "collision_sensitivity_summary.json")
         pending_path = os.path.join(run_dir, "pending_orders_remaining.json")
+        audit_summary_path = os.path.join(base_dir, "docs", "trade_execution_audit_summary.md")
 
         trades_df.to_csv(trades_path, index=False)
         equity_df.to_csv(equity_path, index=False)
         pd.DataFrame(report.get("symbol_performance", [])).to_csv(symbol_path, index=False)
         pd.DataFrame(broker.management_events).to_csv(management_path, index=False)
+        pd.DataFrame(scoring_v2_rows).to_csv(scoring_v2_path, index=False)
+        pd.DataFrame(scoring_v2_monitoring_rows).to_csv(scoring_v2_monitoring_path, index=False)
+        audit_df = pd.DataFrame(trade_execution_audit_rows)
+        audit_df.to_csv(trade_execution_audit_path, index=False)
+        save_collision_report(collision_report_path)
+        collision_sensitivity_rows: List[Dict[str, Any]] = []
+        collision_sensitivity_summary: Dict[str, Any] = {}
+        collision_rows = get_collision_rows()
+        if any(bool(r.get("collision_detected", False)) for r in collision_rows):
+            candle_open_lookup: Dict[Tuple[str, str], float] = {}
+            for sym, bundle in symbol_frames.items():
+                df_entry = bundle.get("df_entry")
+                if df_entry is None or "time" not in df_entry.columns or "open" not in df_entry.columns:
+                    continue
+                for t, o in zip(df_entry["time"].tolist(), df_entry["open"].tolist()):
+                    try:
+                        ts = t.to_pydatetime() if hasattr(t, "to_pydatetime") else t
+                        if isinstance(ts, datetime) and ts.tzinfo is None:
+                            ts = ts.replace(tzinfo=timezone.utc)
+                        candle_open_lookup[(str(sym), _to_iso(ts))] = float(o)
+                    except Exception:
+                        continue
+            total_net_pnl = float(sum(float(t.get("net_pnl", 0.0) or 0.0) for t in broker.closed_trades))
+            collision_sensitivity_rows, collision_sensitivity_summary = compute_collision_sensitivity(
+                collision_rows=collision_rows,
+                closed_trades=broker.closed_trades,
+                symbol_info=sym_info,
+                candle_open_lookup=candle_open_lookup,
+                total_trades=len(broker.closed_trades),
+                total_net_pnl=total_net_pnl,
+            )
+            if collision_sensitivity_rows:
+                save_collision_sensitivity_csv(collision_sensitivity_path, collision_sensitivity_rows)
+                save_collision_sensitivity_summary(
+                    collision_sensitivity_summary_path,
+                    collision_sensitivity_summary,
+                )
+        else:
+            logging.info("Collision sensitivity skipped: no collision trades detected")
+        os.makedirs(os.path.dirname(audit_summary_path), exist_ok=True)
+        with open(audit_summary_path, "w", encoding="utf-8") as f:
+            f.write(
+                _build_trade_execution_audit_summary_md(
+                    run_id=run_id,
+                    run_dir=run_dir,
+                    audit_df=audit_df,
+                )
+            )
         with open(report_path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, ensure_ascii=False, default=str)
         with open(pending_path, "w", encoding="utf-8") as f:
@@ -1772,6 +2379,19 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "equity_path": equity_path,
             "symbol_path": symbol_path,
             "management_path": management_path,
+            "scoring_v2_path": scoring_v2_path,
+            "scoring_v2_monitoring_path": scoring_v2_monitoring_path,
+            "trade_execution_audit_path": trade_execution_audit_path,
+            "trade_execution_audit_summary_path": audit_summary_path,
+            "collision_report_path": collision_report_path,
+            "collision_summary": collision_summary,
+            "collision_sensitivity_path": (
+                collision_sensitivity_path if os.path.exists(collision_sensitivity_path) else None
+            ),
+            "collision_sensitivity_summary_path": (
+                collision_sensitivity_summary_path if os.path.exists(collision_sensitivity_summary_path) else None
+            ),
+            "collision_sensitivity_summary": collision_sensitivity_summary,
             "summary": report.get("summary", {}),
             "run_dir": run_dir,
         }
@@ -1809,6 +2429,39 @@ def main() -> None:
     print(f"Report: {result.get('report_path')}")
     print(f"Trades: {result.get('trades_path')}")
     print(f"Total trades: {summary.get('total_trades')}")
+    collision_summary = result.get("collision_summary", {}) or {}
+    print(f"Collision report: {result.get('collision_report_path')}")
+    print(f"Collision trades: {collision_summary.get('collision_trades', 0)}")
+    print(f"Collision rate: {collision_summary.get('collision_rate', 0.0)}")
+    print(f"Collision win possible rate: {collision_summary.get('collision_win_possible_rate', 0.0)}")
+    print(f"Collision loss possible rate: {collision_summary.get('collision_loss_possible_rate', 0.0)}")
+    collision_sens = result.get("collision_sensitivity_summary", {}) or {}
+    if result.get("collision_sensitivity_path") and collision_sens:
+        print(f"Collision sensitivity CSV: {result.get('collision_sensitivity_path')}")
+        print(f"Collision sensitivity summary: {result.get('collision_sensitivity_summary_path')}")
+        print(f"Sensitivity collision count: {collision_sens.get('collision_count', 0)}")
+        print(
+            "Sensitivity baseline collision PnL: "
+            f"{collision_sens.get('baseline_total_pnl_on_collision_trades', 0.0)}"
+        )
+        print(
+            "Sensitivity total PnL by policy: "
+            f"{collision_sens.get('total_pnl_by_policy_on_collision_trades', {})}"
+        )
+        print(
+            "Sensitivity delta vs baseline by policy: "
+            f"{collision_sens.get('delta_vs_baseline_by_policy', {})}"
+        )
+        print(
+            "Sensitivity % of total trades affected: "
+            f"{collision_sens.get('percent_of_total_trades_affected', 0.0)}"
+        )
+        print(
+            "Sensitivity % of total PnL affected: "
+            f"{collision_sens.get('percent_of_total_pnl_affected')}"
+        )
+    else:
+        print("Collision sensitivity: skipped (no collision trades)")
     print(f"Win rate: {summary.get('win_rate_pct')}")
     print(f"Net profit: {summary.get('net_profit')}")
     print(f"Final balance: {summary.get('final_balance')}")

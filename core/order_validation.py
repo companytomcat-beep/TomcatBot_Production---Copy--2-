@@ -15,6 +15,10 @@ NOT_ALIGNED_TO_TICK = "NOT_ALIGNED_TO_TICK"
 BROKER_FREEZE_LEVEL = "BROKER_FREEZE_LEVEL"
 NAN_OR_ZERO = "NAN_OR_ZERO"
 SPREAD_TOO_HIGH = "SPREAD_TOO_HIGH"
+SL_TOO_CLOSE_FOR_SPREAD = "SL_TOO_CLOSE_FOR_SPREAD"
+SL_WRONG_SIDE_AFTER_FILL = "SL_WRONG_SIDE_AFTER_FILL"
+TP_WRONG_SIDE_AFTER_FILL = "TP_WRONG_SIDE_AFTER_FILL"
+MODIFY_REJECTED_AFTER_FILL = "MODIFY_REJECTED_AFTER_FILL"
 
 
 def _to_float(x: object) -> Optional[float]:
@@ -157,6 +161,7 @@ def validate_levels(
     freeze_level: Optional[float] = None,
     max_spread: Optional[float] = None,
     max_spread_points: Optional[float] = None,
+    min_sl_spread_ratio: Optional[float] = None,
     strict_tick_alignment: bool = False,
 ) -> Tuple[bool, str, Optional[float], Optional[float]]:
     """Validate SL/TP levels and return normalized values.
@@ -193,6 +198,12 @@ def validate_levels(
     if (mx_pts is None or mx_pts <= 0) and sp is not None and mx_sp is not None and mx_sp > 0 and sp > mx_sp:
         return False, SPREAD_TOO_HIGH, ns, nt
 
+    # Derive spread in price units if caller only provided normalized points.
+    if sp is None and sp_pts is not None and sp_pts > 0:
+        unit = _to_float(ts)
+        if unit is not None and unit > 0:
+            sp = float(sp_pts * unit)
+
     if d == "BUY":
         if not (ns < e):
             return False, SL_WRONG_SIDE, ns, nt
@@ -215,12 +226,84 @@ def validate_levels(
         if tp_dist < msd:
             return False, TP_TOO_CLOSE, ns, nt
 
+    # Spread-aware floor: reject trades where SL is too tight relative to spread.
+    sl_spread_ratio = _to_float(min_sl_spread_ratio)
+    if sl_spread_ratio is not None and sl_spread_ratio > 0 and sp is not None and sp > 0:
+        if sl_dist < (sp * sl_spread_ratio):
+            return False, SL_TOO_CLOSE_FOR_SPREAD, ns, nt
+
     frz = _to_float(freeze_level)
     if frz is not None and frz > 0:
         if sl_dist <= frz or tp_dist <= frz:
             return False, BROKER_FREEZE_LEVEL, ns, nt
 
     return True, LEVEL_OK, ns, nt
+
+
+def validate_levels_relative_to_fill(
+    direction: str,
+    fill_price: float,
+    sl: Optional[float],
+    tp: Optional[float],
+) -> Tuple[bool, str]:
+    """Validate SL/TP side relative to broker fill price.
+
+    BUY: sl < fill_price < tp
+    SELL: tp < fill_price < sl
+    """
+    d = str(direction or "").strip().upper()
+    f = _to_float(fill_price)
+    s = _to_float(sl)
+    t = _to_float(tp)
+    if d not in ("BUY", "SELL"):
+        return False, NAN_OR_ZERO
+    if f is None or s is None or t is None:
+        return False, NAN_OR_ZERO
+    if f <= 0 or s <= 0 or t <= 0:
+        return False, NAN_OR_ZERO
+
+    if d == "BUY":
+        if not (s < f):
+            return False, SL_WRONG_SIDE_AFTER_FILL
+        if not (t > f):
+            return False, TP_WRONG_SIDE_AFTER_FILL
+    else:
+        if not (s > f):
+            return False, SL_WRONG_SIDE_AFTER_FILL
+        if not (t < f):
+            return False, TP_WRONG_SIDE_AFTER_FILL
+
+    return True, LEVEL_OK
+
+
+def reanchor_levels_to_fill(
+    direction: str,
+    signal_entry: Optional[float],
+    signal_sl: Optional[float],
+    signal_tp: Optional[float],
+    fill_price: Optional[float],
+) -> Tuple[Optional[float], Optional[float]]:
+    """Re-anchor SL/TP distances from signal entry to actual fill."""
+    d = str(direction or "").strip().upper()
+    se = _to_float(signal_entry)
+    ss = _to_float(signal_sl)
+    stp = _to_float(signal_tp)
+    fp = _to_float(fill_price)
+    if d not in ("BUY", "SELL"):
+        return None, None
+    if se is None or ss is None or stp is None or fp is None:
+        return None, None
+    if se <= 0 or ss <= 0 or stp <= 0 or fp <= 0:
+        return None, None
+
+    risk_dist = abs(se - ss)
+    reward_dist = abs(stp - se)
+    if risk_dist <= 0 or reward_dist <= 0:
+        return None, None
+
+    if d == "BUY":
+        return float(fp - risk_dist), float(fp + reward_dist)
+    return float(fp + risk_dist), float(fp - reward_dist)
 
 
 __all__ = [
@@ -239,4 +322,10 @@ __all__ = [
     "BROKER_FREEZE_LEVEL",
     "NAN_OR_ZERO",
     "SPREAD_TOO_HIGH",
+    "SL_TOO_CLOSE_FOR_SPREAD",
+    "validate_levels_relative_to_fill",
+    "reanchor_levels_to_fill",
+    "SL_WRONG_SIDE_AFTER_FILL",
+    "TP_WRONG_SIDE_AFTER_FILL",
+    "MODIFY_REJECTED_AFTER_FILL",
 ]

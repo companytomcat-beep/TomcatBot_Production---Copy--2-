@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 def setup_logging(base_dir: str, trim_log_fn: Any = None) -> str:
     """Configure logging to file with Tehran timestamps. Returns log_path."""
     from utils import TehranFormatter
+    from core.colored_logger import SignalConsoleFormatter
     logger_root = logging.getLogger()
     logger_root.setLevel(logging.INFO)
     logs_dir = os.path.join(base_dir, 'logs')
@@ -43,8 +44,12 @@ def setup_logging(base_dir: str, trim_log_fn: Any = None) -> str:
     fh = logging.FileHandler(log_path, encoding='utf-8')
     fmt = '[%(asctime)s] %(levelname)s: %(message)s'
     fh.setFormatter(TehranFormatter(fmt=fmt, datefmt='%Y-%m-%d %H:%M:%S %Z'))
+    ch = logging.StreamHandler()
+    # Keep plain message body; color is injected by formatter only for signal records.
+    ch.setFormatter(SignalConsoleFormatter(fmt=fmt))
     logger_root.handlers = []
     logger_root.addHandler(fh)
+    logger_root.addHandler(ch)
     return log_path
 
 
@@ -90,18 +95,37 @@ def restore_active_trades(state_mgr: Any) -> List[Dict[str, Any]]:
             if loaded:
                 for t in loaded:
                     try:
+                        metadata = t.get('metadata') if isinstance(t.get('metadata'), dict) else {}
+                        fill_entry = t.get('entry')
+                        signal_entry = metadata.get('signal_entry', fill_entry) if isinstance(metadata, dict) else fill_entry
+                        fill_price_open = metadata.get('fill_price_open', fill_entry) if isinstance(metadata, dict) else fill_entry
+                        restored_side = None
+                        if isinstance(metadata, dict):
+                            restored_side = metadata.get('side') or metadata.get('type')
+                        if restored_side is not None:
+                            restored_side = str(restored_side).upper()
                         ticket = t.get('ticket')
                         ticket_val = None
                         try:
                             ticket_val = int(ticket)
                         except (TypeError, ValueError):
                             ticket_val = ticket
+                        inferred_side = 'SELL'
+                        try:
+                            if fill_entry is not None and t.get('tp') is not None and float(t.get('tp')) > float(fill_entry):
+                                inferred_side = 'BUY'
+                        except Exception:
+                            inferred_side = 'SELL'
                         pos = {
                             'symbol': t.get('symbol'),
-                            'type': 'BUY' if (t.get('entry') and t.get('tp') and float(t.get('tp')) > float(t.get('entry'))) else 'SELL',
-                            'entry': t.get('entry'),
+                            'type': restored_side if restored_side in ('BUY', 'SELL') else inferred_side,
+                            'entry': fill_entry,
+                            'entry_price': fill_entry,
+                            'signal_entry': signal_entry,
+                            'fill_price_open': fill_price_open,
                             'sl': t.get('sl'),
                             'tp': t.get('tp'),
+                            'initial_sl': metadata.get('initial_sl') if isinstance(metadata, dict) else None,
                             'signal_id': None,
                             'tg_msg_id': None,
                             'position_ticket': ticket_val,
@@ -232,7 +256,14 @@ def setup_shutdown_handlers(
                         'volume': t.get('volume'),
                         'reason': str(t.get('reason', '')),
                         'status': 'open',
-                        'metadata': {'partial_taken': t.get('partial_taken', False)},
+                        'metadata': {
+                            'partial_taken': t.get('partial_taken', False),
+                            'signal_entry': t.get('signal_entry'),
+                            'fill_price_open': t.get('fill_price_open') or t.get('entry_price') or t.get('entry'),
+                            'entry_price': t.get('entry_price') or t.get('entry'),
+                            'initial_sl': t.get('initial_sl'),
+                            'type': t.get('type'),
+                        },
                         'partial_taken': 1 if t.get('partial_taken') else 0,
                         'opened_at': t.get('timestamp') or datetime.now(__import__('datetime').timezone.utc).isoformat()
                     })

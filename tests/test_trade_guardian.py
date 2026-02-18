@@ -103,3 +103,23 @@ def test_partial_not_marked_when_close_returns_unsuccessful():
     out = manage_open_positions(positions, df, partial_rr=0.5, engine=UnsuccessfulEngine())
     assert len(out) == 1
     assert out[0]['partial_taken'] is False
+
+
+def test_break_even_uses_fill_entry_price_when_available():
+    recs = [
+        {'open': 1.0005, 'high': 1.0010, 'low': 0.9995, 'close': 1.0008},
+        {'open': 1.0008, 'high': 1.0032, 'low': 1.0006, 'close': 1.0030},
+    ]
+    df = pd.DataFrame(recs)
+    positions = [{
+        'symbol': 'TEST',
+        'type': 'buy',
+        'entry': 1.0000,          # signal entry (legacy)
+        'entry_price': 1.0010,    # broker fill price (canonical)
+        'sl': 0.9990,
+        'tp': 1.0050,
+        'position_ticket': 101,
+    }]
+    out = manage_open_positions(positions, df, be_enabled=True, be_trigger_rr=1.0, trailing_enabled=False)
+    assert len(out) == 1
+    assert round(float(out[0]['sl']), 6) == round(1.0010, 6)
