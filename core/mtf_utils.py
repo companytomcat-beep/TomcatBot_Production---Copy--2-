@@ -534,6 +534,20 @@ def _resolve_signal_row_idx(sig: Any, df_entry: Optional[pd.DataFrame]) -> Optio
     if df_entry is None or not isinstance(df_entry, pd.DataFrame) or df_entry.empty:
         return None
 
+    # Explicit index-based lookup (most reliable when signal carries decision bar index).
+    try:
+        raw_idx = (
+            getattr(sig, "signal_idx", None)
+            or getattr(sig, "bar_index", None)
+            or getattr(sig, "decision_idx", None)
+        )
+        if raw_idx is not None:
+            idx = int(raw_idx)
+            if 0 <= idx < len(df_entry):
+                return idx
+    except (TypeError, ValueError, AttributeError):
+        pass
+
     # Time-based lookup (preferred if signal carries timestamp).
     try:
         signal_time = getattr(sig, "signal_time", None) or getattr(sig, "entry_time", None) or getattr(sig, "time", None)
@@ -544,7 +558,7 @@ def _resolve_signal_row_idx(sig: Any, df_entry: Optional[pd.DataFrame]) -> Optio
                 valid = series_t <= t
                 if bool(valid.any()):
                     return int(series_t[valid].index[-1])
-    except Exception:
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
         pass
 
     # Price-based lookup using entry/close proximity.
@@ -564,12 +578,12 @@ def _resolve_signal_row_idx(sig: Any, df_entry: Optional[pd.DataFrame]) -> Optio
                     return int(near.index[-1])
                 else:
                     return int(diffs.idxmin())
-    except Exception:
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
         pass
 
     try:
         return int(len(df_entry) - 1)
-    except Exception:
+    except (TypeError, ValueError):
         return None
 
 

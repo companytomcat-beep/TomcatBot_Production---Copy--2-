@@ -16,6 +16,7 @@ BROKER_FREEZE_LEVEL = "BROKER_FREEZE_LEVEL"
 NAN_OR_ZERO = "NAN_OR_ZERO"
 SPREAD_TOO_HIGH = "SPREAD_TOO_HIGH"
 SL_TOO_CLOSE_FOR_SPREAD = "SL_TOO_CLOSE_FOR_SPREAD"
+SPREAD_FLOOR_ADJUSTED = "SPREAD_FLOOR_ADJUSTED"
 SL_WRONG_SIDE_AFTER_FILL = "SL_WRONG_SIDE_AFTER_FILL"
 TP_WRONG_SIDE_AFTER_FILL = "TP_WRONG_SIDE_AFTER_FILL"
 MODIFY_REJECTED_AFTER_FILL = "MODIFY_REJECTED_AFTER_FILL"
@@ -229,7 +230,9 @@ def validate_levels(
     # Spread-aware floor: reject trades where SL is too tight relative to spread.
     sl_spread_ratio = _to_float(min_sl_spread_ratio)
     if sl_spread_ratio is not None and sl_spread_ratio > 0 and sp is not None and sp > 0:
-        if sl_dist < (sp * sl_spread_ratio):
+        required_sl_dist = float(sp * sl_spread_ratio)
+        eps = max(abs(required_sl_dist) * 1e-9, 1e-12)
+        if (sl_dist + eps) < required_sl_dist:
             return False, SL_TOO_CLOSE_FOR_SPREAD, ns, nt
 
     frz = _to_float(freeze_level)
@@ -274,6 +277,66 @@ def validate_levels_relative_to_fill(
             return False, TP_WRONG_SIDE_AFTER_FILL
 
     return True, LEVEL_OK
+
+
+def widen_levels_for_spread_floor(
+    *,
+    direction: str,
+    entry_price: float,
+    sl: float,
+    tp: float,
+    spread: Optional[float],
+    min_sl_spread_ratio: Optional[float],
+    tick_size: Optional[float] = None,
+) -> Tuple[Optional[float], Optional[float], str]:
+    """Widen SL/TP so SL distance satisfies spread floor, preserving original RR.
+
+    Returns: (adjusted_sl, adjusted_tp, reason_code)
+    """
+    d = str(direction or "").strip().upper()
+    e = _to_float(entry_price)
+    s = _to_float(sl)
+    t = _to_float(tp)
+    sp = _to_float(spread)
+    ratio = _to_float(min_sl_spread_ratio)
+    if d not in ("BUY", "SELL"):
+        return None, None, NAN_OR_ZERO
+    if e is None or s is None or t is None:
+        return None, None, NAN_OR_ZERO
+    if sp is None or sp <= 0:
+        return None, None, NAN_OR_ZERO
+    if ratio is None or ratio <= 0:
+        return None, None, NAN_OR_ZERO
+
+    if d == "BUY":
+        sl_dist = float(e - s)
+        tp_dist = float(t - e)
+    else:
+        sl_dist = float(s - e)
+        tp_dist = float(e - t)
+    if sl_dist <= 0 or tp_dist <= 0:
+        return None, None, NAN_OR_ZERO
+
+    required_sl_dist = float(sp * ratio)
+    if sl_dist >= required_sl_dist:
+        return float(s), float(t), LEVEL_OK
+
+    rr = float(tp_dist / sl_dist) if sl_dist > 0 else 0.0
+    if rr <= 0 or not math.isfinite(rr):
+        return None, None, NAN_OR_ZERO
+
+    new_sl_dist = float(required_sl_dist)
+    new_tp_dist = float(new_sl_dist * rr)
+    if d == "BUY":
+        new_sl = float(e - new_sl_dist)
+        new_tp = float(e + new_tp_dist)
+    else:
+        new_sl = float(e + new_sl_dist)
+        new_tp = float(e - new_tp_dist)
+
+    new_sl = _normalize_price(new_sl, tick_size)
+    new_tp = _normalize_price(new_tp, tick_size)
+    return new_sl, new_tp, SPREAD_FLOOR_ADJUSTED
 
 
 def reanchor_levels_to_fill(
@@ -323,6 +386,8 @@ __all__ = [
     "NAN_OR_ZERO",
     "SPREAD_TOO_HIGH",
     "SL_TOO_CLOSE_FOR_SPREAD",
+    "SPREAD_FLOOR_ADJUSTED",
+    "widen_levels_for_spread_floor",
     "validate_levels_relative_to_fill",
     "reanchor_levels_to_fill",
     "SL_WRONG_SIDE_AFTER_FILL",

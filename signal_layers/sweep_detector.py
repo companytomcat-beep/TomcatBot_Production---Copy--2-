@@ -178,6 +178,7 @@ def collect_sweep_candidates(
     tolerance: float = 0.0,
     lookback_bars: int = 120,
     max_candidates: int = 16,
+    decision_min_idx: Optional[int] = None,
     sweep_func=None,
 ) -> Dict[str, Any]:
     """Collect causal sweep candidates against EQ pools + swing points.
@@ -295,6 +296,12 @@ def collect_sweep_candidates(
     anchors = list(dedup.values())
     out["counters"]["anchors_total"] = len(anchors)
 
+    min_decision_idx: Optional[int]
+    try:
+        min_decision_idx = int(decision_min_idx) if decision_min_idx is not None else None
+    except Exception:
+        min_decision_idx = None
+
     for a in anchors:
         if len(out["candidates"]) >= int(max_candidates):
             _rej("MAX_CANDIDATES_REACHED")
@@ -310,6 +317,9 @@ def collect_sweep_candidates(
             continue
 
         found = False
+        any_sweep_found = False
+        stale_rejected = False
+        selected_candidate: Optional[Dict[str, Any]] = None
         for i in range(start, n):
             try:
                 sw = checker(df, price, dkey, i, tolerance=tol)
@@ -317,6 +327,7 @@ def collect_sweep_candidates(
                 sw = checker(df, price, dkey, i)
             if not bool(sw.get("swept", False)):
                 continue
+            any_sweep_found = True
             ret_idx = sw.get("return_idx")
             try:
                 ret_idx_i = int(ret_idx if ret_idx is not None else i)
@@ -339,29 +350,69 @@ def collect_sweep_candidates(
                     t_val = df["time"].iat[ret_idx_i]
             except Exception:
                 t_val = None
-            out["candidates"].append(
-                {
-                    "time": t_val,
-                    "sweep_idx": int(i),
-                    "return_idx": int(ret_idx_i),
-                    "decision_idx": int(ret_idx_i),
-                    "direction": dkey,
-                    "swept_level_price": float(price),
-                    "distance_to_level": float(dist),
-                    "volume_confirmed": bool(sw.get("volume_confirmed", False)),
-                    "divergence": bool(sw.get("divergence", False)),
-                    "divergence_score": float(sw.get("divergence_score", 0.0) or 0.0),
-                    "price_ratio": float(sw.get("price_ratio", 0.0) or 0.0),
-                    "volume_ratio": float(sw.get("volume_ratio", 0.0) or 0.0),
-                    "formed_idx": int(formed_idx) if formed_idx is not None else None,
-                    "source": str(a.get("source") or "UNKNOWN"),
-                }
+            cand = {
+                "time": t_val,
+                "sweep_idx": int(i),
+                "return_idx": int(ret_idx_i),
+                "decision_idx": int(ret_idx_i),
+                "direction": dkey,
+                "swept_level_price": float(price),
+                "distance_to_level": float(dist),
+                "volume_confirmed": bool(sw.get("volume_confirmed", False)),
+                "divergence": bool(sw.get("divergence", False)),
+                "divergence_score": float(sw.get("divergence_score", 0.0) or 0.0),
+                "price_ratio": float(sw.get("price_ratio", 0.0) or 0.0),
+                "volume_ratio": float(sw.get("volume_ratio", 0.0) or 0.0),
+                "formed_idx": int(formed_idx) if formed_idx is not None else None,
+                "source": str(a.get("source") or "UNKNOWN"),
+            }
+
+            # Backward-compatible mode: keep earliest valid sweep per anchor.
+            if min_decision_idx is None:
+                selected_candidate = cand
+                found = True
+                break
+
+            # Freshness-aware mode: only keep decision bars inside recent window and
+            # choose the newest candidate per anchor (closest to current bar).
+            if int(cand["decision_idx"]) < int(min_decision_idx):
+                if not stale_rejected:
+                    _rej("STALE_SWEEP_CANDIDATE")
+                    stale_rejected = True
+                continue
+
+            if selected_candidate is None:
+                selected_candidate = cand
+                found = True
+                continue
+
+            cur_rank = (
+                int(bool(cand.get("volume_confirmed", False))),
+                int(bool(cand.get("divergence", False))),
+                int(cand["decision_idx"]),
+                -float(cand.get("distance_to_level", 0.0) or 0.0),
             )
+            best_rank = (
+                int(bool(selected_candidate.get("volume_confirmed", False))),
+                int(bool(selected_candidate.get("divergence", False))),
+                int(selected_candidate["decision_idx"]),
+                -float(selected_candidate.get("distance_to_level", 0.0) or 0.0),
+            )
+            if cur_rank > best_rank:
+                selected_candidate = cand
             found = True
-            break
+
+        if selected_candidate is not None:
+            out["candidates"].append(selected_candidate)
+            if len(out["candidates"]) >= int(max_candidates):
+                continue
 
         if not found:
-            _rej("NO_SWEEP_AFTER_FORMATION")
+            if any_sweep_found and min_decision_idx is not None:
+                if not stale_rejected:
+                    _rej("STALE_SWEEP_CANDIDATE")
+            else:
+                _rej("NO_SWEEP_AFTER_FORMATION")
 
     out["counters"]["sweep_candidates_found"] = len(out["candidates"])
     return out

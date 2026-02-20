@@ -31,15 +31,22 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from core import config_loader
-from core.mtf_utils import attach_trend_state, compute_entry_structure_df, filter_signals_by_trend
+from core.mtf_utils import (
+    attach_trend_state,
+    compute_entry_structure_df,
+    compute_required_mtf_bar_counts,
+    filter_signals_by_trend,
+)
 from core.order_validation import (
     MODIFY_REJECTED_AFTER_FILL,
+    SPREAD_FLOOR_ADJUSTED,
     pip_size_for_symbol,
     resolve_max_spread_points,
     reanchor_levels_to_fill,
     spread_price_to_points,
     validate_levels,
     validate_levels_relative_to_fill,
+    widen_levels_for_spread_floor,
 )
 from core.position_sizing import (
     MIN_VOLUME_EXCEEDS_RISK_CAP,
@@ -87,6 +94,22 @@ TIMEFRAME_MAP = {
     "D1": mt5.TIMEFRAME_D1,
 }
 
+COLLISION_POLICY_SL_FIRST = "SL_FIRST"
+COLLISION_POLICY_TP_FIRST = "TP_FIRST"
+COLLISION_POLICY_OPEN_DISTANCE = "OPEN_DISTANCE"
+COLLISION_POLICIES = {
+    COLLISION_POLICY_SL_FIRST,
+    COLLISION_POLICY_TP_FIRST,
+    COLLISION_POLICY_OPEN_DISTANCE,
+}
+
+
+def _normalize_collision_policy(value: Any) -> str:
+    raw = str(value or "").strip().upper()
+    if raw in COLLISION_POLICIES:
+        return raw
+    return COLLISION_POLICY_SL_FIRST
+
 
 @dataclass
 class PendingOrder:
@@ -105,10 +128,44 @@ class PendingOrder:
     setup_level_bucket: int
 
 
+def _coerce_positive_float(value: Any, default: float = 0.0) -> float:
+    try:
+        v = float(value)
+        if not math.isfinite(v):
+            return float(default)
+        return float(v)
+    except Exception:
+        return float(default)
+
+
+def _normalize_symbol_cost_map(raw: Any) -> Dict[str, float]:
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, float] = {}
+    for k, v in raw.items():
+        try:
+            sym = str(k or "").strip().upper()
+            if not sym:
+                continue
+            fv = float(v)
+            if not math.isfinite(fv):
+                continue
+            out[sym] = float(fv)
+        except Exception:
+            continue
+    return out
+
+
 class BacktestBroker:
     """In-memory broker simulator for backtest execution and accounting."""
 
-    def __init__(self, symbol_info: Dict[str, Dict[str, Any]], initial_balance: float):
+    def __init__(
+        self,
+        symbol_info: Dict[str, Dict[str, Any]],
+        initial_balance: float,
+        cost_cfg: Optional[Dict[str, Any]] = None,
+        collision_policy: str = COLLISION_POLICY_SL_FIRST,
+    ):
         self.symbol_info = symbol_info
         self.initial_balance = float(initial_balance)
         self.balance = float(initial_balance)
@@ -123,6 +180,151 @@ class BacktestBroker:
         self._context_high: Optional[float] = None
         self._context_low: Optional[float] = None
         self.max_open_positions_observed = 0
+        self._collision_policy = _normalize_collision_policy(collision_policy)
+        self._collision_resolved_counts = {"SL": 0, "TP": 0}
+        ccfg = dict(cost_cfg or {})
+        self._commission_per_lot_per_side = _coerce_positive_float(
+            ccfg.get("commission_per_lot_per_side"), 0.0
+        )
+        self._commission_per_lot_per_side_by_symbol = _normalize_symbol_cost_map(
+            ccfg.get("commission_per_lot_per_side_by_symbol")
+        )
+        self._slippage_points = _coerce_positive_float(ccfg.get("slippage_points"), 0.0)
+        self._slippage_points_by_symbol = _normalize_symbol_cost_map(
+            ccfg.get("slippage_points_by_symbol")
+        )
+        self._swap_per_lot_per_day_buy = _coerce_positive_float(
+            ccfg.get("swap_per_lot_per_day_buy"), 0.0
+        )
+        self._swap_per_lot_per_day_sell = _coerce_positive_float(
+            ccfg.get("swap_per_lot_per_day_sell"), 0.0
+        )
+        self._swap_per_lot_per_day_buy_by_symbol = _normalize_symbol_cost_map(
+            ccfg.get("swap_per_lot_per_day_buy_by_symbol")
+        )
+        self._swap_per_lot_per_day_sell_by_symbol = _normalize_symbol_cost_map(
+            ccfg.get("swap_per_lot_per_day_sell_by_symbol")
+        )
+
+    @property
+    def collision_policy(self) -> str:
+        return str(self._collision_policy)
+
+    @property
+    def collision_resolved_to_sl(self) -> int:
+        return int(self._collision_resolved_counts.get("SL", 0))
+
+    @property
+    def collision_resolved_to_tp(self) -> int:
+        return int(self._collision_resolved_counts.get("TP", 0))
+
+    def _resolve_collision_exit(
+        self,
+        *,
+        side: str,
+        sl: Optional[float],
+        tp: Optional[float],
+        close: float,
+        bar_open: Optional[float],
+    ) -> Tuple[float, str]:
+        sl_val = float(sl) if sl is not None else None
+        tp_val = float(tp) if tp is not None else None
+        if sl_val is None and tp_val is None:
+            return float(close), "sl_and_tp_hit_no_levels"
+
+        policy = self._collision_policy
+        chosen: Optional[str] = None
+        reason = "sl_and_tp_hit_sl_first"
+
+        if policy == COLLISION_POLICY_TP_FIRST and tp_val is not None:
+            chosen = "TP"
+            reason = "sl_and_tp_hit_tp_first"
+        elif policy == COLLISION_POLICY_OPEN_DISTANCE and sl_val is not None and tp_val is not None:
+            if bar_open is None:
+                chosen = "SL"
+                reason = "sl_and_tp_hit_open_distance_ambiguous_sl_first"
+            else:
+                d_sl = abs(float(bar_open) - float(sl_val))
+                d_tp = abs(float(tp_val) - float(bar_open))
+                if abs(d_sl - d_tp) <= 1e-12:
+                    chosen = "SL"
+                    reason = "sl_and_tp_hit_open_distance_ambiguous_sl_first"
+                elif d_tp < d_sl:
+                    chosen = "TP"
+                    reason = "sl_and_tp_hit_open_distance_tp"
+                else:
+                    chosen = "SL"
+                    reason = "sl_and_tp_hit_open_distance_sl"
+
+        if chosen is None:
+            if sl_val is not None:
+                chosen = "SL"
+                reason = "sl_and_tp_hit_sl_first"
+            elif tp_val is not None:
+                chosen = "TP"
+                reason = "sl_and_tp_hit_tp_fallback"
+            else:
+                chosen = "SL"
+                reason = "sl_and_tp_hit_sl_first"
+
+        self._collision_resolved_counts[chosen] = int(self._collision_resolved_counts.get(chosen, 0)) + 1
+        if chosen == "TP":
+            return float(tp_val if tp_val is not None else close), reason
+        return float(sl_val if sl_val is not None else close), reason
+
+    def _symbol_cost(self, symbol: str, default_value: float, overrides: Dict[str, float]) -> float:
+        sym = str(symbol or "").strip().upper()
+        if sym in overrides:
+            return float(overrides[sym])
+        return float(default_value)
+
+    def _value_per_point_per_lot(self, symbol: str) -> float:
+        info = self.symbol_info.get(symbol, {})
+        tick_value = info.get("tick_value")
+        tick_size = info.get("tick_size") or info.get("point")
+        point = info.get("point")
+        try:
+            tv = float(tick_value)
+            ts = float(tick_size)
+            pt = float(point)
+            if ts > 0 and pt > 0 and math.isfinite(tv):
+                return float(tv * (pt / ts))
+        except Exception:
+            pass
+        return 0.0
+
+    def _slippage_cost(self, symbol: str, volume: float) -> float:
+        points = self._symbol_cost(symbol, self._slippage_points, self._slippage_points_by_symbol)
+        if points <= 0:
+            return 0.0
+        vpp = self._value_per_point_per_lot(symbol)
+        if vpp <= 0:
+            return 0.0
+        return float(points * vpp * max(0.0, float(volume)))
+
+    def _commission_cost(self, symbol: str, volume: float) -> float:
+        per_lot = self._symbol_cost(
+            symbol,
+            self._commission_per_lot_per_side,
+            self._commission_per_lot_per_side_by_symbol,
+        )
+        if per_lot <= 0:
+            return 0.0
+        return float(per_lot * max(0.0, float(volume)))
+
+    def _swap_per_lot_per_day(self, symbol: str, side: str) -> float:
+        s = str(side or "").strip().upper()
+        if s == "BUY":
+            return self._symbol_cost(
+                symbol,
+                self._swap_per_lot_per_day_buy,
+                self._swap_per_lot_per_day_buy_by_symbol,
+            )
+        return self._symbol_cost(
+            symbol,
+            self._swap_per_lot_per_day_sell,
+            self._swap_per_lot_per_day_sell_by_symbol,
+        )
 
     def get_account_balance(self) -> float:
         return float(self.balance)
@@ -273,6 +475,11 @@ class BacktestBroker:
         self._ticket_seq += 1
         balance_before = float(self.balance)
         risk_amount = balance_before * (float(risk_percent) / 100.0)
+        commission_entry = self._commission_cost(symbol, float(volume))
+        slippage_entry_cost = self._slippage_cost(symbol, float(volume))
+        entry_cost_total = float(commission_entry + slippage_entry_cost)
+        if entry_cost_total > 0:
+            self.balance = float(self.balance) - float(entry_cost_total)
         pos = {
             "ticket": ticket,
             "symbol": symbol,
@@ -291,6 +498,9 @@ class BacktestBroker:
             "risk_percent": float(risk_percent),
             "risk_amount_at_entry": float(risk_amount),
             "balance_before_entry": balance_before,
+            "commission_entry_total": float(commission_entry),
+            "slippage_entry_total": float(slippage_entry_cost),
+            "entry_cost_total": float(entry_cost_total),
             "sltp_modifications": 0,
             "trail_updates_count": 0,
             "be_updates_count": 0,
@@ -354,7 +564,20 @@ class BacktestBroker:
             exit_price=close_price,
             volume=close_vol,
         )
-        self.balance = float(self.balance) + float(pnl)
+        gross_pnl = float(pnl)
+        close_commission = self._commission_cost(str(pos.get("symbol") or ""), close_vol)
+        close_slippage_cost = self._slippage_cost(str(pos.get("symbol") or ""), close_vol)
+        entry_time = pos.get("entry_time")
+        days_held = 0
+        if isinstance(entry_time, datetime) and isinstance(when, datetime):
+            try:
+                days_held = max(0, (when.date() - entry_time.date()).days)
+            except Exception:
+                days_held = 0
+        swap_per_lot = self._swap_per_lot_per_day(str(pos.get("symbol") or ""), str(pos.get("type") or ""))
+        swap_cost = float(swap_per_lot * float(close_vol) * float(days_held))
+        net_close_pnl = float(gross_pnl - close_commission - close_slippage_cost - swap_cost)
+        self.balance = float(self.balance) + float(net_close_pnl)
 
         close_reason = reason
         if close_reason is None:
@@ -363,7 +586,11 @@ class BacktestBroker:
             "time": when,
             "price": close_price,
             "volume": close_vol,
-            "pnl": pnl,
+            "gross_pnl": gross_pnl,
+            "commission": float(close_commission),
+            "slippage_cost": float(close_slippage_cost),
+            "swap_cost": float(swap_cost),
+            "pnl": float(net_close_pnl),
             "reason": close_reason,
             "bar_index": bar_index,
         }
@@ -373,11 +600,25 @@ class BacktestBroker:
         if pos["volume_open"] > 1e-12:
             pos["partial_taken"] = True
             pos["partial_events"].append(dict(evt))
-            return {"success": True, "partial": True, "ticket": key, "closed_volume": close_vol, "pnl": pnl}
+            return {
+                "success": True,
+                "partial": True,
+                "ticket": key,
+                "closed_volume": close_vol,
+                "gross_pnl": gross_pnl,
+                "pnl": float(net_close_pnl),
+            }
 
         all_events = list(pos.get("close_events", []))
         volume_closed_total = sum(float(e.get("volume", 0.0)) for e in all_events)
-        pnl_total = sum(float(e.get("pnl", 0.0)) for e in all_events)
+        gross_pnl_total = sum(float(e.get("gross_pnl", e.get("pnl", 0.0)) or 0.0) for e in all_events)
+        close_commission_total = sum(float(e.get("commission", 0.0) or 0.0) for e in all_events)
+        close_slippage_total = sum(float(e.get("slippage_cost", 0.0) or 0.0) for e in all_events)
+        swap_total = sum(float(e.get("swap_cost", 0.0) or 0.0) for e in all_events)
+        commission_total = float(pos.get("commission_entry_total", 0.0) or 0.0) + close_commission_total
+        slippage_total = float(pos.get("slippage_entry_total", 0.0) or 0.0) + close_slippage_total
+        total_costs = float(commission_total + slippage_total + swap_total)
+        pnl_total = float(gross_pnl_total - total_costs)
         exit_event = all_events[-1] if all_events else evt
         entry_time = pos.get("entry_time")
         exit_time = exit_event.get("time")
@@ -409,6 +650,10 @@ class BacktestBroker:
             "balance_after_close": float(self.balance),
             "volume_initial": float(pos.get("volume_initial", 0.0) or 0.0),
             "volume_closed_total": float(volume_closed_total),
+            "commission_total": float(commission_total),
+            "slippage_total": float(slippage_total),
+            "swap_total": float(swap_total),
+            "total_costs": float(total_costs),
             "partial_events_count": int(len(pos.get("partial_events", []))),
             "partial_events": pos.get("partial_events", []),
             "close_events": all_events,
@@ -418,7 +663,7 @@ class BacktestBroker:
             "breakeven_applied": bool(pos.get("breakeven_applied", False)),
             "last_sl_update_reason": pos.get("last_sl_update_reason"),
             "confidence_score": float(pos.get("confidence_score", 0.0) or 0.0),
-            "gross_pnl": float(pnl_total),
+            "gross_pnl": float(gross_pnl_total),
             "net_pnl": float(pnl_total),
             "exit_reason": str(exit_event.get("reason")),
             "duration_hours": float(duration_hours),
@@ -430,7 +675,7 @@ class BacktestBroker:
             "rr_realized": float(rr_realized) if rr_realized is not None else None,
         }
         reason_norm = str(exit_event.get("reason") or "").strip().lower()
-        collision_detected = reason_norm == "sl_and_tp_hit_sl_first"
+        collision_detected = reason_norm.startswith("sl_and_tp_hit_")
         context_matches_trade = bool(self._context_symbol == pos.get("symbol") and self._context_time == exit_time)
         candle_high = self._context_high if context_matches_trade else None
         candle_low = self._context_low if context_matches_trade else None
@@ -456,9 +701,17 @@ class BacktestBroker:
         )
         self.closed_trades.append(final)
         self.open_positions.pop(key, None)
-        return {"success": True, "partial": False, "ticket": key, "closed_volume": close_vol, "pnl": pnl}
+        return {
+            "success": True,
+            "partial": False,
+            "ticket": key,
+            "closed_volume": close_vol,
+            "gross_pnl": float(gross_pnl_total),
+            "pnl": float(pnl_total),
+        }
 
     def process_bar(self, symbol: str, bar: pd.Series, bar_time: datetime, bar_index: int) -> None:
+        open_price = float(bar["open"])
         high = float(bar["high"])
         low = float(bar["low"])
         close = float(bar["close"])
@@ -505,8 +758,13 @@ class BacktestBroker:
             if not sl_hit and not tp_hit:
                 continue
             if sl_hit and tp_hit:
-                exit_price = float(sl) if sl is not None else close
-                reason = "sl_and_tp_hit_sl_first"
+                exit_price, reason = self._resolve_collision_exit(
+                    side=side,
+                    sl=sl,
+                    tp=tp,
+                    close=close,
+                    bar_open=open_price,
+                )
             elif sl_hit:
                 exit_price = float(sl) if sl is not None else close
                 reason = "stop_loss"
@@ -815,12 +1073,35 @@ def _fetch_historical_data(
     return data, sym_info
 
 
+def _timeframe_to_minutes(timeframe: str) -> int:
+    tf = str(timeframe or "").strip().upper()
+    return {
+        "M1": 1,
+        "M5": 5,
+        "M15": 15,
+        "M30": 30,
+        "H1": 60,
+        "H4": 240,
+        "D1": 1440,
+    }.get(tf, 15)
+
+
+def _prefetch_start(start_utc: datetime, timeframe: str, required_bars: int) -> datetime:
+    bars = max(0, int(required_bars))
+    if bars <= 0:
+        return start_utc
+    tf_minutes = max(1, _timeframe_to_minutes(timeframe))
+    delta = timedelta(minutes=(bars * tf_minutes))
+    return start_utc - delta
+
+
 def _build_symbol_frames(
     symbols: List[str],
     tf_cfg: Dict[str, Any],
     start_utc: datetime,
     end_utc: datetime,
     output_data_dir: str,
+    full_cfg: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], str]:
     """Fetch symbol data for legacy single-TF mode or MTF mode.
 
@@ -834,12 +1115,14 @@ def _build_symbol_frames(
     confirm_tf = str(tf_cfg.get("confirm_tf") or "H1").upper()
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
     entry_tf = str(tf_cfg.get("entry_tf") or "M15").upper()
+    bars_required = compute_required_mtf_bar_counts(full_cfg or {})
 
     if not mtf_enabled:
+        trend_prefetch_start = _prefetch_start(start_utc, trend_tf, int(bars_required.get("trend", 0) or 0))
         data_map, sym_info = _fetch_historical_data(
             symbols=symbols,
             timeframe=trend_tf,
-            start_utc=start_utc,
+            start_utc=trend_prefetch_start,
             end_utc=end_utc,
             output_data_dir=output_data_dir,
         )
@@ -857,6 +1140,7 @@ def _build_symbol_frames(
                 "df_trend": df,
                 "df_confirm": None,
                 "df_entry": df,
+                "bars_required": bars_required,
             }
         return symbol_frames, sym_info, trend_tf
 
@@ -869,10 +1153,17 @@ def _build_symbol_frames(
     tf_data: Dict[str, Dict[str, pd.DataFrame]] = {}
     merged_info: Dict[str, Dict[str, Any]] = {}
     for tf in unique_timeframes:
+        if tf == trend_tf:
+            required_for_tf = int(bars_required.get("trend", 0) or 0)
+        elif confirm_enabled and tf == confirm_tf:
+            required_for_tf = int(bars_required.get("confirm", 0) or 0)
+        else:
+            required_for_tf = int(bars_required.get("entry", 0) or 0)
+        prefetch_start = _prefetch_start(start_utc, tf, required_for_tf)
         data_map, sym_info = _fetch_historical_data(
             symbols=symbols,
             timeframe=tf,
-            start_utc=start_utc,
+            start_utc=prefetch_start,
             end_utc=end_utc,
             output_data_dir=output_data_dir,
         )
@@ -909,6 +1200,7 @@ def _build_symbol_frames(
             "df_trend": df_trend,
             "df_confirm": df_confirm,
             "df_entry": df_entry_aligned,
+            "bars_required": bars_required,
         }
 
     return symbol_frames, merged_info, entry_tf
@@ -960,12 +1252,191 @@ def _streaks(pnls: List[float]) -> Dict[str, int]:
     return {"max_consecutive_wins": max_win, "max_consecutive_losses": max_loss}
 
 
+def _compute_trade_metrics_for_slice(trades_df: pd.DataFrame) -> Dict[str, Any]:
+    if trades_df is None or trades_df.empty:
+        return {
+            "total_trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "breakeven": 0,
+            "win_rate_pct": 0.0,
+            "net_profit": 0.0,
+            "gross_profit": 0.0,
+            "gross_loss": 0.0,
+            "profit_factor": None,
+            "expectancy_per_trade": 0.0,
+            "max_drawdown_abs": 0.0,
+            "max_drawdown_pct": 0.0,
+        }
+
+    closed = trades_df.copy()
+    closed["net_pnl"] = pd.to_numeric(closed.get("net_pnl"), errors="coerce").fillna(0.0)
+    if "exit_time" in closed.columns:
+        closed["exit_time"] = pd.to_datetime(closed["exit_time"], utc=True, errors="coerce")
+        closed = closed.sort_values("exit_time").reset_index(drop=True)
+
+    total = int(len(closed))
+    wins = int((closed["net_pnl"] > 0).sum())
+    losses = int((closed["net_pnl"] < 0).sum())
+    breakeven = int((closed["net_pnl"] == 0).sum())
+    gross_profit = float(closed.loc[closed["net_pnl"] > 0, "net_pnl"].sum())
+    gross_loss = float(closed.loc[closed["net_pnl"] < 0, "net_pnl"].sum())
+    net_profit = float(closed["net_pnl"].sum())
+    profit_factor = (gross_profit / abs(gross_loss)) if gross_loss < 0 else None
+    win_rate = (wins / total * 100.0) if total else 0.0
+    expectancy = (net_profit / total) if total else 0.0
+
+    pnl_curve = closed["net_pnl"].cumsum() if total else pd.Series([], dtype=float)
+    if total:
+        peak = pnl_curve.cummax()
+        dd = pnl_curve - peak
+        dd_pct = dd / peak.replace(0, pd.NA)
+        max_dd_abs = abs(float(dd.min()))
+        dd_pct_min = dd_pct.min()
+        max_dd_pct = abs(float(dd_pct_min)) * 100.0 if pd.notna(dd_pct_min) else 0.0
+    else:
+        max_dd_abs = 0.0
+        max_dd_pct = 0.0
+
+    return {
+        "total_trades": total,
+        "wins": wins,
+        "losses": losses,
+        "breakeven": breakeven,
+        "win_rate_pct": win_rate,
+        "net_profit": net_profit,
+        "gross_profit": gross_profit,
+        "gross_loss": gross_loss,
+        "profit_factor": profit_factor,
+        "expectancy_per_trade": expectancy,
+        "max_drawdown_abs": max_dd_abs,
+        "max_drawdown_pct": max_dd_pct,
+    }
+
+
+def _compute_temporal_validation(
+    trades_df: pd.DataFrame,
+    oos_ratio: float,
+    walk_forward_folds: int,
+) -> Dict[str, Any]:
+    result: Dict[str, Any] = {
+        "oos_ratio": float(oos_ratio),
+        "walk_forward_folds": int(walk_forward_folds),
+        "oos": {
+            "enabled": False,
+            "split_time_utc": None,
+            "in_sample": _compute_trade_metrics_for_slice(pd.DataFrame()),
+            "out_of_sample": _compute_trade_metrics_for_slice(pd.DataFrame()),
+        },
+        "walk_forward": {
+            "enabled": False,
+            "folds": [],
+            "summary": {
+                "fold_count": 0,
+                "mean_test_profit_factor": None,
+                "median_test_profit_factor": None,
+                "mean_test_expectancy": 0.0,
+                "total_test_trades": 0,
+            },
+        },
+    }
+    if trades_df is None or trades_df.empty or "exit_time" not in trades_df.columns:
+        return result
+
+    closed = trades_df.copy()
+    closed["exit_time"] = pd.to_datetime(closed["exit_time"], utc=True, errors="coerce")
+    closed = closed.dropna(subset=["exit_time"]).sort_values("exit_time").reset_index(drop=True)
+    if closed.empty:
+        return result
+
+    start_time = closed["exit_time"].iloc[0]
+    end_time = closed["exit_time"].iloc[-1]
+    if not isinstance(start_time, pd.Timestamp) or not isinstance(end_time, pd.Timestamp):
+        return result
+    if end_time <= start_time:
+        return result
+
+    oos_ratio_safe = float(min(max(float(oos_ratio), 0.0), 0.95))
+    if oos_ratio_safe > 0.0:
+        split_time = start_time + ((end_time - start_time) * float(1.0 - oos_ratio_safe))
+        in_sample = closed[closed["exit_time"] <= split_time].copy()
+        out_sample = closed[closed["exit_time"] > split_time].copy()
+        result["oos"] = {
+            "enabled": True,
+            "split_time_utc": _to_iso(split_time.to_pydatetime()),
+            "in_sample": _compute_trade_metrics_for_slice(in_sample),
+            "out_of_sample": _compute_trade_metrics_for_slice(out_sample),
+        }
+
+    folds_safe = max(0, int(walk_forward_folds))
+    if folds_safe >= 2:
+        boundaries = [start_time + ((end_time - start_time) * (i / folds_safe)) for i in range(0, folds_safe + 1)]
+        fold_rows: List[Dict[str, Any]] = []
+        test_pf_values: List[float] = []
+        test_expectancy_values: List[float] = []
+        total_test_trades = 0
+        for i in range(1, len(boundaries)):
+            test_start = boundaries[i - 1]
+            test_end = boundaries[i]
+            train_df = closed[closed["exit_time"] < test_start].copy()
+            if i == len(boundaries) - 1:
+                test_df = closed[(closed["exit_time"] >= test_start) & (closed["exit_time"] <= test_end)].copy()
+            else:
+                test_df = closed[(closed["exit_time"] >= test_start) & (closed["exit_time"] < test_end)].copy()
+            train_metrics = _compute_trade_metrics_for_slice(train_df)
+            test_metrics = _compute_trade_metrics_for_slice(test_df)
+            fold_row = {
+                "fold": i,
+                "train_start_utc": _to_iso(start_time.to_pydatetime()),
+                "train_end_utc": _to_iso(test_start.to_pydatetime()),
+                "test_start_utc": _to_iso(test_start.to_pydatetime()),
+                "test_end_utc": _to_iso(test_end.to_pydatetime()),
+                "train_trades": int(train_metrics["total_trades"]),
+                "test_trades": int(test_metrics["total_trades"]),
+                "train_profit_factor": train_metrics["profit_factor"],
+                "test_profit_factor": test_metrics["profit_factor"],
+                "train_win_rate_pct": train_metrics["win_rate_pct"],
+                "test_win_rate_pct": test_metrics["win_rate_pct"],
+                "train_expectancy": train_metrics["expectancy_per_trade"],
+                "test_expectancy": test_metrics["expectancy_per_trade"],
+                "train_net_profit": train_metrics["net_profit"],
+                "test_net_profit": test_metrics["net_profit"],
+                "test_max_drawdown_pct": test_metrics["max_drawdown_pct"],
+            }
+            fold_rows.append(fold_row)
+            total_test_trades += int(test_metrics["total_trades"])
+            pf = test_metrics["profit_factor"]
+            if pf is not None and math.isfinite(float(pf)):
+                test_pf_values.append(float(pf))
+            test_expectancy_values.append(float(test_metrics["expectancy_per_trade"]))
+
+        mean_pf = (sum(test_pf_values) / len(test_pf_values)) if test_pf_values else None
+        median_pf = None
+        if test_pf_values:
+            pf_ser = pd.Series(test_pf_values, dtype=float)
+            median_pf = float(pf_ser.median())
+        mean_expectancy = (sum(test_expectancy_values) / len(test_expectancy_values)) if test_expectancy_values else 0.0
+        result["walk_forward"] = {
+            "enabled": True,
+            "folds": fold_rows,
+            "summary": {
+                "fold_count": int(len(fold_rows)),
+                "mean_test_profit_factor": float(mean_pf) if mean_pf is not None else None,
+                "median_test_profit_factor": float(median_pf) if median_pf is not None else None,
+                "mean_test_expectancy": float(mean_expectancy),
+                "total_test_trades": int(total_test_trades),
+            },
+        }
+    return result
+
+
 def _build_report(
     trades_df: pd.DataFrame,
     equity_curve_df: pd.DataFrame,
     cfg: Dict[str, Any],
     runtime_stats: Dict[str, Any],
     run_meta: Dict[str, Any],
+    temporal_validation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if trades_df is None:
         trades_df = pd.DataFrame()
@@ -985,6 +1456,11 @@ def _build_report(
     avg_loss = float(closed.loc[closed["net_pnl"] < 0, "net_pnl"].mean()) if losses else 0.0
     expectancy = avg_trade
     rr_mean = float(closed["rr_realized"].dropna().mean()) if total and "rr_realized" in closed.columns else 0.0
+    total_commission = float(closed["commission_total"].sum()) if total and "commission_total" in closed.columns else 0.0
+    total_slippage = float(closed["slippage_total"].sum()) if total and "slippage_total" in closed.columns else 0.0
+    total_swap = float(closed["swap_total"].sum()) if total and "swap_total" in closed.columns else 0.0
+    total_costs = float(closed["total_costs"].sum()) if total and "total_costs" in closed.columns else (total_commission + total_slippage + total_swap)
+    gross_before_costs = float(closed["gross_pnl"].sum()) if total and "gross_pnl" in closed.columns else net_profit + total_costs
 
     durations = closed["duration_hours"].astype(float) if total else pd.Series([], dtype=float)
     duration_stats = {
@@ -1052,7 +1528,14 @@ def _build_report(
     exits_due_to_be = 0
     exits_due_to_trailing = 0
     if total and "exit_reason" in closed.columns:
-        sl_like = closed["exit_reason"].astype(str).isin({"stop_loss", "sl_and_tp_hit_sl_first"})
+        exit_reason_lc = closed["exit_reason"].astype(str).str.lower()
+        sl_like = (
+            exit_reason_lc.eq("stop_loss")
+            | exit_reason_lc.eq("sl_and_tp_hit_sl_first")
+            | exit_reason_lc.eq("sl_and_tp_hit_open_distance_sl")
+            | exit_reason_lc.eq("sl_and_tp_hit_open_distance_ambiguous_sl_first")
+            | exit_reason_lc.eq("sl_and_tp_hit_tp_fallback")
+        )
         trail_col = closed["trail_updates_count"].astype(int) if "trail_updates_count" in closed.columns else pd.Series([0] * total)
         be_col = closed["breakeven_applied"].astype(bool) if "breakeven_applied" in closed.columns else pd.Series([False] * total)
         be_updates_col = closed["be_updates_count"].astype(int) if "be_updates_count" in closed.columns else pd.Series([0] * total)
@@ -1106,17 +1589,29 @@ def _build_report(
         "avg_win": avg_win,
         "avg_loss": avg_loss,
         "avg_rr_realized": rr_mean,
+        "gross_before_costs": gross_before_costs,
+        "total_costs": total_costs,
+        "total_commission": total_commission,
+        "total_slippage": total_slippage,
+        "total_swap": total_swap,
+        "collision_resolution_policy": str(
+            runtime_stats.get("collision_resolution_policy", run_meta.get("collision_resolution_policy", COLLISION_POLICY_SL_FIRST))
+        ),
+        "collision_resolved_to_sl": int(runtime_stats.get("collision_resolved_to_sl", 0) or 0),
+        "collision_resolved_to_tp": int(runtime_stats.get("collision_resolved_to_tp", 0) or 0),
     }
 
     report = {
         "run_metadata": run_meta,
         "summary": summary,
+        "temporal_validation": temporal_validation or {},
         "drawdown": drawdown_stats,
         "durations": duration_stats,
         "streaks": streak_stats,
         "risk_controls": risk_section,
         "management": management,
         "runtime_flow_stats": runtime_stats,
+        "orders_auto_adjusted_spread_floor": int(runtime_stats.get("orders_auto_adjusted_spread_floor", 0) or 0),
         "duplicate_signal_blocks_dedup": int(runtime_stats.get("duplicate_signal_blocks_dedup", 0) or 0),
         "setups_invalidated_count": int(runtime_stats.get("setups_invalidated_count", 0) or 0),
         "invalidation_reasons": dict(runtime_stats.get("invalidation_reasons", {}) or {}),
@@ -1133,6 +1628,24 @@ def _build_report(
         "liquidity_fallback_used_count": int(runtime_stats.get("liquidity_fallback_used_count", 0) or 0),
         "liquidity_fallback_blocked_count": int(runtime_stats.get("liquidity_fallback_blocked_count", 0) or 0),
         "liquidity_fallback_reasons": dict(runtime_stats.get("liquidity_fallback_reasons", {}) or {}),
+        "local_structure_gate_applied_count": int(runtime_stats.get("local_structure_gate_applied_count", 0) or 0),
+        "local_structure_gate_bypassed_due_to_mtf_count": int(
+            runtime_stats.get("local_structure_gate_bypassed_due_to_mtf_count", 0) or 0
+        ),
+        "local_score_gate_soft_pass_count": int(runtime_stats.get("local_score_gate_soft_pass_count", 0) or 0),
+        "local_score_gate_reject_count": int(runtime_stats.get("local_score_gate_reject_count", 0) or 0),
+        "local_score_gate_soft_gap_block_count": int(
+            runtime_stats.get("local_score_gate_soft_gap_block_count", 0) or 0
+        ),
+        "local_score_gate_soft_context_block_count": int(
+            runtime_stats.get("local_score_gate_soft_context_block_count", 0) or 0
+        ),
+        "local_score_dynamic_threshold_applied_count": int(
+            runtime_stats.get("local_score_dynamic_threshold_applied_count", 0) or 0
+        ),
+        "local_score_dynamic_threshold_regime_counts": dict(
+            runtime_stats.get("local_score_dynamic_threshold_regime_counts", {}) or {}
+        ),
         "exceptions_caught_count": int(runtime_stats.get("exceptions_caught_count", 0) or 0),
         "exceptions_by_location": dict(runtime_stats.get("exceptions_by_location", {}) or {}),
         "invalid_levels_reasons": dict(runtime_stats.get("invalid_levels_reasons", {}) or {}),
@@ -1147,6 +1660,11 @@ def _build_report(
         "time_mgmt_close_count": int(runtime_stats.get("time_mgmt_close_count", 0) or 0),
         "time_mgmt_close_reasons": dict(runtime_stats.get("time_mgmt_close_reasons", {}) or {}),
         "time_mgmt_protected_count": int(runtime_stats.get("time_mgmt_protected_count", 0) or 0),
+        "collision_resolution_policy": str(
+            runtime_stats.get("collision_resolution_policy", run_meta.get("collision_resolution_policy", COLLISION_POLICY_SL_FIRST))
+        ),
+        "collision_resolved_to_sl": int(runtime_stats.get("collision_resolved_to_sl", 0) or 0),
+        "collision_resolved_to_tp": int(runtime_stats.get("collision_resolved_to_tp", 0) or 0),
         "post_fill_reanchor_count": int(runtime_stats.get("post_fill_reanchor_count", 0) or 0),
         "post_fill_invalid_levels_count": int(runtime_stats.get("post_fill_invalid_levels_count", 0) or 0),
         "post_fill_modify_attempts": int(runtime_stats.get("post_fill_modify_attempts", 0) or 0),
@@ -1171,6 +1689,10 @@ def _serialize_trade_rows(trades: List[Dict[str, Any]]) -> pd.DataFrame:
                     "time": _to_iso(e.get("time")),
                     "price": e.get("price"),
                     "volume": e.get("volume"),
+                    "gross_pnl": e.get("gross_pnl"),
+                    "commission": e.get("commission"),
+                    "slippage_cost": e.get("slippage_cost"),
+                    "swap_cost": e.get("swap_cost"),
                     "pnl": e.get("pnl"),
                     "reason": e.get("reason"),
                     "bar_index": e.get("bar_index"),
@@ -1185,6 +1707,10 @@ def _serialize_trade_rows(trades: List[Dict[str, Any]]) -> pd.DataFrame:
                     "time": _to_iso(e.get("time")),
                     "price": e.get("price"),
                     "volume": e.get("volume"),
+                    "gross_pnl": e.get("gross_pnl"),
+                    "commission": e.get("commission"),
+                    "slippage_cost": e.get("slippage_cost"),
+                    "swap_cost": e.get("swap_cost"),
                     "pnl": e.get("pnl"),
                     "reason": e.get("reason"),
                     "bar_index": e.get("bar_index"),
@@ -1246,6 +1772,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             start_utc=start_utc,
             end_utc=end_utc,
             output_data_dir=raw_data_dir,
+            full_cfg=cfg,
         )
         if not symbol_frames:
             raise RuntimeError("No historical data fetched. Check symbols/connection.")
@@ -1255,23 +1782,34 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             raise RuntimeError("No symbols with usable historical data.")
 
         initial_balance = float(args.initial_balance) if args.initial_balance is not None else (account_balance if account_balance > 0 else 10000.0)
-        broker = BacktestBroker(symbol_info=sym_info, initial_balance=initial_balance)
 
         risk_percent = _resolve_risk_percent(cfg)
         max_open_trades = _resolve_max_open_trades(cfg)
+        risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
+        cost_cfg = {
+            "commission_per_lot_per_side": risk_cfg.get("commission_per_lot_per_side", 0.0),
+            "commission_per_lot_per_side_by_symbol": risk_cfg.get("commission_per_lot_per_side_by_symbol", {}),
+            "slippage_points": risk_cfg.get("slippage_points", 0.0),
+            "slippage_points_by_symbol": risk_cfg.get("slippage_points_by_symbol", {}),
+            "swap_per_lot_per_day_buy": risk_cfg.get("swap_per_lot_per_day_buy", 0.0),
+            "swap_per_lot_per_day_sell": risk_cfg.get("swap_per_lot_per_day_sell", 0.0),
+            "swap_per_lot_per_day_buy_by_symbol": risk_cfg.get("swap_per_lot_per_day_buy_by_symbol", {}),
+            "swap_per_lot_per_day_sell_by_symbol": risk_cfg.get("swap_per_lot_per_day_sell_by_symbol", {}),
+        }
         try:
-            risk_cfg = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
             max_lot_cap_cfg = float(risk_cfg.get("max_lot_cap", 1.0))
             min_volume_policy_cfg = str(risk_cfg.get("min_volume_policy", "REJECT")).strip().upper()
             max_risk_mult_rounding_cfg = float(risk_cfg.get("max_risk_multiplier_when_rounding", 1.2))
             max_spread_cfg = float(risk_cfg.get("max_spread", 0.0))
             min_sl_spread_ratio_cfg = float(risk_cfg.get("min_sl_spread_ratio", 0.0))
+            auto_adjust_sl_for_spread_cfg = bool(risk_cfg.get("auto_adjust_sl_for_spread", False))
         except Exception:
             max_lot_cap_cfg = 1.0
             min_volume_policy_cfg = "REJECT"
             max_risk_mult_rounding_cfg = 1.2
             max_spread_cfg = 0.0
             min_sl_spread_ratio_cfg = 0.0
+            auto_adjust_sl_for_spread_cfg = False
         execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
         trail_atr_multiplier = float(execution_cfg.get("trail_atr_multiplier", 0.2))
         atr_window = int(execution_cfg.get("atr_window", 14))
@@ -1312,6 +1850,31 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         signal_log_level = level_from_name(logging_cfg.get("signal_detect_log_min_level", "DEBUG"), default=logging.DEBUG)
         if signal_log_enabled:
             install_signal_console_coloring()
+        backtest_cfg = cfg.get("backtest", {}) if isinstance(cfg, dict) else {}
+        if not isinstance(backtest_cfg, dict):
+            backtest_cfg = {}
+        oos_ratio_cfg = backtest_cfg.get("oos_ratio", 0.3)
+        wf_folds_cfg = backtest_cfg.get("walk_forward_folds", 4)
+        collision_policy_cfg = backtest_cfg.get("collision_resolution_policy", COLLISION_POLICY_SL_FIRST)
+        try:
+            oos_ratio = float(args.oos_ratio) if args.oos_ratio is not None else float(oos_ratio_cfg)
+        except Exception:
+            oos_ratio = 0.3
+        try:
+            walk_forward_folds = int(args.walk_forward_folds) if args.walk_forward_folds is not None else int(wf_folds_cfg)
+        except Exception:
+            walk_forward_folds = 4
+        collision_policy = _normalize_collision_policy(
+            args.collision_policy if getattr(args, "collision_policy", None) is not None else collision_policy_cfg
+        )
+        oos_ratio = float(min(max(oos_ratio, 0.0), 0.95))
+        walk_forward_folds = max(0, int(walk_forward_folds))
+        broker = BacktestBroker(
+            symbol_info=sym_info,
+            initial_balance=initial_balance,
+            cost_cfg=cost_cfg,
+            collision_policy=collision_policy,
+        )
 
         time_index: Dict[datetime, List[Tuple[str, int]]] = {}
         for symbol in symbols:
@@ -1321,7 +1884,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 if py_t.tzinfo is None:
                     py_t = py_t.replace(tzinfo=timezone.utc)
                 time_index.setdefault(py_t, []).append((symbol, idx))
-        timeline = sorted(time_index.keys())
+        timeline_all = sorted(time_index.keys())
+        timeline = [t for t in timeline_all if t >= start_utc]
+        if not timeline:
+            # Synthetic/unit-test fixtures may not overlap requested period; keep
+            # historical timeline to preserve deterministic test behavior.
+            timeline = list(timeline_all)
         if not timeline:
             raise RuntimeError("Timeline is empty after loading historical data.")
 
@@ -1344,6 +1912,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "orders_executed": 0,
             "orders_skipped_invalid_levels": 0,
             "orders_skipped_risk_calc": 0,
+            "orders_auto_adjusted_spread_floor": 0,
             "invalid_levels_reasons": {},
             "risk_calc_reasons": {},
             "sizing_roundups_count": 0,
@@ -1353,6 +1922,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "orders_skipped_no_next_bar": 0,
             "setups_invalidated_count": 0,
             "invalidation_reasons": {},
+            "collision_resolution_policy": str(collision_policy),
+            "collision_resolved_to_sl": 0,
+            "collision_resolved_to_tp": 0,
             "spread_rejects_count": 0,
             "spread_rejects_by_symbol": {},
             "news_filter_unavailable_count": 0,
@@ -1366,6 +1938,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "liquidity_fallback_used_count": 0,
             "liquidity_fallback_blocked_count": 0,
             "liquidity_fallback_reasons": {},
+            "local_structure_gate_applied_count": 0,
+            "local_structure_gate_bypassed_due_to_mtf_count": 0,
+            "local_score_gate_soft_pass_count": 0,
+            "local_score_gate_reject_count": 0,
+            "local_score_gate_soft_gap_block_count": 0,
+            "local_score_gate_soft_context_block_count": 0,
+            "local_score_dynamic_threshold_applied_count": 0,
+            "local_score_dynamic_threshold_regime_counts": {},
             "exceptions_caught_count": 0,
             "exceptions_by_location": {},
             "sweep_candidates_found": 0,
@@ -1525,29 +2105,85 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
                     )
                     if not is_levels_ok:
-                        runtime_stats["orders_skipped_invalid_levels"] += 1
-                        hist = runtime_stats.get("invalid_levels_reasons", {})
-                        hist[str(levels_reason)] = int(hist.get(str(levels_reason), 0)) + 1
-                        runtime_stats["invalid_levels_reasons"] = hist
-                        if signal_log_enabled:
-                            emit_signal_event(
-                                logging.getLogger(__name__),
-                                level=signal_log_level,
-                                event="SIGNAL_REJECTED",
-                                symbol=symbol,
+                        if (
+                            auto_adjust_sl_for_spread_cfg
+                            and str(levels_reason) == "SL_TOO_CLOSE_FOR_SPREAD"
+                            and min_sl_spread_ratio_cfg > 0
+                        ):
+                            adj_sl, adj_tp, _ = widen_levels_for_spread_floor(
                                 direction=side,
-                                message=(
-                                    f"event=SIGNAL_REJECTED | symbol={symbol} | direction={side} | "
-                                    f"tf={primary_timeframe} | reason=INVALID_LEVELS_{levels_reason}"
-                                ),
-                                extra={"signal_reason": f"INVALID_LEVELS_{levels_reason}", "signal_tf": str(primary_timeframe)},
+                                entry_price=float(open_price),
+                                sl=float(sl),
+                                tp=float(tp),
+                                spread=spread_price,
+                                min_sl_spread_ratio=min_sl_spread_ratio_cfg,
+                                tick_size=tick_size,
                             )
-                        if str(levels_reason) == "SPREAD_TOO_HIGH":
-                            runtime_stats["spread_rejects_count"] = int(runtime_stats.get("spread_rejects_count", 0)) + 1
-                            sp_hist = runtime_stats.get("spread_rejects_by_symbol", {})
-                            sp_hist[str(symbol)] = int(sp_hist.get(str(symbol), 0)) + 1
-                            runtime_stats["spread_rejects_by_symbol"] = sp_hist
-                        continue
+                            if adj_sl is not None and adj_tp is not None:
+                                adj_ok, adj_reason, adj_norm_sl, adj_norm_tp = validate_levels(
+                                    symbol=symbol,
+                                    direction=side,
+                                    entry_price=open_price,
+                                    sl=float(adj_sl),
+                                    tp=float(adj_tp),
+                                    spread=spread_price,
+                                    spread_points=spread_points,
+                                    tick_size=tick_size,
+                                    min_stop_distance=min_stop_distance,
+                                    freeze_level=freeze_level_price,
+                                    max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                                    max_spread_points=max_spread_points_cfg,
+                                    min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                                )
+                                if adj_ok:
+                                    is_levels_ok = True
+                                    levels_reason = SPREAD_FLOOR_ADJUSTED
+                                    norm_sl = adj_norm_sl if adj_norm_sl is not None else float(adj_sl)
+                                    norm_tp = adj_norm_tp if adj_norm_tp is not None else float(adj_tp)
+                                    runtime_stats["orders_auto_adjusted_spread_floor"] = int(
+                                        runtime_stats.get("orders_auto_adjusted_spread_floor", 0) or 0
+                                    ) + 1
+                                    reason_codes.append(SPREAD_FLOOR_ADJUSTED)
+                                    broker.management_events.append(
+                                        {
+                                            "time": _to_iso(bar_time),
+                                            "symbol": symbol,
+                                            "event": "LEVELS_SPREAD_FLOOR_ADJUSTED",
+                                            "event_type": "LEVELS_SPREAD_FLOOR_ADJUSTED",
+                                            "reason_code": SPREAD_FLOOR_ADJUSTED,
+                                            "direction": side,
+                                            "signal_entry": float(order.signal_entry),
+                                            "fill_price_open": float(open_price),
+                                            "sl": float(norm_sl),
+                                            "tp": float(norm_tp),
+                                        }
+                                    )
+                                else:
+                                    levels_reason = str(adj_reason)
+                        if not is_levels_ok:
+                            runtime_stats["orders_skipped_invalid_levels"] += 1
+                            hist = runtime_stats.get("invalid_levels_reasons", {})
+                            hist[str(levels_reason)] = int(hist.get(str(levels_reason), 0)) + 1
+                            runtime_stats["invalid_levels_reasons"] = hist
+                            if signal_log_enabled:
+                                emit_signal_event(
+                                    logging.getLogger(__name__),
+                                    level=signal_log_level,
+                                    event="SIGNAL_REJECTED",
+                                    symbol=symbol,
+                                    direction=side,
+                                    message=(
+                                        f"event=SIGNAL_REJECTED | symbol={symbol} | direction={side} | "
+                                        f"tf={primary_timeframe} | reason=INVALID_LEVELS_{levels_reason}"
+                                    ),
+                                    extra={"signal_reason": f"INVALID_LEVELS_{levels_reason}", "signal_tf": str(primary_timeframe)},
+                                )
+                            if str(levels_reason) == "SPREAD_TOO_HIGH":
+                                runtime_stats["spread_rejects_count"] = int(runtime_stats.get("spread_rejects_count", 0)) + 1
+                                sp_hist = runtime_stats.get("spread_rejects_by_symbol", {})
+                                sp_hist[str(symbol)] = int(sp_hist.get(str(symbol), 0)) + 1
+                                runtime_stats["spread_rejects_by_symbol"] = sp_hist
+                            continue
                     sl = float(norm_sl) if norm_sl is not None else sl
                     tp = float(norm_tp) if norm_tp is not None else tp
                     side_ok, side_reason = validate_levels_relative_to_fill(side, open_price, sl, tp)
@@ -2088,6 +2724,46 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         timeframe=str(bundle.get("entry_tf") or primary_timeframe),
                         recoverable=True,
                     )
+                try:
+                    sg_diag = getattr(signal_generator_mod, "LAST_STRATEGY_GATE_DIAGNOSTICS", {}) or {}
+                    if isinstance(sg_diag, dict):
+                        if bool(sg_diag.get("local_structure_gate_applied", False)):
+                            runtime_stats["local_structure_gate_applied_count"] = int(
+                                runtime_stats.get("local_structure_gate_applied_count", 0)
+                            ) + 1
+                        if bool(sg_diag.get("local_structure_gate_bypassed_due_to_mtf", False)):
+                            runtime_stats["local_structure_gate_bypassed_due_to_mtf_count"] = int(
+                                runtime_stats.get("local_structure_gate_bypassed_due_to_mtf_count", 0)
+                            ) + 1
+                        runtime_stats["local_score_gate_soft_pass_count"] = int(
+                            runtime_stats.get("local_score_gate_soft_pass_count", 0)
+                        ) + int(sg_diag.get("local_score_gate_soft_pass_count", 0) or 0)
+                        runtime_stats["local_score_gate_reject_count"] = int(
+                            runtime_stats.get("local_score_gate_reject_count", 0)
+                        ) + int(sg_diag.get("local_score_gate_reject_count", 0) or 0)
+                        runtime_stats["local_score_gate_soft_gap_block_count"] = int(
+                            runtime_stats.get("local_score_gate_soft_gap_block_count", 0)
+                        ) + int(sg_diag.get("local_score_gate_soft_gap_block_count", 0) or 0)
+                        runtime_stats["local_score_gate_soft_context_block_count"] = int(
+                            runtime_stats.get("local_score_gate_soft_context_block_count", 0)
+                        ) + int(sg_diag.get("local_score_gate_soft_context_block_count", 0) or 0)
+                        if bool(sg_diag.get("local_score_dynamic_threshold_enabled", False)):
+                            runtime_stats["local_score_dynamic_threshold_applied_count"] = int(
+                                runtime_stats.get("local_score_dynamic_threshold_applied_count", 0)
+                            ) + 1
+                            rg = str(sg_diag.get("local_score_threshold_regime", "UNKNOWN")).upper()
+                            rg_hist = runtime_stats.get("local_score_dynamic_threshold_regime_counts", {})
+                            rg_hist[rg] = int(rg_hist.get(rg, 0)) + 1
+                            runtime_stats["local_score_dynamic_threshold_regime_counts"] = rg_hist
+                except Exception:
+                    record_exception(
+                        "backtest.run_backtest.run_backtest",
+                        operation="aggregate_strategy_gate_diagnostics",
+                        logger=logging.getLogger(__name__),
+                        symbol=symbol,
+                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
+                        recoverable=True,
+                    )
                 signals = filter_signals_by_trend(signals, hist, mtf_enabled=mtf_enabled)
                 entry_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
                 atr_for_dedup = atr_from_frame(hist, period=atr_window)
@@ -2235,6 +2911,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         runtime_stats["collision_loss_possible_rate"] = float(
             collision_summary.get("collision_loss_possible_rate", 0.0) or 0.0
         )
+        runtime_stats["collision_resolved_to_sl"] = int(broker.collision_resolved_to_sl)
+        runtime_stats["collision_resolved_to_tp"] = int(broker.collision_resolved_to_tp)
 
         runtime_stats["max_open_positions_observed"] = broker.max_open_positions_observed
         merge_exception_counters_into(runtime_stats)
@@ -2269,8 +2947,17 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "final_balance": float(broker.balance),
             "open_positions_end": int(len(broker.open_positions)),
             "account_balance_at_start_snapshot": float(account_balance),
+            "cost_model": cost_cfg,
+            "oos_ratio": float(oos_ratio),
+            "walk_forward_folds": int(walk_forward_folds),
+            "collision_resolution_policy": str(collision_policy),
             "output_directory": run_dir,
         }
+        temporal_validation = _compute_temporal_validation(
+            trades_df=trades_df,
+            oos_ratio=oos_ratio,
+            walk_forward_folds=walk_forward_folds,
+        )
 
         report = _build_report(
             trades_df=trades_df,
@@ -2278,6 +2965,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             cfg=cfg,
             runtime_stats=runtime_stats,
             run_meta=run_meta,
+            temporal_validation=temporal_validation,
         )
 
         trades_path = os.path.join(run_dir, "backtest_trades.csv")
@@ -2291,6 +2979,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         collision_report_path = os.path.join(run_dir, "collision_report.csv")
         collision_sensitivity_path = os.path.join(run_dir, "collision_sensitivity.csv")
         collision_sensitivity_summary_path = os.path.join(run_dir, "collision_sensitivity_summary.json")
+        oos_summary_path = os.path.join(run_dir, "out_of_sample_summary.json")
+        walk_forward_path = os.path.join(run_dir, "walk_forward_folds.csv")
         pending_path = os.path.join(run_dir, "pending_orders_remaining.json")
         audit_summary_path = os.path.join(base_dir, "docs", "trade_execution_audit_summary.md")
 
@@ -2302,6 +2992,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         pd.DataFrame(scoring_v2_monitoring_rows).to_csv(scoring_v2_monitoring_path, index=False)
         audit_df = pd.DataFrame(trade_execution_audit_rows)
         audit_df.to_csv(trade_execution_audit_path, index=False)
+        with open(oos_summary_path, "w", encoding="utf-8") as f:
+            json.dump((temporal_validation or {}).get("oos", {}), f, indent=2, ensure_ascii=False, default=str)
+        pd.DataFrame(((temporal_validation or {}).get("walk_forward", {}) or {}).get("folds", [])).to_csv(
+            walk_forward_path, index=False
+        )
         save_collision_report(collision_report_path)
         collision_sensitivity_rows: List[Dict[str, Any]] = []
         collision_sensitivity_summary: Dict[str, Any] = {}
@@ -2392,6 +3087,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 collision_sensitivity_summary_path if os.path.exists(collision_sensitivity_summary_path) else None
             ),
             "collision_sensitivity_summary": collision_sensitivity_summary,
+            "out_of_sample_summary_path": oos_summary_path,
+            "walk_forward_path": walk_forward_path,
             "summary": report.get("summary", {}),
             "run_dir": run_dir,
         }
@@ -2415,6 +3112,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--initial-balance", type=float, default=None, help="Optional initial balance override")
     parser.add_argument("--output-dir", type=str, default="", help="Output directory root (default: backtest/output)")
     parser.add_argument("--log-level", type=str, default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
+    parser.add_argument("--oos-ratio", type=float, default=None, help="Out-of-sample ratio in (0,1). Default from config.backtest.oos_ratio or 0.3")
+    parser.add_argument("--walk-forward-folds", type=int, default=None, help="Walk-forward fold count (>=2). Default from config.backtest.walk_forward_folds or 4")
+    parser.add_argument(
+        "--collision-policy",
+        type=str,
+        default=None,
+        choices=sorted(COLLISION_POLICIES),
+        help="Same-bar SL/TP collision policy. Default from config.backtest.collision_resolution_policy or SL_FIRST",
+    )
     return parser.parse_args()
 
 
@@ -2433,8 +3139,15 @@ def main() -> None:
     print(f"Collision report: {result.get('collision_report_path')}")
     print(f"Collision trades: {collision_summary.get('collision_trades', 0)}")
     print(f"Collision rate: {collision_summary.get('collision_rate', 0.0)}")
+    print(f"Collision policy: {summary.get('collision_resolution_policy')}")
+    print(f"Collision resolved to SL: {summary.get('collision_resolved_to_sl')}")
+    print(f"Collision resolved to TP: {summary.get('collision_resolved_to_tp')}")
     print(f"Collision win possible rate: {collision_summary.get('collision_win_possible_rate', 0.0)}")
     print(f"Collision loss possible rate: {collision_summary.get('collision_loss_possible_rate', 0.0)}")
+    if result.get("out_of_sample_summary_path"):
+        print(f"OOS summary: {result.get('out_of_sample_summary_path')}")
+    if result.get("walk_forward_path"):
+        print(f"Walk-forward CSV: {result.get('walk_forward_path')}")
     collision_sens = result.get("collision_sensitivity_summary", {}) or {}
     if result.get("collision_sensitivity_path") and collision_sens:
         print(f"Collision sensitivity CSV: {result.get('collision_sensitivity_path')}")

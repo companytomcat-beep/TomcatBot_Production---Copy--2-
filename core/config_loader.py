@@ -22,6 +22,19 @@ class RiskConfig(BaseModel):
     max_spread_pips: Optional[float] = None
     max_spread_points_by_symbol: Dict[str, float] = Field(default_factory=dict)
     max_spread_pips_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    # Optional spread-to-SL protection: reject entries with very tight SL vs spread.
+    min_sl_spread_ratio: float = 0.0
+    # Optional auto-correction: widen SL/TP when only spread-floor rule fails.
+    auto_adjust_sl_for_spread: bool = False
+    # Backtest execution-cost model (all optional; defaults keep historical behavior when unset).
+    commission_per_lot_per_side: float = 0.0
+    commission_per_lot_per_side_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    slippage_points: float = 0.0
+    slippage_points_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    swap_per_lot_per_day_buy: float = 0.0
+    swap_per_lot_per_day_sell: float = 0.0
+    swap_per_lot_per_day_buy_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    swap_per_lot_per_day_sell_by_symbol: Dict[str, float] = Field(default_factory=dict)
 
 
 class StrategyConfig(BaseModel):
@@ -64,6 +77,23 @@ class StrategyConfig(BaseModel):
     scoring_v2_monitoring_enabled: bool = True
     # Explicit SELL gate (must not depend on mtf_enabled).
     sell_signals_enabled: bool = False
+    # Local structure pre-gate before candidate scoring (legacy behavior).
+    local_structure_gate_enabled: bool = True
+    # If true and MTF is enabled, skip local structure pre-gate and rely on MTF trend gate.
+    local_structure_gate_skip_when_mtf_enabled: bool = False
+    # If true, local score threshold can be bypassed when context score is available.
+    # Default keeps legacy strict local threshold.
+    local_score_gate_skip_when_context_available: bool = False
+    # Soft-pass controls (active only when local_score_gate_skip_when_context_available=true).
+    local_score_soft_pass_max_gap: float = 100.0
+    local_score_soft_pass_min_context_final_score: float = 0.0
+    local_score_soft_pass_require_context_allowed: bool = True
+    # Optional dynamic local score threshold by volatility regime.
+    local_score_dynamic_threshold_enabled: bool = False
+    local_score_threshold_adjust_quiet: int = 0
+    local_score_threshold_adjust_normal: int = 0
+    local_score_threshold_adjust_volatile: int = 0
+    local_score_threshold_adjust_extreme: int = 0
     # Multi-timeframe configuration (default to legacy single-TF behavior)
     mtf_enabled: bool = False
     trend_tf: str = "H4"
@@ -85,8 +115,8 @@ class StrategyConfig(BaseModel):
     liquidity_eq_atr_multiplier: float = 0.5
     liquidity_require_equal_level: bool = True
     # Synthetic liquidity fallback behavior for missing EQ levels.
-    # LEGACY preserves historical behavior.
-    liquidity_fallback_mode: str = "LEGACY"  # LEGACY | OFF | CONSERVATIVE
+    # CONSERVATIVE is safer default; LEGACY remains available for backward testing.
+    liquidity_fallback_mode: str = "CONSERVATIVE"  # LEGACY | OFF | CONSERVATIVE
     # Optional upstream signal controls (disabled by default for legacy compatibility).
     signal_dedup_enabled: bool = False
     signal_dedup_cooldown_bars: int = 12
@@ -134,6 +164,14 @@ class LoggingConfig(BaseModel):
     signal_detect_log_even_if_rejected: bool = True
 
 
+class BacktestConfig(BaseModel):
+    # Temporal robustness checks for backtest reporting.
+    oos_ratio: float = 0.3
+    walk_forward_folds: int = 4
+    # Same-bar SL/TP collision resolution policy for backtest engine.
+    collision_resolution_policy: str = "SL_FIRST"  # SL_FIRST | TP_FIRST | OPEN_DISTANCE
+
+
 class _ConfigModel(BaseModel):
     model_config = ConfigDict(extra='allow')  # Allow extra fields like trading_sessions, secrets
     
@@ -143,6 +181,7 @@ class _ConfigModel(BaseModel):
     strategy: StrategyConfig
     execution: ExecutionConfig = ExecutionConfig()
     logging: LoggingConfig = LoggingConfig()
+    backtest: BacktestConfig = BacktestConfig()
     secrets: Dict[str, Any] = Field(default_factory=dict)  # Optional: secrets from config.yaml (MT5, Telegram, etc.)
     trading_sessions: Dict[str, Any] = Field(default_factory=dict)  # Optional: trading session overrides
 
@@ -250,5 +289,6 @@ __all__ = [
     "RiskConfig",
     "StrategyConfig",
     "LoggingConfig",
+    "BacktestConfig",
     "resolve_timeframes",
 ]

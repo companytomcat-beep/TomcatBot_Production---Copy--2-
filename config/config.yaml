@@ -13,8 +13,17 @@ risk:
   max_spread_points_by_symbol:
     XAUUSD: 70
   min_stop_points: 10
+  auto_adjust_sl_for_spread: true
   min_volume_policy: REJECT
   max_risk_multiplier_when_rounding: 1.2
+  commission_per_lot_per_side: 0.0
+  commission_per_lot_per_side_by_symbol: {}
+  slippage_points: 0.0
+  slippage_points_by_symbol: {}
+  swap_per_lot_per_day_buy: 0.0
+  swap_per_lot_per_day_sell: 0.0
+  swap_per_lot_per_day_buy_by_symbol: {}
+  swap_per_lot_per_day_sell_by_symbol: {}
 symbols:
 - XAUUSD
 - EURUSD
@@ -42,6 +51,17 @@ strategy:
   atr_window: 14
   swing_window: 5
   sell_signals_enabled: true 
+  local_structure_gate_enabled: true
+  local_structure_gate_skip_when_mtf_enabled: true
+  local_score_gate_skip_when_context_available: true
+  local_score_soft_pass_max_gap: 8
+  local_score_soft_pass_min_context_final_score: 70
+  local_score_soft_pass_require_context_allowed: true
+  local_score_dynamic_threshold_enabled: true
+  local_score_threshold_adjust_quiet: -3
+  local_score_threshold_adjust_normal: 0
+  local_score_threshold_adjust_volatile: 2
+  local_score_threshold_adjust_extreme: 4
   mtf_enabled: true
   trend_tf: H4
   confirm_tf: H1
@@ -49,7 +69,7 @@ strategy:
   entry_tf: M15
   sweep_signal_max_age_bars: 6
   entry_structure_confirm_lookback_bars: 10
-  liquidity_fallback_mode: LEGACY
+  liquidity_fallback_mode: CONSERVATIVE
   liquidity_proximity_atr_mult: 0.5
   liquidity_require_sweep: true
   liquidity_require_equal_level: true
@@ -101,6 +121,9 @@ ai:
   dxy_bias_strength: 5.0
   dxy_symbols_allowlist: []
   dxy_bias: Neutral
+  technical_score_mode: BLEND
+  technical_score_blend_alpha: 0.8
+  technical_penalty_floor_mult: 0.65
 execution:
   partial_tp_pct: 0.5
   partial_rr: 2.0
@@ -120,6 +143,10 @@ execution:
   time_mgmt_allow_loss_exit: false
   time_mgmt_max_loss_r_multiple: 0.2
   time_mgmt_min_progress_r: 0.2
+backtest:
+  oos_ratio: 0.3
+  walk_forward_folds: 4
+  collision_resolution_policy: SL_FIRST
 logging:
   signal_detect_log_enabled: false
   signal_detect_log_min_level: DEBUG

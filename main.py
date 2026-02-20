@@ -26,11 +26,13 @@ from core import config_loader
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
 from core.order_validation import (
     MODIFY_REJECTED_AFTER_FILL,
+    SPREAD_FLOOR_ADJUSTED,
     resolve_max_spread_points,
     reanchor_levels_to_fill,
     spread_price_to_points,
     validate_levels,
     validate_levels_relative_to_fill,
+    widen_levels_for_spread_floor,
 )
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
@@ -708,6 +710,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     min_sl_spread_ratio_cfg = float(risk_cfg_local.get('min_sl_spread_ratio', 0.0))
                                 except Exception:
                                     min_sl_spread_ratio_cfg = 0.0
+                                auto_adjust_sl_for_spread = bool(risk_cfg_local.get('auto_adjust_sl_for_spread', False))
                                 spread_price = info.get('spread_price')
                                 spread_points = info.get('spread_points')
                                 if spread_points is None:
@@ -752,6 +755,51 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
                                 )
                                 if not is_levels_ok:
+                                    if (
+                                        auto_adjust_sl_for_spread
+                                        and str(levels_reason) == 'SL_TOO_CLOSE_FOR_SPREAD'
+                                        and min_sl_spread_ratio_cfg > 0
+                                    ):
+                                        adj_sl, adj_tp, adj_reason = widen_levels_for_spread_floor(
+                                            direction=action,
+                                            entry_price=float(entry_val),
+                                            sl=float(sl_val),
+                                            tp=float(tp_val) if tp_val is not None else float(entry_val),
+                                            spread=spread_price,
+                                            min_sl_spread_ratio=min_sl_spread_ratio_cfg,
+                                            tick_size=tick_size,
+                                        )
+                                        if adj_sl is not None and adj_tp is not None:
+                                            adj_ok, adj_levels_reason, adj_norm_sl, adj_norm_tp = validate_levels(
+                                                symbol=symbol,
+                                                direction=action,
+                                                entry_price=float(entry_val),
+                                                sl=float(adj_sl),
+                                                tp=float(adj_tp),
+                                                spread=spread_price,
+                                                spread_points=spread_points,
+                                                tick_size=tick_size,
+                                                min_stop_distance=min_stop_distance,
+                                                freeze_level=freeze_level_price,
+                                                max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points is None or max_spread_points <= 0)) else None,
+                                                max_spread_points=max_spread_points,
+                                                min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                                            )
+                                            if adj_ok:
+                                                is_levels_ok = True
+                                                levels_reason = str(adj_reason or SPREAD_FLOOR_ADJUSTED)
+                                                norm_sl = adj_norm_sl if adj_norm_sl is not None else float(adj_sl)
+                                                norm_tp = adj_norm_tp if adj_norm_tp is not None else float(adj_tp)
+                                                logging.info(
+                                                    '[EXEC] Spread-floor adjustment applied for %s %s: reason=%s sl=%.8f tp=%.8f',
+                                                    symbol,
+                                                    action,
+                                                    levels_reason,
+                                                    float(norm_sl),
+                                                    float(norm_tp),
+                                                )
+                                            else:
+                                                levels_reason = adj_levels_reason
                                     logging.warning(
                                         '[EXEC] Level validation failed for %s %s: %s (spread_points=%s max_spread_points=%s spread_price=%s)',
                                         symbol,

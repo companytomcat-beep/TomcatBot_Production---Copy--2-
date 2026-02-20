@@ -164,3 +164,29 @@ def test_sweep_candidate_no_lookahead_stable_on_overlap():
     lhs = _freeze(out_a.get("candidates", []), len(df_a))
     rhs = _freeze(out_b.get("candidates", []), len(df_a))
     assert lhs == rhs
+
+
+def test_decision_min_idx_keeps_recent_candidate_only():
+    df = pd.DataFrame(
+        {
+            "open": [1.03, 1.02, 1.01, 1.02, 1.01, 1.005, 1.01],
+            "high": [1.04, 1.03, 1.02, 1.03, 1.02, 1.015, 1.02],
+            "low": [1.01, 1.00, 0.98, 1.00, 0.99, 0.97, 1.00],
+            "close": [1.02, 1.01, 1.005, 1.01, 1.005, 1.002, 1.01],
+            "volume": [120, 130, 220, 140, 135, 240, 150],
+            "tick_volume": [120, 130, 220, 140, 135, 240, 150],
+        }
+    )
+    out = collect_sweep_candidates(
+        df,
+        direction="bearish",
+        level_groups=[{"price": 1.0, "indices": [1]}],
+        swings=[],
+        tolerance=0.002,
+        lookback_bars=100,
+        max_candidates=8,
+        decision_min_idx=5,
+    )
+    cands = out.get("candidates", [])
+    assert cands, "Expected recent sweep candidate after min decision index filter"
+    assert int(cands[0]["decision_idx"]) >= 5

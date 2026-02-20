@@ -19,6 +19,7 @@ from ai_engine.volatility_analyzer import analyze_volatility
 from core.config_loader import config
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.scoring_v2 import ScoringV2Breakdown, assign_rank_positions, build_scoring_v2_breakdown, safe_process_scoring_v2
+from core.exception_hygiene import record_exception
 
 
 @dataclass
@@ -31,6 +32,8 @@ class Signal:
     confidence_score: float
     setup_type: str = "GENERIC"
     setup_level: Optional[float] = None
+    signal_idx: Optional[int] = None
+    signal_time: Optional[Any] = None
     scoring_v2: Optional[ScoringV2Breakdown] = None
     rank_position: Optional[int] = None
 
@@ -41,6 +44,7 @@ LAST_NEWS_FILTER_STATUS = {}
 LAST_DXY_CONTEXT_DIAGNOSTICS = {}
 LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS = {}
 LAST_SIGNAL_LOG_DIAGNOSTICS = {}
+LAST_STRATEGY_GATE_DIAGNOSTICS = {}
 LAST_SCORING_V2_SELECTION_DIAGNOSTICS = {}
 _SCORING_V2_RUNTIME_STATE: Dict[str, Dict[str, Any]] = {}
 _SCORING_V2_SELECTION_LAST_BAR: Dict[str, int] = {}
@@ -150,6 +154,18 @@ def _row_time(df: pd.DataFrame, idx: Optional[int]) -> str:
         return ""
 
 
+def _row_timestamp(df: pd.DataFrame, idx: Optional[int]) -> Optional[Any]:
+    if idx is None or idx < 0 or idx >= len(df):
+        return None
+    if 'time' not in df.columns:
+        return None
+    try:
+        ts = pd.to_datetime(df['time'].iat[int(idx)], utc=True, errors='coerce')
+    except Exception:
+        return None
+    return ts if pd.notna(ts) else None
+
+
 def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     """Orchestrate detectors and return candidate Signals.
 
@@ -216,18 +232,113 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         },
         'rows': [],
     }
+    global LAST_STRATEGY_GATE_DIAGNOSTICS
+    LAST_STRATEGY_GATE_DIAGNOSTICS = {
+        'symbol': symbol,
+        'local_structure_gate_enabled': True,
+        'local_structure_gate_skip_when_mtf_enabled': False,
+        'local_structure_gate_applied': True,
+        'local_structure_gate_bypassed_due_to_mtf': False,
+        'local_score_gate_skip_when_context_available': False,
+        'local_score_soft_pass_max_gap': 100.0,
+        'local_score_soft_pass_min_context_final_score': 0.0,
+        'local_score_soft_pass_require_context_allowed': True,
+        'local_score_dynamic_threshold_enabled': False,
+        'local_score_threshold_base': 70,
+        'local_score_threshold_effective': 70,
+        'local_score_threshold_adjust': 0,
+        'local_score_threshold_regime': 'NORMAL',
+        'local_score_gate_soft_pass_count': 0,
+        'local_score_gate_reject_count': 0,
+        'local_score_gate_soft_gap_block_count': 0,
+        'local_score_gate_soft_context_block_count': 0,
+    }
     if df is None or df.empty:
         return signals
 
     try:
         cfg = config.load() or {}
         strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
-    except Exception:
-        cfg = {}
-        strategy_cfg = {}
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="config.load",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
+        return signals
 
     # SELL gate is explicit and independent from mtf_enabled.
     sell_enabled = bool(strategy_cfg.get('sell_signals_enabled', False))
+    local_structure_gate_enabled = bool(strategy_cfg.get('local_structure_gate_enabled', True))
+    local_structure_gate_skip_when_mtf_enabled = bool(
+        strategy_cfg.get('local_structure_gate_skip_when_mtf_enabled', False)
+    )
+    local_score_gate_skip_when_context_available = bool(
+        strategy_cfg.get('local_score_gate_skip_when_context_available', False)
+    )
+    try:
+        local_score_soft_pass_max_gap = max(0.0, float(strategy_cfg.get('local_score_soft_pass_max_gap', 100.0)))
+    except (TypeError, ValueError):
+        local_score_soft_pass_max_gap = 100.0
+    try:
+        local_score_soft_pass_min_context_final_score = max(
+            0.0,
+            min(100.0, float(strategy_cfg.get('local_score_soft_pass_min_context_final_score', 0.0))),
+        )
+    except (TypeError, ValueError):
+        local_score_soft_pass_min_context_final_score = 0.0
+    local_score_soft_pass_require_context_allowed = bool(
+        strategy_cfg.get('local_score_soft_pass_require_context_allowed', True)
+    )
+    local_score_dynamic_threshold_enabled = bool(
+        strategy_cfg.get('local_score_dynamic_threshold_enabled', False)
+    )
+    try:
+        local_score_threshold_adjust_quiet = int(strategy_cfg.get('local_score_threshold_adjust_quiet', 0))
+    except (TypeError, ValueError):
+        local_score_threshold_adjust_quiet = 0
+    try:
+        local_score_threshold_adjust_normal = int(strategy_cfg.get('local_score_threshold_adjust_normal', 0))
+    except (TypeError, ValueError):
+        local_score_threshold_adjust_normal = 0
+    try:
+        local_score_threshold_adjust_volatile = int(strategy_cfg.get('local_score_threshold_adjust_volatile', 0))
+    except (TypeError, ValueError):
+        local_score_threshold_adjust_volatile = 0
+    try:
+        local_score_threshold_adjust_extreme = int(strategy_cfg.get('local_score_threshold_adjust_extreme', 0))
+    except (TypeError, ValueError):
+        local_score_threshold_adjust_extreme = 0
+    mtf_enabled_cfg = bool(strategy_cfg.get('mtf_enabled', False))
+    local_structure_gate_applied = bool(
+        local_structure_gate_enabled and not (local_structure_gate_skip_when_mtf_enabled and mtf_enabled_cfg)
+    )
+    local_structure_gate_bypassed_due_to_mtf = bool(
+        local_structure_gate_enabled and local_structure_gate_skip_when_mtf_enabled and mtf_enabled_cfg
+    )
+    LAST_STRATEGY_GATE_DIAGNOSTICS = {
+        'symbol': symbol,
+        'local_structure_gate_enabled': bool(local_structure_gate_enabled),
+        'local_structure_gate_skip_when_mtf_enabled': bool(local_structure_gate_skip_when_mtf_enabled),
+        'local_structure_gate_applied': bool(local_structure_gate_applied),
+        'local_structure_gate_bypassed_due_to_mtf': bool(local_structure_gate_bypassed_due_to_mtf),
+        'local_score_gate_skip_when_context_available': bool(local_score_gate_skip_when_context_available),
+        'local_score_soft_pass_max_gap': float(local_score_soft_pass_max_gap),
+        'local_score_soft_pass_min_context_final_score': float(local_score_soft_pass_min_context_final_score),
+        'local_score_soft_pass_require_context_allowed': bool(local_score_soft_pass_require_context_allowed),
+        'local_score_dynamic_threshold_enabled': bool(local_score_dynamic_threshold_enabled),
+        'local_score_threshold_base': 70,
+        'local_score_threshold_effective': 70,
+        'local_score_threshold_adjust': 0,
+        'local_score_threshold_regime': 'NORMAL',
+        'local_score_gate_soft_pass_count': 0,
+        'local_score_gate_reject_count': 0,
+        'local_score_gate_soft_gap_block_count': 0,
+        'local_score_gate_soft_context_block_count': 0,
+    }
     signal_log_cfg = _resolve_signal_logging_settings(cfg if isinstance(cfg, dict) else {})
     signal_log_diag = {
         'symbol': symbol,
@@ -368,55 +479,35 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             logging.exception('[%s] [SCORING_V2] failed to build breakdown', symbol)
             return None
 
-    try:
-        rr_target = float(strategy_cfg.get('rr_target', 2.0))
-    except Exception:
-        rr_target = 2.0
-    try:
-        sl_atr_buffer_mult = float(strategy_cfg.get('sl_atr_buffer_mult', 0.2))
-    except Exception:
-        sl_atr_buffer_mult = 0.2
-    try:
-        atr_window = int(strategy_cfg.get('atr_window', 14))
-    except Exception:
-        atr_window = 14
-    try:
-        sweep_anchor_lookback = max(20, int(strategy_cfg.get('sweep_anchor_lookback_bars', 60)))
-    except Exception:
-        sweep_anchor_lookback = 60
-    try:
-        sweep_max_candidates = max(1, int(strategy_cfg.get('sweep_max_candidates', 8)))
-    except Exception:
-        sweep_max_candidates = 8
-    try:
-        sweep_signal_max_age = max(1, int(strategy_cfg.get('sweep_signal_max_age_bars', 3)))
-    except Exception:
-        sweep_signal_max_age = 3
-    try:
-        liquidity_fallback_mode = str(strategy_cfg.get('liquidity_fallback_mode', 'LEGACY')).strip().upper()
-    except Exception:
-        liquidity_fallback_mode = 'LEGACY'
+    def _safe_float(value: Any, default: float) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float(default)
+
+    def _safe_int(value: Any, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return int(default)
+
+    rr_target = _safe_float(strategy_cfg.get('rr_target', 2.0), 2.0)
+    sl_atr_buffer_mult = _safe_float(strategy_cfg.get('sl_atr_buffer_mult', 0.2), 0.2)
+    atr_window = _safe_int(strategy_cfg.get('atr_window', 14), 14)
+    sweep_anchor_lookback = max(20, _safe_int(strategy_cfg.get('sweep_anchor_lookback_bars', 60), 60))
+    sweep_max_candidates = max(1, _safe_int(strategy_cfg.get('sweep_max_candidates', 8), 8))
+    sweep_signal_max_age = max(1, _safe_int(strategy_cfg.get('sweep_signal_max_age_bars', 3), 3))
+    liquidity_fallback_mode = str(strategy_cfg.get('liquidity_fallback_mode', 'CONSERVATIVE')).strip().upper()
     if liquidity_fallback_mode not in ('LEGACY', 'OFF', 'CONSERVATIVE'):
-        liquidity_fallback_mode = 'LEGACY'
-    try:
-        score_threshold = int(strategy_cfg.get('score_threshold', 60))
-    except Exception:
-        score_threshold = 60
-    score_threshold = max(0, min(100, score_threshold))
-    try:
-        news_filter_enabled = bool(strategy_cfg.get('news_filter_enabled', True))
-    except Exception:
-        news_filter_enabled = True
-    try:
-        news_filter_fail_mode = str(strategy_cfg.get('news_filter_fail_mode', 'ALLOW')).strip().upper()
-    except Exception:
-        news_filter_fail_mode = 'ALLOW'
+        liquidity_fallback_mode = 'CONSERVATIVE'
+    score_threshold_base = _safe_int(strategy_cfg.get('score_threshold', 70), 70)
+    score_threshold_base = max(0, min(100, score_threshold_base))
+    score_threshold_effective = int(score_threshold_base)
+    news_filter_enabled = bool(strategy_cfg.get('news_filter_enabled', True))
+    news_filter_fail_mode = str(strategy_cfg.get('news_filter_fail_mode', 'ALLOW')).strip().upper()
     if news_filter_fail_mode not in ('ALLOW', 'BLOCK'):
         news_filter_fail_mode = 'ALLOW'
-    try:
-        news_window_minutes = max(1, int(strategy_cfg.get('news_filter_window_minutes', 30)))
-    except Exception:
-        news_window_minutes = 30
+    news_window_minutes = max(1, _safe_int(strategy_cfg.get('news_filter_window_minutes', 30), 30))
 
     sweep_diag = {
         'buy': {'counters': {}, 'rejected_reasons': {}},
@@ -477,12 +568,51 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             has_directional_fvg = any(str(f.get('type', '')).lower() == 'bearish' for f in fvg)
         return bool(has_inducement and has_directional_fvg)
 
+    def _compute_context(
+        side: str,
+        technical_score: float,
+        inducement_swept: bool,
+        factor_scores: Dict[str, float],
+        *,
+        op_name: str,
+    ) -> Tuple[Optional[dict], float]:
+        sl_buffer_multiplier = 1.0
+        try:
+            ctx = apply_contextual_scoring(
+                technical_score,
+                symbol,
+                str(side).lower(),
+                vol_info=vol_info,
+                inducement_swept=inducement_swept,
+                factor_scores=factor_scores,
+            )
+            _capture_dxy_context(ctx)
+            sl_buffer_multiplier = float(ctx.get('sl_buffer_multiplier', 1.0) or 1.0)
+            logging.info(
+                '[%s] [AI] Contextual Scoring: final_score=%s, sl_multiplier=%.2f, allowed=%s',
+                symbol,
+                ctx.get('final_score'),
+                sl_buffer_multiplier,
+                ctx.get('allowed'),
+            )
+            return ctx, sl_buffer_multiplier
+        except Exception as exc:
+            record_exception(
+                "signal_layers.signal_generator.generate_signals",
+                operation=op_name,
+                logger=logging.getLogger(__name__),
+                symbol=str(symbol or ""),
+                recoverable=True,
+                exc=exc,
+            )
+            return None, 1.0
+
     def _build_buy_fallback_levels() -> List[dict]:
         out: List[dict] = []
         for i in range(max(0, len(df) - 8), len(df)):
             try:
                 lvl = float(df['low'].iat[i])
-            except Exception:
+            except (TypeError, ValueError, KeyError, IndexError):
                 continue
             out.append({'indices': [i], 'price': lvl * 1.01})
         return out
@@ -492,7 +622,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         for i in range(max(0, len(df) - 8), len(df)):
             try:
                 lvl = float(df['high'].iat[i])
-            except Exception:
+            except (TypeError, ValueError, KeyError, IndexError):
                 continue
             out.append({'indices': [i], 'price': lvl * 0.99})
         return out
@@ -500,8 +630,15 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     try:
         swings = identify_swings(df)
         struct = detect_structure(df, swings)
-    except Exception:
-        logging.exception('Structure analysis failed')
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="structure_analysis",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
         return signals
 
     # News filter with explicit fail-mode behavior.
@@ -528,8 +665,15 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 enabled=True,
                 fail_mode=news_filter_fail_mode,
             )
-        except Exception:
-            logging.exception('Economic calendar check failed; defaulting to fail_mode behavior')
+        except Exception as exc:
+            record_exception(
+                "signal_layers.signal_generator.generate_signals",
+                operation="evaluate_news_filter",
+                logger=logging.getLogger(__name__),
+                symbol=str(symbol or ""),
+                recoverable=True,
+                exc=exc,
+            )
             news_status = {
                 'blocked': bool(news_filter_fail_mode == 'BLOCK'),
                 'unavailable': True,
@@ -561,39 +705,109 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         return signals
 
     # time filter (can be overridden by trading_sessions.ignore_time_filters)
-    if not is_trading_allowed():
+    decision_now = _row_timestamp(df, len(df) - 1)
+    try:
+        allowed_now = is_trading_allowed(now=(decision_now.to_pydatetime() if decision_now is not None else None))
+    except TypeError:
+        # Backward-compatible fallback for tests/patches that monkeypatch without kwargs.
+        allowed_now = is_trading_allowed()
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="time_filter_check",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
+        return signals
+    if not allowed_now:
         logging.info('[%s] Outside trading sessions; skipping signal generation', symbol)
         return signals
 
     # BUY gating only; do not early-return so SELL path can run when enabled.
     buy_state_ok = True
-    if struct.get('state') != 'bullish':
-        highs_before_last = [s['price'] for s in swings if s.get('type') == 'high' and s.get('idx', 0) < (len(df) - 1)]
-        try:
-            final_close = float(df['close'].iat[-1])
-        except Exception:
-            final_close = None
-        if not highs_before_last or final_close is None or final_close <= max(highs_before_last):
-            logging.info('[%s] Market not bullish (%s) and no final-break detected; skipping buy candidate', symbol, struct.get('state'))
-            buy_state_ok = False
+    if local_structure_gate_applied:
+        if struct.get('state') != 'bullish':
+            highs_before_last = [s['price'] for s in swings if s.get('type') == 'high' and s.get('idx', 0) < (len(df) - 1)]
+            try:
+                final_close = float(df['close'].iat[-1])
+            except (TypeError, ValueError, KeyError, IndexError):
+                final_close = None
+            if not highs_before_last or final_close is None or final_close <= max(highs_before_last):
+                logging.info('[%s] Market not bullish (%s) and no final-break detected; skipping buy candidate', symbol, struct.get('state'))
+                buy_state_ok = False
+    elif struct.get('state') != 'bullish':
+        logging.info(
+            '[%s] Local structure gate bypassed (mtf=%s); continuing BUY scan despite local state=%s',
+            symbol,
+            str(mtf_enabled_cfg),
+            struct.get('state'),
+        )
 
     # Volatility info (used to adjust required thresholds / SL buffers)
     try:
         vol_info = analyze_volatility(df)
-    except Exception:
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="analyze_volatility",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
         vol_info = None
     atr_for_levels = 0.0
     try:
         if isinstance(vol_info, dict):
             atr_for_levels = float(vol_info.get('atr', 0.0) or 0.0)
-    except Exception:
+    except (TypeError, ValueError):
         atr_for_levels = 0.0
     if atr_for_levels <= 0:
         atr_for_levels = _atr_from_df(df, period=atr_window)
     logging.info('[%s] [SCAN] Volatility Regime: %s', symbol, vol_info.get('regime', 'UNKNOWN') if vol_info else 'UNKNOWN')
+    regime_for_threshold = str((vol_info or {}).get('regime', 'NORMAL')).strip().upper() if isinstance(vol_info, dict) else 'NORMAL'
+    threshold_adjust_map = {
+        'QUIET': int(local_score_threshold_adjust_quiet),
+        'NORMAL': int(local_score_threshold_adjust_normal),
+        'VOLATILE': int(local_score_threshold_adjust_volatile),
+        'EXTREME': int(local_score_threshold_adjust_extreme),
+    }
+    threshold_adjust = int(threshold_adjust_map.get(regime_for_threshold, local_score_threshold_adjust_normal))
+    if local_score_dynamic_threshold_enabled:
+        score_threshold_effective = int(max(0, min(100, int(score_threshold_base) + int(threshold_adjust))))
+    else:
+        score_threshold_effective = int(score_threshold_base)
+        threshold_adjust = 0
+    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_dynamic_threshold_enabled'] = bool(local_score_dynamic_threshold_enabled)
+    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_threshold_base'] = int(score_threshold_base)
+    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_threshold_effective'] = int(score_threshold_effective)
+    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_threshold_adjust'] = int(threshold_adjust)
+    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_threshold_regime'] = str(regime_for_threshold)
+    logging.info(
+        '[%s] [SCORE] Local threshold base=%d effective=%d regime=%s adjust=%+d dynamic=%s',
+        symbol,
+        int(score_threshold_base),
+        int(score_threshold_effective),
+        str(regime_for_threshold),
+        int(threshold_adjust),
+        str(local_score_dynamic_threshold_enabled),
+    )
 
     # find equal levels
-    eq = find_equal_levels(df, swings)
+    try:
+        eq = find_equal_levels(df, swings)
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="find_equal_levels",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
+        return signals
     eqhs = eq.get('eqh', [])
     eqls = eq.get('eql', [])
     inducements = eq.get('inducements', [])
@@ -603,7 +817,15 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     try:
         liq_prices = [g.get('price') for g in (eqhs + eqls) if g.get('price') is not None]
         fvg = gap_engine.rank_fvgs(gap_engine.detect_fvg(df), liquidity_levels=liq_prices)
-    except Exception:
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="fvg_detection_and_ranking",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
         fvg = []
     logging.info('[%s] [SCAN] Detected %d FVGs', symbol, len(fvg))
 
@@ -642,7 +864,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     sweep_tol = 0.0
     try:
         sweep_tol = float(eq.get('tolerance') or 0.0)
-    except Exception:
+    except (TypeError, ValueError, AttributeError):
         sweep_tol = 0.0
     if sweep_tol <= 0:
         sweep_tol = max(1e-8, float(atr_for_levels) * 0.05) if atr_for_levels > 0 else 1e-8
@@ -655,6 +877,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         tolerance=sweep_tol,
         lookback_bars=sweep_anchor_lookback,
         max_candidates=sweep_max_candidates,
+        decision_min_idx=max(0, len(df) - int(sweep_signal_max_age)),
         sweep_func=check_liquidity_sweep,
     )
     sweep_diag['buy'] = {
@@ -759,53 +982,106 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             pass
 
         entry_for_log = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
-        score_rejected = score < score_threshold
+        entry = float(entry_for_log)
+        factor_scores = {
+            'trend': 100.0 if struct.get('state') == 'bullish' else 50.0,
+            'volume': 100.0 if sweep_check.get('volume_confirmed') else 50.0,
+            'liquidity': float(min(100.0, max(0.0, score))),
+        }
+        score_below_threshold = score < score_threshold_effective
+        score_gap = float(score_threshold_effective - score) if score_below_threshold else 0.0
+        ctx = None
+        sl_buffer_multiplier = 1.0
+        local_score_gate_bypass = False
+        soft_gap_blocked = False
+        soft_context_blocked = False
+        if score_below_threshold and local_score_gate_skip_when_context_available:
+            if score_gap > float(local_score_soft_pass_max_gap):
+                soft_gap_blocked = True
+            else:
+                ctx, sl_buffer_multiplier = _compute_context(
+                    'buy',
+                    float(score),
+                    bool(inducement_swept),
+                    factor_scores,
+                    op_name="apply_contextual_scoring_buy_soft_gate",
+                )
+                if ctx is not None:
+                    ctx_allowed = bool(ctx.get('allowed', False))
+                    ctx_final_score = _safe_float(ctx.get('final_score', score), float(score))
+                    allow_by_allowed = (not local_score_soft_pass_require_context_allowed) or ctx_allowed
+                    allow_by_final = float(ctx_final_score) >= float(local_score_soft_pass_min_context_final_score)
+                    local_score_gate_bypass = bool(allow_by_allowed and allow_by_final)
+                    if not local_score_gate_bypass:
+                        soft_context_blocked = True
+                else:
+                    soft_context_blocked = True
+        detect_reason = None
+        if score_below_threshold:
+            if local_score_gate_bypass:
+                detect_reason = 'SCORE_BELOW_THRESHOLD_SOFT_PASS'
+            elif soft_gap_blocked:
+                detect_reason = 'SCORE_BELOW_THRESHOLD_SOFT_GAP'
+            elif soft_context_blocked:
+                detect_reason = 'SCORE_BELOW_THRESHOLD_SOFT_CONTEXT'
+            else:
+                detect_reason = 'SCORE_BELOW_THRESHOLD'
+        score_rejected = bool(score_below_threshold and not local_score_gate_bypass)
         _emit_signal_log(
             'SIGNAL_DETECTED',
             'BUY',
             bar_idx=decision_idx,
             raw_score=float(score),
             entry=entry_for_log,
-            reason='SCORE_BELOW_THRESHOLD' if score_rejected else None,
+            reason=detect_reason,
             rejected_candidate=score_rejected,
             sweep_candidate=cand,
         )
-        if score < score_threshold:
-            logging.info('[%s] [SCORE] Score %d < threshold %d; rejecting', symbol, score, score_threshold)
+        if score_below_threshold and not local_score_gate_bypass:
+            if soft_gap_blocked:
+                LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_soft_gap_block_count'] = int(
+                    LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_gap_block_count', 0)
+                ) + 1
+            if soft_context_blocked:
+                LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_soft_context_block_count'] = int(
+                    LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_context_block_count', 0)
+                ) + 1
+            LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_reject_count'] = int(
+                LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_reject_count', 0)
+            ) + 1
+            logging.info('[%s] [SCORE] Score %d < threshold %d; rejecting', symbol, score, score_threshold_effective)
             _emit_signal_log(
                 'SIGNAL_REJECTED',
                 'BUY',
                 bar_idx=decision_idx,
                 raw_score=float(score),
                 entry=entry_for_log,
-                reason='SCORE_BELOW_THRESHOLD',
+                reason=detect_reason or 'SCORE_BELOW_THRESHOLD',
                 rejected_candidate=True,
                 sweep_candidate=cand,
             )
             continue
-        logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold, score)
-
-        entry = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
-        sl_buffer_multiplier = 1.0
-        try:
-            factor_scores = {
-                'trend': 100.0 if struct.get('state') == 'bullish' else 50.0,
-                'volume': 100.0 if sweep_check.get('volume_confirmed') else 50.0,
-                'liquidity': float(min(100.0, max(0.0, score))),
-            }
-            ctx = apply_contextual_scoring(
-                score, symbol, 'buy',
-                vol_info=vol_info,
-                inducement_swept=inducement_swept,
-                factor_scores=factor_scores
+        if score_below_threshold and local_score_gate_bypass:
+            LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_soft_pass_count'] = int(
+                LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_pass_count', 0)
+            ) + 1
+            logging.info(
+                '[%s] [SCORE] Score %d < threshold %d; soft-pass enabled (context available)',
+                symbol,
+                score,
+                score_threshold_effective,
             )
-            _capture_dxy_context(ctx)
-            sl_buffer_multiplier = ctx.get('sl_buffer_multiplier', 1.0)
-            logging.info('[%s] [AI] Contextual Scoring: final_score=%s, sl_multiplier=%.2f, allowed=%s',
-                         symbol, ctx.get('final_score'), sl_buffer_multiplier, ctx.get('allowed'))
-        except Exception:
-            logging.exception('[%s] [AI] Contextual scoring failed', symbol)
-            ctx = None
+        else:
+            logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold_effective, score)
+
+        if ctx is None:
+            ctx, sl_buffer_multiplier = _compute_context(
+                'buy',
+                float(score),
+                bool(inducement_swept),
+                factor_scores,
+                op_name="apply_contextual_scoring_buy",
+            )
         levels = _build_buy_levels(
             df=df,
             entry=entry,
@@ -868,6 +1144,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                         confidence_score=ctx.get('final_score', score),
                         setup_type='LIQUIDITY_SWEEP',
                         setup_level=float(level_price),
+                        signal_idx=int(decision_idx),
+                        signal_time=_row_timestamp(df, decision_idx),
                         scoring_v2=breakdown_buy,
                     )
                 )
@@ -906,6 +1184,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                         confidence_score=score,
                         setup_type='LIQUIDITY_SWEEP',
                         setup_level=float(level_price),
+                        signal_idx=int(decision_idx),
+                        signal_time=_row_timestamp(df, decision_idx),
                         scoring_v2=breakdown_buy,
                     )
                 )
@@ -913,15 +1193,23 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     # SELL candidate path (symmetric to BUY), controlled by explicit sell_signals_enabled.
     if sell_enabled:
         sell_state_ok = True
-        if struct.get('state') != 'bearish':
-            lows_before_last = [s['price'] for s in swings if s.get('type') == 'low' and s.get('idx', 0) < (len(df) - 1)]
-            try:
-                final_close = float(df['close'].iat[-1])
-            except Exception:
-                final_close = None
-            if not lows_before_last or final_close is None or final_close >= min(lows_before_last):
-                logging.info('[%s] Market not bearish (%s) and no final-break detected; skipping sell candidate', symbol, struct.get('state'))
-                sell_state_ok = False
+        if local_structure_gate_applied:
+            if struct.get('state') != 'bearish':
+                lows_before_last = [s['price'] for s in swings if s.get('type') == 'low' and s.get('idx', 0) < (len(df) - 1)]
+                try:
+                    final_close = float(df['close'].iat[-1])
+                except (TypeError, ValueError, KeyError, IndexError):
+                    final_close = None
+                if not lows_before_last or final_close is None or final_close >= min(lows_before_last):
+                    logging.info('[%s] Market not bearish (%s) and no final-break detected; skipping sell candidate', symbol, struct.get('state'))
+                    sell_state_ok = False
+        elif struct.get('state') != 'bearish':
+            logging.info(
+                '[%s] Local structure gate bypassed (mtf=%s); continuing SELL scan despite local state=%s',
+                symbol,
+                str(mtf_enabled_cfg),
+                struct.get('state'),
+            )
 
         if sell_state_ok:
             sell_level_candidates = list(eqhs)
@@ -962,6 +1250,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 tolerance=sweep_tol,
                 lookback_bars=sweep_anchor_lookback,
                 max_candidates=sweep_max_candidates,
+                decision_min_idx=max(0, len(df) - int(sweep_signal_max_age)),
                 sweep_func=check_liquidity_sweep,
             )
             sweep_diag['sell'] = {
@@ -1068,53 +1357,106 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     pass
 
                 entry_for_log = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
-                score_rejected = score < score_threshold
+                entry = float(entry_for_log)
+                factor_scores = {
+                    'trend': 100.0 if struct.get('state') == 'bearish' else 50.0,
+                    'volume': 100.0 if sweep_check.get('volume_confirmed') else 50.0,
+                    'liquidity': float(min(100.0, max(0.0, score))),
+                }
+                score_below_threshold = score < score_threshold_effective
+                score_gap = float(score_threshold_effective - score) if score_below_threshold else 0.0
+                ctx = None
+                sl_buffer_multiplier = 1.0
+                local_score_gate_bypass = False
+                soft_gap_blocked = False
+                soft_context_blocked = False
+                if score_below_threshold and local_score_gate_skip_when_context_available:
+                    if score_gap > float(local_score_soft_pass_max_gap):
+                        soft_gap_blocked = True
+                    else:
+                        ctx, sl_buffer_multiplier = _compute_context(
+                            'sell',
+                            float(score),
+                            bool(inducement_swept),
+                            factor_scores,
+                            op_name="apply_contextual_scoring_sell_soft_gate",
+                        )
+                        if ctx is not None:
+                            ctx_allowed = bool(ctx.get('allowed', False))
+                            ctx_final_score = _safe_float(ctx.get('final_score', score), float(score))
+                            allow_by_allowed = (not local_score_soft_pass_require_context_allowed) or ctx_allowed
+                            allow_by_final = float(ctx_final_score) >= float(local_score_soft_pass_min_context_final_score)
+                            local_score_gate_bypass = bool(allow_by_allowed and allow_by_final)
+                            if not local_score_gate_bypass:
+                                soft_context_blocked = True
+                        else:
+                            soft_context_blocked = True
+                detect_reason = None
+                if score_below_threshold:
+                    if local_score_gate_bypass:
+                        detect_reason = 'SCORE_BELOW_THRESHOLD_SOFT_PASS'
+                    elif soft_gap_blocked:
+                        detect_reason = 'SCORE_BELOW_THRESHOLD_SOFT_GAP'
+                    elif soft_context_blocked:
+                        detect_reason = 'SCORE_BELOW_THRESHOLD_SOFT_CONTEXT'
+                    else:
+                        detect_reason = 'SCORE_BELOW_THRESHOLD'
+                score_rejected = bool(score_below_threshold and not local_score_gate_bypass)
                 _emit_signal_log(
                     'SIGNAL_DETECTED',
                     'SELL',
                     bar_idx=decision_idx,
                     raw_score=float(score),
                     entry=entry_for_log,
-                    reason='SCORE_BELOW_THRESHOLD' if score_rejected else None,
+                    reason=detect_reason,
                     rejected_candidate=score_rejected,
                     sweep_candidate=cand,
                 )
-                if score < score_threshold:
-                    logging.info('[%s] [SCORE] Score %d < threshold %d; rejecting', symbol, score, score_threshold)
+                if score_below_threshold and not local_score_gate_bypass:
+                    if soft_gap_blocked:
+                        LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_soft_gap_block_count'] = int(
+                            LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_gap_block_count', 0)
+                        ) + 1
+                    if soft_context_blocked:
+                        LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_soft_context_block_count'] = int(
+                            LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_context_block_count', 0)
+                        ) + 1
+                    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_reject_count'] = int(
+                        LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_reject_count', 0)
+                    ) + 1
+                    logging.info('[%s] [SCORE] Score %d < threshold %d; rejecting', symbol, score, score_threshold_effective)
                     _emit_signal_log(
                         'SIGNAL_REJECTED',
                         'SELL',
                         bar_idx=decision_idx,
                         raw_score=float(score),
                         entry=entry_for_log,
-                        reason='SCORE_BELOW_THRESHOLD',
+                        reason=detect_reason or 'SCORE_BELOW_THRESHOLD',
                         rejected_candidate=True,
                         sweep_candidate=cand,
                     )
                     continue
-                logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold, score)
-
-                entry = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
-                sl_buffer_multiplier = 1.0
-                try:
-                    factor_scores = {
-                        'trend': 100.0 if struct.get('state') == 'bearish' else 50.0,
-                        'volume': 100.0 if sweep_check.get('volume_confirmed') else 50.0,
-                        'liquidity': float(min(100.0, max(0.0, score))),
-                    }
-                    ctx = apply_contextual_scoring(
-                        score, symbol, 'sell',
-                        vol_info=vol_info,
-                        inducement_swept=inducement_swept,
-                        factor_scores=factor_scores
+                if score_below_threshold and local_score_gate_bypass:
+                    LAST_STRATEGY_GATE_DIAGNOSTICS['local_score_gate_soft_pass_count'] = int(
+                        LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_pass_count', 0)
+                    ) + 1
+                    logging.info(
+                        '[%s] [SCORE] Score %d < threshold %d; soft-pass enabled (context available)',
+                        symbol,
+                        score,
+                        score_threshold_effective,
                     )
-                    _capture_dxy_context(ctx)
-                    sl_buffer_multiplier = ctx.get('sl_buffer_multiplier', 1.0)
-                    logging.info('[%s] [AI] Contextual Scoring: final_score=%s, sl_multiplier=%.2f, allowed=%s',
-                                 symbol, ctx.get('final_score'), sl_buffer_multiplier, ctx.get('allowed'))
-                except Exception:
-                    logging.exception('[%s] [AI] Contextual scoring failed', symbol)
-                    ctx = None
+                else:
+                    logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold_effective, score)
+
+                if ctx is None:
+                    ctx, sl_buffer_multiplier = _compute_context(
+                        'sell',
+                        float(score),
+                        bool(inducement_swept),
+                        factor_scores,
+                        op_name="apply_contextual_scoring_sell",
+                    )
 
                 levels = _build_sell_levels(
                     df=df,
@@ -1178,6 +1520,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                                 confidence_score=ctx.get('final_score', score),
                                 setup_type='LIQUIDITY_SWEEP',
                                 setup_level=float(level_price),
+                                signal_idx=int(decision_idx),
+                                signal_time=_row_timestamp(df, decision_idx),
                                 scoring_v2=breakdown_sell,
                             )
                         )
@@ -1216,6 +1560,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                             confidence_score=score,
                             setup_type='LIQUIDITY_SWEEP',
                             setup_level=float(level_price),
+                            signal_idx=int(decision_idx),
+                            signal_time=_row_timestamp(df, decision_idx),
                             scoring_v2=breakdown_sell,
                         )
                     )
@@ -1411,6 +1757,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'liquidity_fallback_used_count': int(fallback_diag.get('liquidity_fallback_used_count', 0) or 0),
         'liquidity_fallback_blocked_count': int(fallback_diag.get('liquidity_fallback_blocked_count', 0) or 0),
         'liquidity_fallback_reasons': dict(fallback_diag.get('liquidity_fallback_reasons', {}) or {}),
+    }
+    LAST_STRATEGY_GATE_DIAGNOSTICS = {
+        'symbol': symbol,
+        'local_structure_gate_enabled': bool(local_structure_gate_enabled),
+        'local_structure_gate_skip_when_mtf_enabled': bool(local_structure_gate_skip_when_mtf_enabled),
+        'local_structure_gate_applied': bool(local_structure_gate_applied),
+        'local_structure_gate_bypassed_due_to_mtf': bool(local_structure_gate_bypassed_due_to_mtf),
+        'local_score_gate_skip_when_context_available': bool(local_score_gate_skip_when_context_available),
+        'local_score_soft_pass_max_gap': float(local_score_soft_pass_max_gap),
+        'local_score_soft_pass_min_context_final_score': float(local_score_soft_pass_min_context_final_score),
+        'local_score_soft_pass_require_context_allowed': bool(local_score_soft_pass_require_context_allowed),
+        'local_score_dynamic_threshold_enabled': bool(local_score_dynamic_threshold_enabled),
+        'local_score_threshold_base': int(score_threshold_base),
+        'local_score_threshold_effective': int(score_threshold_effective),
+        'local_score_threshold_adjust': int(threshold_adjust),
+        'local_score_threshold_regime': str(regime_for_threshold),
+        'local_score_gate_soft_pass_count': int(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_pass_count', 0) or 0
+        ),
+        'local_score_gate_reject_count': int(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_reject_count', 0) or 0
+        ),
+        'local_score_gate_soft_gap_block_count': int(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_gap_block_count', 0) or 0
+        ),
+        'local_score_gate_soft_context_block_count': int(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_context_block_count', 0) or 0
+        ),
     }
     LAST_SIGNAL_LOG_DIAGNOSTICS = {
         'symbol': symbol,

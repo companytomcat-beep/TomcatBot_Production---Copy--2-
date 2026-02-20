@@ -56,7 +56,7 @@ def test_full_bullish_alignment_generates_signal():
         'mt5': {},
         'risk': {'max_lot_cap': 100.0, 'min_stop_points': 10, 'risk_percent': 1.0},
         'symbols': ['EURUSD'],
-        'strategy': {'atr_window': 14, 'swing_window': 1, 'session_times': {'london': [0, 24], 'ny': [0, 24]}},
+        'strategy': {'atr_window': 14, 'swing_window': 1, 'score_threshold': 60, 'session_times': {'london': [0, 24], 'ny': [0, 24]}},
         'ai': {'dxy_bias': 'Bearish', 'dxy_bias_enabled': True, 'dxy_bias_strength': 20.0}
     }
     loader._loaded = True
@@ -87,7 +87,13 @@ def test_low_velocity_sweep_rejected():
         'mt5': {},
         'risk': {'max_lot_cap': 100.0, 'min_stop_points': 10, 'risk_percent': 1.0},
         'symbols': ['TEST'],
-        'strategy': {'atr_window': 14, 'swing_window': 1, 'session_times': {'london': [0, 24], 'ny': [0, 24]}}
+        'strategy': {
+            'atr_window': 14,
+            'swing_window': 1,
+            'score_threshold': 60,
+            'liquidity_fallback_mode': 'LEGACY',
+            'session_times': {'london': [0, 24], 'ny': [0, 24]},
+        }
     }
     loader._loaded = True
     from signal_layers.signal_generator import generate_signals
@@ -114,7 +120,13 @@ def test_high_velocity_displacement_passes():
         'mt5': {},
         'risk': {'max_lot_cap': 100.0, 'min_stop_points': 10, 'risk_percent': 1.0},
         'symbols': ['TEST'],
-        'strategy': {'atr_window': 14, 'swing_window': 1, 'session_times': {'london': [0, 24], 'ny': [0, 24]}}
+        'strategy': {
+            'atr_window': 14,
+            'swing_window': 1,
+            'score_threshold': 60,
+            'liquidity_fallback_mode': 'LEGACY',
+            'session_times': {'london': [0, 24], 'ny': [0, 24]},
+        }
     }
     loader._loaded = True
     from signal_layers.signal_generator import generate_signals

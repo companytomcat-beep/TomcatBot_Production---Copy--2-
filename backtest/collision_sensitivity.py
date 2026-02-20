@@ -174,9 +174,15 @@ def _baseline_assumed_exit(trade: Dict[str, Any], sl: float, tp: float) -> Tuple
     last = _resolve_last_event(trade)
     reason = str(last.get("reason") or trade.get("exit_reason") or "").strip().lower()
     price = _safe_float(last.get("price"))
-    if reason in ("sl_and_tp_hit_sl_first", "stop_loss"):
+    if reason in (
+        "sl_and_tp_hit_sl_first",
+        "sl_and_tp_hit_open_distance_sl",
+        "sl_and_tp_hit_open_distance_ambiguous_sl_first",
+        "sl_and_tp_hit_tp_fallback",
+        "stop_loss",
+    ):
         return "SL", float(sl)
-    if reason == "take_profit":
+    if reason in ("sl_and_tp_hit_tp_first", "sl_and_tp_hit_open_distance_tp", "take_profit"):
         return "TP", float(tp)
     if price is None:
         return "UNKNOWN", float(sl)
@@ -371,4 +377,3 @@ def save_collision_sensitivity_summary(path: str, summary: Dict[str, Any]) -> st
     with open(path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
     return path
-
