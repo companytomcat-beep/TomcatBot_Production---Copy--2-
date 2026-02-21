@@ -1,0 +1,2 @@
+"""TomcatBot operational dashboard package."""
+

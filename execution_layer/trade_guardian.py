@@ -30,6 +30,22 @@ def _last_price(df: pd.DataFrame) -> float:
             raise
 
 
+def _resolve_runtime_price(engine: Any, symbol: Optional[str], trade_side: str, fallback_price: float) -> float:
+    """Prefer realtime price from engine tick cache; fallback to candle close."""
+    if engine is None or not symbol:
+        return float(fallback_price)
+    side = str(trade_side or "").strip().lower()
+    close_side = "SELL" if side == "buy" else "BUY" if side == "sell" else None
+    try:
+        if hasattr(engine, "get_latest_price"):
+            px = engine.get_latest_price(symbol, side=close_side)
+            if px is not None:
+                return float(px)
+    except Exception:
+        logger.debug("Runtime price fetch failed for %s", symbol, exc_info=True)
+    return float(fallback_price)
+
+
 def _compute_atr(df: pd.DataFrame, period: int = 14) -> float:
     """Compute a simple ATR (rolling mean of true range)."""
     try:
@@ -327,6 +343,7 @@ def manage_open_positions(
             sl_updated_this_bar = False
             rr = None
             rr_trigger = None
+            runtime_price = _resolve_runtime_price(engine, p.get("symbol"), typ, last_price)
 
             # compute current RR for buy and sell
             if typ == 'buy':
@@ -336,14 +353,14 @@ def manage_open_positions(
                         rr_trigger = None
                     else:
                         denom = (entry - sl)
-                        rr = (last_price - entry) / denom if denom != 0 else None
+                        rr = (runtime_price - entry) / denom if denom != 0 else None
                         rr_trigger = (last_high - entry) / denom if denom != 0 else rr
                 else:
                     if initial_risk is None or initial_risk <= 0:
                         rr = None
                         rr_trigger = None
                     else:
-                        rr = (last_price - entry) / initial_risk
+                        rr = (runtime_price - entry) / initial_risk
                         rr_trigger = (last_high - entry) / initial_risk
                 # Break-even: move SL to entry + offset only after configured RR trigger.
                 if (
@@ -353,9 +370,9 @@ def manage_open_positions(
                     and rr_trigger >= float(be_trigger_rr)
                 ):
                     be_sl = float(entry + offset)
-                    if be_sl > last_price:
-                        if last_price > entry:
-                            be_sl = max(float(entry), float(last_price - (tick or 0.0)))
+                    if be_sl > runtime_price:
+                        if runtime_price > entry:
+                            be_sl = max(float(entry), float(runtime_price - (tick or 0.0)))
                         else:
                             be_sl = None
                     if be_sl is not None and (sl is None or be_sl > float(sl)):
@@ -482,14 +499,14 @@ def manage_open_positions(
                         rr_trigger = None
                     else:
                         denom = (sl - entry)
-                        rr = (entry - last_price) / denom if denom != 0 else None
+                        rr = (entry - runtime_price) / denom if denom != 0 else None
                         rr_trigger = (entry - last_low) / denom if denom != 0 else rr
                 else:
                     if initial_risk is None or initial_risk <= 0:
                         rr = None
                         rr_trigger = None
                     else:
-                        rr = (entry - last_price) / initial_risk
+                        rr = (entry - runtime_price) / initial_risk
                         rr_trigger = (entry - last_low) / initial_risk
                 # Break-even for sell: move SL to entry - offset only after configured RR trigger.
                 if (
@@ -499,9 +516,9 @@ def manage_open_positions(
                     and rr_trigger >= float(be_trigger_rr)
                 ):
                     be_sl = float(entry - offset)
-                    if be_sl < last_price:
-                        if last_price < entry:
-                            be_sl = min(float(entry), float(last_price + (tick or 0.0)))
+                    if be_sl < runtime_price:
+                        if runtime_price < entry:
+                            be_sl = min(float(entry), float(runtime_price + (tick or 0.0)))
                         else:
                             be_sl = None
                     if be_sl is not None and (sl is None or be_sl < float(sl)):
@@ -707,7 +724,7 @@ def manage_open_positions(
                                 age_bars=age_bars,
                                 progress_r=progress_r,
                                 invalid_reasons=invalid_reasons,
-                                current_price=last_price,
+                                current_price=runtime_price,
                             )
                             p["_tm_time_closed_reason"] = close_reason
                             p["_tm_time_closed"] = True
@@ -747,7 +764,7 @@ def manage_open_positions(
                                 age_bars=age_bars,
                                 progress_r=progress_r,
                                 invalid_reasons=invalid_reasons,
-                                current_price=last_price,
+                                current_price=runtime_price,
                             )
 
                     if should_tighten and can_update_sl and (not sl_updated_this_bar):
@@ -756,7 +773,7 @@ def manage_open_positions(
                             entry=entry,
                             sl=sl,
                             initial_risk=initial_risk,
-                            last_price=last_price,
+                            last_price=runtime_price,
                         )
                         if protect_sl is not None:
                             p["sl"] = float(protect_sl)

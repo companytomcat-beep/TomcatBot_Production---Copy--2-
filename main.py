@@ -40,6 +40,7 @@ from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception, snapshot_exception_counters
+from core.runtime_control import read_control_state
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
 
@@ -60,7 +61,11 @@ once_mode = False
 _ctrlc_count = 0
 _last_daily_report_date: Optional[datetime] = None
 _signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
+_last_scanned_bar_marker_by_symbol_tf: Dict[Tuple[str, str], str] = {}
 _last_management_tf_logged: Optional[str] = None
+_last_control_enabled: Optional[bool] = None
+_last_control_mode: Optional[str] = None
+_last_control_log_at: Optional[datetime] = None
 _stop_event = threading.Event()
 _active_trades_lock = threading.RLock()
 _active_trades_stats: Dict[str, int] = {
@@ -238,8 +243,11 @@ def load_bot_state() -> None:
         with open(state_file, 'r', encoding='utf-8') as f:
             data = json.load(f)
         if 'last_daily_report_date' in data:
-            date_str = data['last_daily_report_date']
-            _last_daily_report_date = datetime.fromisoformat(date_str)
+            date_raw = data.get('last_daily_report_date')
+            if isinstance(date_raw, str) and date_raw.strip():
+                _last_daily_report_date = datetime.fromisoformat(date_raw)
+            else:
+                _last_daily_report_date = None
     except Exception:
         record_exception(
             "main.load_bot_state",
@@ -523,8 +531,52 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
     
     Returns the number of signals generated in this cycle (for keepalive tracking).
     """
+    global _last_control_enabled, _last_control_mode, _last_control_log_at
     signals_count = 0
     try:
+        try:
+            control_state = read_control_state()
+        except Exception:
+            control_state = {"enabled": True, "mode": "live", "source": "fallback_on_error"}
+        enabled = bool(control_state.get("enabled", True))
+        control_mode = str(control_state.get("mode", "live") or "live").strip().lower()
+        if control_mode not in ("live", "shadow"):
+            control_mode = "live"
+        now_utc = datetime.now(timezone.utc)
+        should_log_state = False
+        if _last_control_enabled is None or _last_control_enabled != enabled or _last_control_mode != control_mode:
+            should_log_state = True
+        elif _last_control_log_at is None:
+            should_log_state = True
+        elif (now_utc - _last_control_log_at).total_seconds() >= 60.0:
+            should_log_state = True
+
+        if should_log_state:
+            if enabled:
+                logging.info(
+                    "[CONTROL] Robot enabled mode=%s (source=%s updated_by=%s updated_at=%s reason=%s)",
+                    str(control_mode).upper(),
+                    control_state.get("source"),
+                    control_state.get("updated_by"),
+                    control_state.get("updated_at"),
+                    control_state.get("reason"),
+                )
+            else:
+                logging.warning(
+                    "[CONTROL] Robot disabled: scan/execution paused mode=%s (source=%s updated_by=%s updated_at=%s reason=%s)",
+                    str(control_mode).upper(),
+                    control_state.get("source"),
+                    control_state.get("updated_by"),
+                    control_state.get("updated_at"),
+                    control_state.get("reason"),
+                )
+            _last_control_log_at = now_utc
+        _last_control_enabled = enabled
+        _last_control_mode = control_mode
+
+        if not enabled:
+            return 0
+
         logging.info('[HEARTBEAT] Starting scan for %d symbols...', len(symbols))
         if verbose:
             print(f'[SCAN START] {len(symbols)} symbols to analyze')
@@ -534,8 +586,9 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
         try:
             cfg_local = config_loader.config.load() or {}
             exec_cfg = cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}
-            dry_mode = bool(exec_cfg.get('dry_run_orders', True))
+            dry_mode = bool(exec_cfg.get('dry_run_orders', False))
             enforce_data_freshness = bool(exec_cfg.get('enforce_data_freshness', True))
+            signal_use_closed_bars_only = bool(exec_cfg.get('signal_use_closed_bars_only', False))
             risk_percent_cfg = _resolve_risk_percent(cfg_local)
             max_open_trades = _resolve_max_open_trades(cfg_local)
             scan_tf = _resolve_scan_timeframe(cfg_local)
@@ -557,8 +610,9 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 recoverable=True,
             )
             cfg_local = {}
-            dry_mode = True
+            dry_mode = False
             enforce_data_freshness = True
+            signal_use_closed_bars_only = False
             risk_percent_cfg = 1.0
             max_open_trades = 5
             scan_tf = "H4"
@@ -568,6 +622,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dedup_bucket_atr_mult = 0.25
             signal_log_enabled = False
             signal_log_level = logging.DEBUG
+
+        if control_mode == "shadow":
+            if not dry_mode:
+                logging.info("[CONTROL] Shadow mode active -> forcing dry_run_orders=True for this cycle")
+            dry_mode = True
 
         if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
             try:
@@ -643,9 +702,29 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 recoverable=True,
                             )
 
+                    entry_tf_for_symbol = str(bundle.get('entry_tf') or primary_tf).upper()
+                    if signal_use_closed_bars_only:
+                        try:
+                            if 'time' in df.columns and len(df) > 0:
+                                bar_marker = str(df['time'].iat[-1])
+                            else:
+                                bar_marker = f'idx:{max(0, len(df) - 1)}'
+                        except Exception:
+                            bar_marker = f'idx:{max(0, len(df) - 1)}'
+                        marker_key = (str(symbol).upper(), str(entry_tf_for_symbol).upper())
+                        prev_marker = _last_scanned_bar_marker_by_symbol_tf.get(marker_key)
+                        if prev_marker == bar_marker:
+                            logging.debug(
+                                '[SCAN] %s skipped: no new closed candle on %s (marker=%s)',
+                                symbol,
+                                entry_tf_for_symbol,
+                                bar_marker,
+                            )
+                            continue
+                        _last_scanned_bar_marker_by_symbol_tf[marker_key] = bar_marker
+
                     candidate_signals = generate_signals(symbol, df)
                     candidate_signals = filter_signals_by_trend(candidate_signals, df, mtf_enabled=mtf_enabled)
-                    entry_tf_for_symbol = str(bundle.get('entry_tf') or primary_tf).upper()
                     atr_for_dedup = atr_from_frame(df, period=int((cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}).get('atr_window', 14)))
                     dedup_state = _signal_dedup_state_by_symbol.setdefault(symbol, {})
                     candidate_signals, dedup_blocked = apply_signal_dedup(
@@ -1402,7 +1481,16 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
         
         cfg = config_loader.config.load() or {}
         execution_cfg = cfg.get('execution', {})
-        dry_mode = bool(execution_cfg.get('dry_run_orders', True))
+        dry_mode = bool(execution_cfg.get('dry_run_orders', False))
+        try:
+            control_state = read_control_state()
+        except Exception:
+            control_state = {"enabled": True, "mode": "live"}
+        control_mode = str(control_state.get("mode", "live") or "live").strip().lower()
+        if control_mode not in ("live", "shadow"):
+            control_mode = "live"
+        if control_mode == "shadow":
+            dry_mode = True
         trail_atr_multiplier = float(execution_cfg.get('trail_atr_multiplier', 0.2))
         atr_window = int(execution_cfg.get('atr_window', 14))
         partial_tp_pct = float(execution_cfg.get('partial_tp_pct', 0.5))
@@ -1485,7 +1573,15 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
                     by_symbol.setdefault(sym, []).append(t)
 
             for symbol, symbol_trades in by_symbol.items():
-                df = engine_obj.fetch_symbol_data(symbol, management_tf)
+                try:
+                    df = engine_obj.fetch_symbol_data(
+                        symbol,
+                        management_tf,
+                        closed_only=True,
+                        incremental=bool(execution_cfg.get("incremental_data_enabled", False)),
+                    )
+                except TypeError:
+                    df = engine_obj.fetch_symbol_data(symbol, management_tf)
                 if df is None or len(df) == 0:
                     continue
                 tick_size = None
@@ -1802,6 +1898,26 @@ def main() -> None:
         print(f'[BOOT] [07/07] Ready! Loaded {len(symbols)} symbols')
         logging.info('[BOOT] ========== STARTUP COMPLETE ==========')
         logging.info('[INIT] Loaded %d symbols from config: %s', len(symbols), symbols[:5] if len(symbols) > 5 else symbols)
+        try:
+            execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
+            tick_feed_enabled = bool(execution_cfg.get("tick_feed_enabled", False))
+            tick_poll_interval = float(execution_cfg.get("tick_poll_interval_sec", 0.5))
+            if tick_feed_enabled and hasattr(engine, "start_tick_feed"):
+                started = bool(engine.start_tick_feed(symbols=symbols, interval_sec=tick_poll_interval))
+                logging.info(
+                    "[INIT] Tick feed enabled=%s started=%s interval=%.3fs symbols=%d",
+                    tick_feed_enabled,
+                    started,
+                    tick_poll_interval,
+                    len(symbols),
+                )
+        except Exception:
+            record_exception(
+                "main.main",
+                operation="start_tick_feed",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
         
         # Run core loop(s)
         if args.once:

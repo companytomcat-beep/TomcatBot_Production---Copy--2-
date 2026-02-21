@@ -89,12 +89,28 @@ def init_state_manager(base_dir: str, config_loader: Any):
 def restore_active_trades(state_mgr: Any) -> List[Dict[str, Any]]:
     """Restore persisted open trades from state manager."""
     active_trades = []
+    skipped_sim = 0
     try:
         if state_mgr is not None:
             loaded = state_mgr.get_open_trades()
             if loaded:
                 for t in loaded:
                     try:
+                        ticket_raw = t.get('ticket')
+                        ticket_str = str(ticket_raw or '').strip()
+                        if ticket_str.lower().startswith('sim-'):
+                            skipped_sim += 1
+                            try:
+                                state_mgr.remove_trade(ticket_str)
+                            except Exception:
+                                record_exception(
+                                    "core.startup_manager.restore_active_trades",
+                                    operation="remove_sim_trade_from_state",
+                                    logger=logger,
+                                    recoverable=True,
+                                    extra={"ticket": ticket_str},
+                                )
+                            continue
                         metadata = t.get('metadata') if isinstance(t.get('metadata'), dict) else {}
                         fill_entry = t.get('entry')
                         signal_entry = metadata.get('signal_entry', fill_entry) if isinstance(metadata, dict) else fill_entry
@@ -142,7 +158,12 @@ def restore_active_trades(state_mgr: Any) -> List[Dict[str, Any]]:
                             recoverable=True,
                             extra={"trade": t},
                         )
-                logger.info('Restored %s persisted open trades into active_trades', len(loaded))
+                logger.info(
+                    'Restored %s persisted open trades into active_trades (skipped_sim=%s, loaded=%s)',
+                    len(active_trades),
+                    skipped_sim,
+                    len(loaded),
+                )
     except Exception:
         record_exception(
             "core.startup_manager.restore_active_trades",

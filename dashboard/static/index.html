@@ -1,0 +1,288 @@
+﻿<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>داشبورد عملیاتی تامکت‌بات</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;600&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("dashboardTheme");
+        var pref = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", saved || pref);
+        var savedLang = localStorage.getItem("dashboardLang");
+        var lang = (savedLang === "en") ? "en" : "fa";
+        document.documentElement.setAttribute("lang", lang);
+        document.documentElement.setAttribute("dir", lang === "en" ? "ltr" : "rtl");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "light");
+        document.documentElement.setAttribute("lang", "fa");
+        document.documentElement.setAttribute("dir", "rtl");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="bg-shape bg-shape-a"></div>
+  <div class="bg-shape bg-shape-b"></div>
+
+  <header class="topbar glass">
+    <div>
+      <h1 id="dashboardTitle">داشبورد عملیاتی تامکت‌بات</h1>
+      <p id="dashboardSubtitle" class="subtitle">مانیتورینگ لایه‌به‌لایه + تنظیم امن کانفیگ</p>
+    </div>
+    <div class="top-actions">
+      <div class="robot-control-box">
+        <span id="robotControlState" class="status-chip warn">وضعیت ربات: ...</span>
+        <span id="robotModeState" class="status-chip warn">حالت: ...</span>
+        <div id="robotModeSwitch" class="mode-switch" aria-label="انتخاب حالت اجرا">
+          <button id="modeBtnLive" type="button" class="mode-btn" data-mode="live">لایو</button>
+          <button id="modeBtnShadow" type="button" class="mode-btn" data-mode="shadow">سایه</button>
+        </div>
+        <button id="robotToggleBtn" class="btn ghost" title="فعال/غیرفعال کردن ربات">در حال دریافت...</button>
+      </div>
+      <div id="themeSwitchWrap" class="theme-switch-wrap" title="تغییر تم">
+        <span class="theme-icon" aria-hidden="true">☀️</span>
+        <label class="theme-switch" for="themeToggle">
+          <input id="themeToggle" type="checkbox" aria-label="تغییر حالت روشن و تاریک" />
+          <span class="theme-slider"></span>
+        </label>
+        <span class="theme-icon" aria-hidden="true">🌙</span>
+      </div>
+      <div id="langSwitchWrap" class="lang-switch-wrap" title="تغییر زبان">
+        <span id="langFaLabel" class="lang-chip">فا</span>
+        <label class="lang-switch" for="langToggle">
+          <input id="langToggle" type="checkbox" aria-label="language toggle" />
+          <span class="lang-slider"></span>
+        </label>
+        <span id="langEnLabel" class="lang-chip">EN</span>
+      </div>
+      <button id="refreshBtn" class="btn primary">به‌روزرسانی</button>
+      <span id="lastUpdate" class="muted">-</span>
+    </div>
+  </header>
+
+  <nav id="pageTabs" class="page-tabs glass">
+    <button id="pageTabHome" type="button" class="page-tab active">هوم</button>
+    <button id="pageTabSettings" type="button" class="page-tab">تنظیمات</button>
+  </nav>
+
+  <main id="homePanel" class="layout dashboard-shell">
+    <section class="main-column">
+      <section class="grid logs-grid">
+        <article class="card glass">
+          <div class="card-head">
+            <h3 id="logsTitle">خطاها و لاگ‌های اخیر</h3>
+            <div class="card-head-actions">
+              <span id="logSourceLabel" class="muted">منبع لاگ: -</span>
+              <button class="btn ghost" id="reloadLogsBtn">به‌روزرسانی</button>
+            </div>
+          </div>
+          <pre id="logTail" class="log-view"></pre>
+        </article>
+      </section>
+
+      <section class="grid table-grid">
+        <article class="card glass">
+          <div class="card-head">
+            <h3 id="openTradesTitle">معاملات باز</h3>
+            <button class="btn ghost" id="reloadOpenTradesBtn">به‌روزرسانی</button>
+          </div>
+          <div class="table-wrap">
+            <table id="openTradesTable">
+              <thead>
+                <tr>
+                  <th id="thOpenSymbol">نماد</th>
+                  <th id="thOpenDirection">جهت</th>
+                  <th id="thOpenVolume">حجم</th>
+                  <th id="thOpenEntry">ورود</th>
+                  <th id="thOpenSl">حد ضرر (SL)</th>
+                  <th id="thOpenTp">حد سود (TP)</th>
+                  <th id="thOpenProfit">سود/زیان</th>
+                  <th id="thOpenStatus">وضعیت</th>
+                  <th id="thOpenTime">زمان</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card glass">
+          <div class="card-head">
+            <h3 id="signalsTitle">سیگنال‌های اخیر</h3>
+            <button class="btn ghost" id="reloadSignalsBtn">به‌روزرسانی</button>
+          </div>
+          <div class="table-wrap">
+            <table id="signalsTable">
+              <thead>
+                <tr>
+                  <th id="thSigSymbol">نماد</th>
+                  <th id="thSigDirection">جهت</th>
+                  <th id="thSigTf">تایم‌فریم</th>
+                  <th id="thSigPrice">قیمت</th>
+                  <th id="thSigConfidence">اعتماد</th>
+                  <th id="thSigTime">زمان</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card glass">
+          <div class="card-head">
+            <h3 id="historyTitle">تاریخچه معاملات</h3>
+            <div class="card-head-actions">
+              <div id="historyRangeSwitch" class="range-switch" aria-label="انتخاب بازه تاریخچه">
+                <button id="rangeDaily" type="button" class="range-btn" data-range="daily">روزانه</button>
+                <button id="rangeThreeDay" type="button" class="range-btn" data-range="three_day">۳ روزه</button>
+                <button id="rangeWeekly" type="button" class="range-btn" data-range="weekly">هفتگی</button>
+                <button id="rangeMonthly" type="button" class="range-btn" data-range="monthly">ماهانه</button>
+                <button id="rangeThreeMonth" type="button" class="range-btn" data-range="three_month">۳ ماهه</button>
+              </div>
+              <button class="btn ghost" id="reloadHistoryBtn">به‌روزرسانی</button>
+            </div>
+          </div>
+          <p id="historyStatus" class="summary">در حال دریافت تاریخچه از متاتریدر...</p>
+          <div id="historySummaryChips" class="chips"></div>
+          <div class="history-chart-wrap">
+            <canvas id="historyChart"></canvas>
+            <div id="historyChartHint" class="chart-hint">نمودار پس از دریافت تاریخچه نمایش داده می‌شود</div>
+          </div>
+          <div class="table-wrap">
+            <table id="historyTradesTable">
+              <thead>
+                <tr>
+                  <th id="thHistSymbol">نماد</th>
+                  <th id="thHistDirection">جهت</th>
+                  <th id="thHistVolume">حجم</th>
+                  <th id="thHistExitPrice">قیمت خروج</th>
+                  <th id="thHistNetPnl">سود/زیان خالص</th>
+                  <th id="thHistCloseTime">زمان خروج</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+    </section>
+
+    <aside class="side-column">
+      <section class="grid health-grid">
+        <article class="card glass">
+          <h2 id="healthTitle">سلامت سیستم</h2>
+          <div id="healthStatus" class="status-chip warn">در حال دریافت...</div>
+          <ul class="kv">
+            <li><span id="labelLastHeartbeat">آخرین ضربان</span><span id="lastHeartbeat">-</span></li>
+            <li><span id="labelHeartbeatAge">سن ضربان</span><span id="heartbeatAge">-</span></li>
+            <li><span id="labelLastLog">آخرین لاگ</span><span id="lastLog">-</span></li>
+          </ul>
+        </article>
+
+        <article class="card glass">
+          <h2 id="accountTitle">حساب معاملاتی</h2>
+          <div id="accountStatus" class="status-chip warn">در حال دریافت...</div>
+          <div id="accountChips" class="chips"></div>
+        </article>
+
+        <article class="card glass">
+          <h2 id="marketSessionTitle">سشن بازار</h2>
+          <div id="marketSessionStatus" class="status-chip warn">در حال دریافت...</div>
+          <div id="marketSessionChips" class="chips"></div>
+        </article>
+
+        <article class="card glass compact-table">
+          <div class="card-head">
+            <h2 id="livePricesTitle">قیمت لحظه‌ای نمادها</h2>
+            <button class="btn ghost" id="reloadLivePricesBtn">به‌روزرسانی</button>
+          </div>
+          <p id="livePricesSummary" class="summary">-</p>
+          <div class="table-wrap">
+            <table id="livePricesTable">
+              <thead>
+                <tr>
+                  <th id="thLiveSymbol">نماد</th>
+                  <th id="thLiveBid">قیمت خرید</th>
+                  <th id="thLiveAsk">قیمت فروش</th>
+                  <th id="thLiveSpread">اسپرد (پوینت)</th>
+                  <th id="thLiveTime">زمان</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card glass">
+          <h2 id="dataLayerTitle">لایه داده</h2>
+          <p id="dataSummary" class="summary">-</p>
+          <div id="dataTimeframes" class="chips"></div>
+        </article>
+
+        <article class="card glass">
+          <h2 id="signalLayerTitle">لایه سیگنال</h2>
+          <p id="signalSummary" class="summary">-</p>
+          <div id="signalCounters" class="chips"></div>
+        </article>
+
+        <article class="card glass">
+          <h2 id="executionLayerTitle">لایه اجرا</h2>
+          <p id="executionSummary" class="summary">-</p>
+          <div id="executionCounters" class="chips"></div>
+        </article>
+      </section>
+    </aside>
+  </main>
+
+  <main id="settingsPanel" class="layout settings-shell hidden">
+    <section class="grid settings-grid">
+      <article class="card glass settings-config-card">
+        <div class="card-head">
+          <h3 id="configTitle">ویرایش کانفیگ</h3>
+          <span id="configHint" class="muted">بعد از ذخیره، ربات را ری‌لود کن</span>
+        </div>
+        <div class="token-row">
+          <label id="writeTokenLabel" for="writeToken">توکن نوشتن (اختیاری)</label>
+          <input id="writeToken" type="password" placeholder="اگر DASHBOARD_WRITE_TOKEN ست شده" />
+        </div>
+
+        <div id="configTabs" class="config-tabs">
+          <button id="configTabForm" type="button" class="config-tab active">تنظیمات سریع</button>
+          <button id="configTabYaml" type="button" class="config-tab">YAML</button>
+        </div>
+
+        <div id="configFormPanel" class="config-panel">
+          <div class="card-head config-form-head">
+            <span id="configFormMeta" class="muted">-</span>
+            <div class="card-head-actions">
+              <button class="btn ghost" id="reloadConfigFormBtn">بارگذاری فرم</button>
+              <button class="btn primary" id="saveConfigFormBtn">ذخیره فرم</button>
+            </div>
+          </div>
+          <div id="configFormContainer" class="config-form-grid"></div>
+        </div>
+
+        <div id="configYamlPanel" class="config-panel hidden">
+          <textarea id="configEditor" spellcheck="false"></textarea>
+          <div class="config-actions">
+            <button class="btn ghost" id="reloadConfigBtn">بارگذاری کانفیگ</button>
+            <button class="btn primary" id="saveConfigBtn">ذخیره کانفیگ</button>
+          </div>
+        </div>
+        <div class="config-actions">
+          <span id="saveResult" class="muted"></span>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

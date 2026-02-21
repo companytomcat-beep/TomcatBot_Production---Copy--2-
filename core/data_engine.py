@@ -9,6 +9,7 @@ from typing import Dict, Optional, Any, List, Tuple
 import requests
 from datetime import datetime, timedelta, timezone
 import math
+import threading
 from core.exception_hygiene import record_exception
 
 # base directory for path management
@@ -153,9 +154,51 @@ class MetaTraderEngine:
             "DXY",
         ]
         self.connected = False
+        self.root_dir = root_dir
+        self.data_history_dir = os.path.join(self.root_dir, "data_history")
         # in-memory cache: { symbol: { timeframe: deque_of_rows_or_df } }
         # we will store full DataFrames but keep only last N rows per timeframe
         self.cache: Dict[str, Dict[str, pd.DataFrame]] = {}
+        self._cache_lock = threading.RLock()
+        self._history_write_lock = threading.RLock()
+        self._history_last_written: Dict[Tuple[str, str], pd.Timestamp] = {}
+        self._tick_lock = threading.RLock()
+        self._tick_cache: Dict[str, Dict[str, Any]] = {}
+        self._tick_thread: Optional[threading.Thread] = None
+        self._tick_stop_event = threading.Event()
+        self._tick_symbols: List[str] = []
+        self._tick_poll_interval_sec: float = 0.5
+        self.tick_feed_enabled: bool = False
+        self.management_events: List[Dict[str, Any]] = []
+
+        # Incremental data controls (safe defaults preserve legacy behavior unless enabled).
+        self.incremental_data_enabled = False
+        self.incremental_probe_bars = 6
+        self.incremental_closed_bars_only = False
+        self.incremental_persist_history = True
+        self.incremental_cache_rows = 500
+
+        try:
+            from core import config_loader
+
+            cfg = config_loader.config.load() or {}
+            execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
+            self.incremental_data_enabled = bool(execution_cfg.get("incremental_data_enabled", False))
+            self.incremental_probe_bars = max(3, int(execution_cfg.get("incremental_probe_bars", 6)))
+            self.incremental_closed_bars_only = bool(execution_cfg.get("signal_use_closed_bars_only", False))
+            self.incremental_persist_history = bool(execution_cfg.get("incremental_persist_history", True))
+            self.incremental_cache_rows = max(100, int(execution_cfg.get("incremental_cache_rows", 500)))
+            self.tick_feed_enabled = bool(execution_cfg.get("tick_feed_enabled", False))
+            self._tick_poll_interval_sec = max(0.2, float(execution_cfg.get("tick_poll_interval_sec", 0.5)))
+        except Exception:
+            self.incremental_data_enabled = False
+            self.incremental_probe_bars = 6
+            self.incremental_closed_bars_only = False
+            self.incremental_persist_history = True
+            self.incremental_cache_rows = 500
+            self.tick_feed_enabled = False
+            self._tick_poll_interval_sec = 0.5
+
         # attempt to connect depending on flag; connect() will retry up to max_retries
         if connect_on_init:
             # default max_retries used here; callers can call connect(max_retries=...) explicitly
@@ -297,88 +340,94 @@ class MetaTraderEngine:
 
         return results
 
-    def _update_cache(self, symbol: str, timeframe: str, df: pd.DataFrame, max_rows: int = 500):
+    def _update_cache(self, symbol: str, timeframe: str, df: pd.DataFrame, max_rows: Optional[int] = None):
         try:
-            if symbol not in self.cache:
-                self.cache[symbol] = {}
-            # keep only the tail of df (last max_rows rows)
-            trimmed = df.tail(max_rows).copy()
-            self.cache[symbol][timeframe] = trimmed
+            rows_limit = int(max_rows if max_rows is not None else self.incremental_cache_rows)
+            rows_limit = max(50, rows_limit)
+            with self._cache_lock:
+                if symbol not in self.cache:
+                    self.cache[symbol] = {}
+                trimmed = df.tail(rows_limit).copy()
+                self.cache[symbol][timeframe] = trimmed
         except Exception:
             logging.exception('Failed to update in-memory cache for %s %s', symbol, timeframe)
 
     def get_cached(self, symbol: str, timeframe: str) -> Optional[pd.DataFrame]:
-        return self.cache.get(symbol, {}).get(timeframe)
+        with self._cache_lock:
+            df = self.cache.get(symbol, {}).get(timeframe)
+            return df.copy() if isinstance(df, pd.DataFrame) else None
 
-    def fetch_symbol_data(self, symbol: str, timeframe, count: int = 100) -> pd.DataFrame:
-        """Fetch candles for a single `symbol` and `timeframe`.
+    def _timeframe_map(self) -> Dict[str, Any]:
+        return {
+            'D1': getattr(mt5, 'TIMEFRAME_D1', None),
+            'H4': getattr(mt5, 'TIMEFRAME_H4', None),
+            'H1': getattr(mt5, 'TIMEFRAME_H1', None),
+            'M15': getattr(mt5, 'TIMEFRAME_M15', None),
+            'M5': getattr(mt5, 'TIMEFRAME_M5', None),
+            'M1': getattr(mt5, 'TIMEFRAME_M1', None),
+        }
 
-        timeframe may be a string like 'H4','D1','M15','H1' or an MT5 timeframe constant.
-        Returns a pandas DataFrame with columns ['time','open','high','low','close','tick_volume'].
-        On failure returns an empty DataFrame with those columns.
-        """
+    def _timeframe_seconds(self, tf_name: str) -> int:
+        mapping = {
+            "M1": 60,
+            "M5": 300,
+            "M15": 900,
+            "H1": 3600,
+            "H4": 14400,
+            "D1": 86400,
+        }
+        return int(mapping.get(str(tf_name).upper(), 0))
+
+    def _resolve_timeframe(self, timeframe: Any) -> Tuple[Optional[Any], str]:
+        tf_map = self._timeframe_map()
+        if isinstance(timeframe, str):
+            tf_name = str(timeframe).upper()
+            return tf_map.get(tf_name), tf_name
+        for name, const_val in tf_map.items():
+            if const_val is not None and timeframe == const_val:
+                return const_val, name
+        return timeframe, str(timeframe)
+
+    def _normalize_rates_frame(self, rates: Any) -> pd.DataFrame:
         expected = ['time', 'open', 'high', 'low', 'close', 'tick_volume']
-        # ensure connected
-        if not self.connected:
-            try:
-                self.connect()
-            except Exception:
-                record_exception(
-                    "core.data_engine.MetaTraderEngine.fetch_symbol_data",
-                    operation="connect_before_fetch",
-                    logger=logging.getLogger(__name__),
-                    symbol=symbol,
-                    timeframe=str(timeframe),
-                    recoverable=True,
-                )
-                logging.warning('fetch_symbol_data: not connected and connect() failed')
-                return pd.DataFrame(columns=expected)
-
-        # map string timeframes to mt5 constants
-        tf_const = None
-        try:
-            # allow passing mt5 constants directly
-            if isinstance(timeframe, str):
-                t = timeframe.upper()
-                tf_map = {
-                    'D1': getattr(mt5, 'TIMEFRAME_D1', None),
-                    'H4': getattr(mt5, 'TIMEFRAME_H4', None),
-                    'H1': getattr(mt5, 'TIMEFRAME_H1', None),
-                    'M15': getattr(mt5, 'TIMEFRAME_M15', None),
-                    'M1': getattr(mt5, 'TIMEFRAME_M1', None),
-                }
-                tf_const = tf_map.get(t)
-            else:
-                tf_const = timeframe
-        except Exception:
-            record_exception(
-                "core.data_engine.MetaTraderEngine.fetch_symbol_data",
-                operation="resolve_timeframe_constant",
-                logger=logging.getLogger(__name__),
-                symbol=symbol,
-                timeframe=str(timeframe),
-                recoverable=True,
-            )
-            tf_const = timeframe
-
-        if tf_const is None:
-            logging.warning('fetch_symbol_data: unknown timeframe %s', timeframe)
+        if rates is None:
             return pd.DataFrame(columns=expected)
+        try:
+            df = pd.DataFrame(rates)
+        except Exception:
+            return pd.DataFrame(columns=expected)
+        available = [c for c in expected if c in df.columns]
+        df = df[available]
+        if 'time' in df.columns:
+            try:
+                df['time'] = pd.to_datetime(df['time'], unit='s', utc=True)
+            except Exception:
+                try:
+                    df['time'] = pd.to_datetime(df['time'], unit='s')
+                    if df['time'].dt.tz is None:
+                        df['time'] = df['time'].dt.tz_localize('UTC')
+                except Exception:
+                    pass
+        if 'time' in df.columns:
+            df = df.dropna(subset=['time'])
+            df = df.sort_values('time').drop_duplicates(subset=['time']).reset_index(drop=True)
+        return df
 
+    def _fetch_rates_once(self, symbol: str, tf_const: Any, count: int, timeframe_label: str) -> Any:
+        rates = None
         try:
             rates = mt5.copy_rates_from_pos(symbol, tf_const, 0, int(count))
-        except Exception as e:
+        except Exception:
             record_exception(
                 "core.data_engine.MetaTraderEngine.fetch_symbol_data",
                 operation="copy_rates_from_pos",
                 logger=logging.getLogger(__name__),
                 symbol=symbol,
-                timeframe=str(timeframe),
+                timeframe=str(timeframe_label),
                 recoverable=True,
             )
             rates = None
 
-        # Some brokers require the symbol to be explicitly selected/visible before rates are available.
         try:
             need_retry = rates is None
             if not need_retry:
@@ -398,70 +447,180 @@ class MetaTraderEngine:
                 operation="symbol_select_retry",
                 logger=logging.getLogger(__name__),
                 symbol=symbol,
-                timeframe=str(timeframe),
+                timeframe=str(timeframe_label),
                 recoverable=True,
             )
+        return rates
 
-        if rates is None:
-            mt5_err = None
+    def _drop_open_bar(self, df: pd.DataFrame, tf_name: str) -> pd.DataFrame:
+        if df is None or df.empty or "time" not in df.columns:
+            return df
+        tf_sec = self._timeframe_seconds(tf_name)
+        if tf_sec <= 0:
+            return df.iloc[:-1].copy().reset_index(drop=True) if len(df) > 1 else df
+        try:
+            last_t = pd.to_datetime(df["time"].iat[-1], utc=True, errors="coerce")
+            if pd.isna(last_t):
+                return df
+            now_utc = pd.Timestamp.now(tz="UTC")
+            if now_utc < (last_t + pd.Timedelta(seconds=tf_sec)):
+                return df.iloc[:-1].copy().reset_index(drop=True) if len(df) > 1 else df.iloc[0:0].copy()
+            return df
+        except Exception:
+            return df.iloc[:-1].copy().reset_index(drop=True) if len(df) > 1 else df
+
+    def _history_path(self, symbol: str, tf_name: str) -> str:
+        return os.path.join(self.data_history_dir, f"{symbol}_{tf_name}.csv")
+
+    def _get_history_last_ts(self, key: Tuple[str, str], path: str) -> Optional[pd.Timestamp]:
+        last_ts = self._history_last_written.get(key)
+        if last_ts is not None:
+            return last_ts
+        if not os.path.exists(path):
+            return None
+        try:
+            tail = pd.read_csv(path, usecols=["time"]).tail(1)
+            if tail.empty:
+                return None
+            t = pd.to_datetime(tail["time"].iloc[-1], utc=True, errors="coerce")
+            if pd.notna(t):
+                self._history_last_written[key] = t
+                return t
+        except Exception:
+            return None
+        return None
+
+    def _append_history_rows(self, symbol: str, tf_name: str, rows: pd.DataFrame) -> None:
+        if not self.incremental_persist_history:
+            return
+        if rows is None or rows.empty or "time" not in rows.columns:
+            return
+        key = (str(symbol).upper(), str(tf_name).upper())
+        path = self._history_path(symbol, tf_name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with self._history_write_lock:
+            last_ts = self._get_history_last_ts(key, path)
+            out = rows.copy()
+            out["time"] = pd.to_datetime(out["time"], utc=True, errors="coerce")
+            out = out.dropna(subset=["time"]).sort_values("time").drop_duplicates(subset=["time"])
+            if last_ts is not None:
+                out = out[out["time"] > last_ts]
+            if out.empty:
+                return
+            out_write = out.copy()
+            out_write["time"] = out_write["time"].astype(str)
+            write_header = not os.path.exists(path)
+            out_write.to_csv(path, mode="a", index=False, header=write_header)
+            self._history_last_written[key] = pd.to_datetime(out["time"].iloc[-1], utc=True, errors="coerce")
+
+    def fetch_symbol_data(
+        self,
+        symbol: str,
+        timeframe,
+        count: int = 100,
+        *,
+        closed_only: bool = False,
+        incremental: Optional[bool] = None,
+    ) -> pd.DataFrame:
+        """Fetch candles for a single `symbol` and `timeframe`.
+
+        Supports incremental mode with sliding in-memory window and optional
+        historical CSV append for newly closed bars.
+        """
+        expected = ['time', 'open', 'high', 'low', 'close', 'tick_volume']
+        # ensure connected
+        if not self.connected:
             try:
-                mt5_err = mt5.last_error()
+                self.connect()
             except Exception:
                 record_exception(
                     "core.data_engine.MetaTraderEngine.fetch_symbol_data",
-                    operation="mt5_last_error_after_no_rates",
+                    operation="connect_before_fetch",
                     logger=logging.getLogger(__name__),
                     symbol=symbol,
                     timeframe=str(timeframe),
                     recoverable=True,
                 )
-            logging.warning('fetch_symbol_data: no data for %s %s -> %s', symbol, str(timeframe), mt5_err)
-            df = pd.DataFrame(columns=expected)
-        else:
-            df = pd.DataFrame(rates)
-            available = [c for c in expected if c in df.columns]
-            df = df[available]
-            if 'time' in df.columns:
-                try:
-                    df['time'] = pd.to_datetime(df['time'], unit='s', utc=True)
-                except Exception:
-                    record_exception(
-                        "core.data_engine.MetaTraderEngine.fetch_symbol_data",
-                        operation="parse_time_utc",
-                        logger=logging.getLogger(__name__),
-                        symbol=symbol,
-                        timeframe=str(timeframe),
-                        recoverable=True,
-                    )
-                    try:
-                        df['time'] = pd.to_datetime(df['time'], unit='s')
-                        if df['time'].dt.tz is None:
-                            df['time'] = df['time'].dt.tz_localize('UTC')
-                    except Exception:
-                        record_exception(
-                            "core.data_engine.MetaTraderEngine.fetch_symbol_data",
-                            operation="parse_time_fallback",
-                            logger=logging.getLogger(__name__),
-                            symbol=symbol,
-                            timeframe=str(timeframe),
-                            recoverable=True,
-                        )
-            if len(df) < int(count):
-                logging.warning('fetch_symbol_data: %s %s got %s/%s candles', symbol, str(timeframe), len(df), count)
-            # update cache
+                logging.warning('fetch_symbol_data: not connected and connect() failed')
+                return pd.DataFrame(columns=expected)
+
+        tf_const, tf_name = self._resolve_timeframe(timeframe)
+        if tf_const is None:
+            logging.warning('fetch_symbol_data: unknown timeframe %s', timeframe)
+            return pd.DataFrame(columns=expected)
+
+        req_count = max(10, int(count or 100))
+        use_incremental = self.incremental_data_enabled if incremental is None else bool(incremental)
+        close_only = bool(closed_only or self.incremental_closed_bars_only)
+
+        if not use_incremental:
+            rates = self._fetch_rates_once(symbol, tf_const, req_count, tf_name)
+            df = self._normalize_rates_frame(rates)
+            if close_only:
+                df = self._drop_open_bar(df, tf_name)
+            if len(df) < int(req_count):
+                logging.warning('fetch_symbol_data: %s %s got %s/%s candles', symbol, str(tf_name), len(df), req_count)
             try:
-                self._update_cache(symbol, str(timeframe), df)
+                self._update_cache(symbol, str(tf_name), df, max_rows=max(self.incremental_cache_rows, req_count))
             except Exception:
                 record_exception(
                     "core.data_engine.MetaTraderEngine.fetch_symbol_data",
                     operation="update_cache",
                     logger=logging.getLogger(__name__),
                     symbol=symbol,
-                    timeframe=str(timeframe),
+                    timeframe=str(tf_name),
                     recoverable=True,
                 )
+            return df.tail(req_count).reset_index(drop=True).copy()
 
-        return df.copy() if isinstance(df, pd.DataFrame) else pd.DataFrame(columns=expected)
+        cache_df = self.get_cached(symbol, str(tf_name))
+        probe = max(3, int(self.incremental_probe_bars))
+        fetch_count = max(req_count + 2, probe)
+        rates = self._fetch_rates_once(symbol, tf_const, fetch_count, tf_name)
+        recent_df = self._normalize_rates_frame(rates)
+        if close_only:
+            recent_df = self._drop_open_bar(recent_df, tf_name)
+
+        if cache_df is None or cache_df.empty:
+            df = recent_df.copy()
+            if df.empty:
+                mt5_err = None
+                try:
+                    mt5_err = mt5.last_error()
+                except Exception:
+                    mt5_err = None
+                logging.warning('fetch_symbol_data: no data for %s %s -> %s', symbol, str(tf_name), mt5_err)
+                return pd.DataFrame(columns=expected)
+            self._append_history_rows(symbol, tf_name, df)
+            self._update_cache(symbol, str(tf_name), df, max_rows=max(self.incremental_cache_rows, req_count))
+            return df.tail(req_count).reset_index(drop=True).copy()
+
+        # Merge recent probe with cached window; this gives incremental updates while
+        # protecting against short disconnect gaps.
+        combined = cache_df.copy()
+        if not recent_df.empty:
+            try:
+                cached_max_t = pd.to_datetime(combined["time"].max(), utc=True, errors="coerce")
+            except Exception:
+                cached_max_t = pd.NaT
+            combined = pd.concat([combined, recent_df], ignore_index=True)
+            combined["time"] = pd.to_datetime(combined["time"], utc=True, errors="coerce")
+            combined = combined.dropna(subset=["time"]).sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
+            if pd.notna(cached_max_t):
+                new_rows = combined[combined["time"] > cached_max_t]
+            else:
+                new_rows = combined.copy()
+            if not new_rows.empty:
+                self._append_history_rows(symbol, tf_name, new_rows)
+        combined_limit = max(self.incremental_cache_rows, req_count)
+        if len(combined) > combined_limit:
+            overflow = combined.iloc[: len(combined) - combined_limit].copy()
+            if not overflow.empty:
+                self._append_history_rows(symbol, tf_name, overflow)
+            combined = combined.tail(combined_limit).reset_index(drop=True)
+
+        self._update_cache(symbol, str(tf_name), combined, max_rows=combined_limit)
+        return combined.tail(req_count).reset_index(drop=True).copy()
 
     def _compute_atr(self, df: pd.DataFrame, period: int = 14) -> Optional[float]:
         try:
@@ -486,6 +645,173 @@ class MetaTraderEngine:
             )
             return None
 
+    def _update_tick_cache(self, symbol: str, tick: Any, *, source: str = "direct") -> None:
+        if tick is None:
+            return
+        try:
+            ask = getattr(tick, "ask", None)
+            bid = getattr(tick, "bid", None)
+            last = getattr(tick, "last", None)
+            tick_time = getattr(tick, "time", None)
+            tick_time_msc = getattr(tick, "time_msc", None)
+            if ask is None and bid is None and last is None:
+                return
+            rec = {
+                "symbol": str(symbol),
+                "ask": float(ask) if ask is not None else None,
+                "bid": float(bid) if bid is not None else None,
+                "last": float(last) if last is not None else None,
+                "time": int(tick_time) if tick_time is not None else None,
+                "time_msc": int(tick_time_msc) if tick_time_msc is not None else None,
+                "fetched_at": datetime.now(timezone.utc).isoformat(),
+                "source": str(source),
+            }
+            with self._tick_lock:
+                self._tick_cache[str(symbol)] = rec
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine._update_tick_cache",
+                operation="update_tick_cache",
+                logger=logging.getLogger(__name__),
+                symbol=str(symbol),
+                recoverable=True,
+            )
+
+    def _tick_feed_loop(self) -> None:
+        while not self._tick_stop_event.is_set():
+            with self._tick_lock:
+                symbols = list(self._tick_symbols)
+                poll_interval = float(self._tick_poll_interval_sec)
+            if not symbols:
+                self._tick_stop_event.wait(max(0.2, poll_interval))
+                continue
+            for symbol in symbols:
+                if self._tick_stop_event.is_set():
+                    break
+                try:
+                    tick = mt5.symbol_info_tick(symbol)
+                    if tick is not None:
+                        self._update_tick_cache(symbol, tick, source="thread")
+                except Exception:
+                    record_exception(
+                        "core.data_engine.MetaTraderEngine._tick_feed_loop",
+                        operation="symbol_info_tick",
+                        logger=logging.getLogger(__name__),
+                        symbol=str(symbol),
+                        recoverable=True,
+                    )
+            self._tick_stop_event.wait(max(0.2, poll_interval))
+
+    def start_tick_feed(self, symbols: Optional[List[str]] = None, interval_sec: Optional[float] = None) -> bool:
+        """Start background tick polling for realtime price cache."""
+        try:
+            with self._tick_lock:
+                if interval_sec is not None:
+                    self._tick_poll_interval_sec = max(0.2, float(interval_sec))
+                if symbols:
+                    uniq: List[str] = []
+                    for raw in symbols:
+                        s = str(raw or "").strip()
+                        if not s:
+                            continue
+                        if s not in uniq:
+                            uniq.append(s)
+                    if uniq:
+                        self._tick_symbols = uniq
+                if not self._tick_symbols:
+                    return False
+                if self._tick_thread is not None and self._tick_thread.is_alive():
+                    return True
+                self._tick_stop_event.clear()
+                self._tick_thread = threading.Thread(
+                    target=self._tick_feed_loop,
+                    name="mt5_tick_feed",
+                    daemon=True,
+                )
+                self._tick_thread.start()
+            logging.info(
+                "Tick feed started: symbols=%d interval=%.3fs",
+                len(self._tick_symbols),
+                float(self._tick_poll_interval_sec),
+            )
+            return True
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.start_tick_feed",
+                operation="start_tick_feed",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+            return False
+
+    def stop_tick_feed(self, timeout_sec: float = 2.0) -> None:
+        try:
+            self._tick_stop_event.set()
+            th = None
+            with self._tick_lock:
+                th = self._tick_thread
+            if th is not None and th.is_alive():
+                th.join(timeout=max(0.1, float(timeout_sec)))
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.stop_tick_feed",
+                operation="stop_tick_feed",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+        finally:
+            with self._tick_lock:
+                self._tick_thread = None
+
+    def get_latest_tick(self, symbol: str) -> Optional[Dict[str, Any]]:
+        with self._tick_lock:
+            rec = self._tick_cache.get(str(symbol))
+            return dict(rec) if isinstance(rec, dict) else None
+
+    def get_latest_price(self, symbol: str, side: Optional[str] = None) -> Optional[float]:
+        tick = self.get_latest_tick(symbol)
+        if not tick:
+            try:
+                raw_tick = mt5.symbol_info_tick(symbol)
+                if raw_tick is not None:
+                    self._update_tick_cache(symbol, raw_tick, source="direct")
+                    tick = self.get_latest_tick(symbol)
+            except Exception:
+                tick = None
+        if not tick:
+            return None
+        side_norm = str(side or "").strip().upper()
+        ask = tick.get("ask")
+        bid = tick.get("bid")
+        last = tick.get("last")
+        try:
+            if side_norm == "BUY":
+                if ask is not None:
+                    return float(ask)
+                if last is not None:
+                    return float(last)
+                if bid is not None:
+                    return float(bid)
+            elif side_norm == "SELL":
+                if bid is not None:
+                    return float(bid)
+                if last is not None:
+                    return float(last)
+                if ask is not None:
+                    return float(ask)
+            else:
+                if ask is not None and bid is not None:
+                    return float((float(ask) + float(bid)) / 2.0)
+                if last is not None:
+                    return float(last)
+                if ask is not None:
+                    return float(ask)
+                if bid is not None:
+                    return float(bid)
+        except Exception:
+            return None
+        return None
+
     def get_market_context(self, symbol: str) -> Dict[str, Optional[float]]:
         """Return current spread and ATR (H1) for given symbol.
 
@@ -493,14 +819,25 @@ class MetaTraderEngine:
         """
         spread = None
         atr = None
-        try:
-            tick = mt5.symbol_info_tick(symbol)
-            if tick is not None:
-                # prefer ask-bid when available
-                ask = getattr(tick, 'ask', None)
-                bid = getattr(tick, 'bid', None)
+        tick_cached = self.get_latest_tick(symbol)
+        if tick_cached is not None:
+            try:
+                ask = tick_cached.get("ask")
+                bid = tick_cached.get("bid")
                 if ask is not None and bid is not None:
-                    spread = float(abs(ask - bid))
+                    spread = float(abs(float(ask) - float(bid)))
+            except Exception:
+                spread = None
+        try:
+            if spread is None:
+                tick = mt5.symbol_info_tick(symbol)
+                if tick is not None:
+                    # prefer ask-bid when available
+                    ask = getattr(tick, 'ask', None)
+                    bid = getattr(tick, 'bid', None)
+                    if ask is not None and bid is not None:
+                        spread = float(abs(ask - bid))
+                    self._update_tick_cache(symbol, tick, source="direct")
         except Exception:
             record_exception(
                 "core.data_engine.MetaTraderEngine.get_market_context",
@@ -536,6 +873,7 @@ class MetaTraderEngine:
             return None
 
     def shutdown(self):
+        self.stop_tick_feed()
         try:
             mt5.shutdown()
         except Exception:

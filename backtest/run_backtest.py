@@ -165,6 +165,11 @@ class BacktestBroker:
         initial_balance: float,
         cost_cfg: Optional[Dict[str, Any]] = None,
         collision_policy: str = COLLISION_POLICY_SL_FIRST,
+        simulate_bid_ask_fills: bool = True,
+        spread_aware_stop_triggers: bool = True,
+        gap_exit_at_open: bool = True,
+        spread_points_default: float = 0.0,
+        spread_points_by_symbol: Optional[Dict[str, float]] = None,
     ):
         self.symbol_info = symbol_info
         self.initial_balance = float(initial_balance)
@@ -182,6 +187,12 @@ class BacktestBroker:
         self.max_open_positions_observed = 0
         self._collision_policy = _normalize_collision_policy(collision_policy)
         self._collision_resolved_counts = {"SL": 0, "TP": 0}
+        self._simulate_bid_ask_fills = bool(simulate_bid_ask_fills)
+        self._spread_aware_stop_triggers = bool(spread_aware_stop_triggers)
+        self._gap_exit_at_open = bool(gap_exit_at_open)
+        self._gap_exit_counts = {"SL": 0, "TP": 0}
+        self._spread_points_default = _coerce_positive_float(spread_points_default, 0.0)
+        self._spread_points_by_symbol = _normalize_symbol_cost_map(spread_points_by_symbol)
         ccfg = dict(cost_cfg or {})
         self._commission_per_lot_per_side = _coerce_positive_float(
             ccfg.get("commission_per_lot_per_side"), 0.0
@@ -217,6 +228,129 @@ class BacktestBroker:
     @property
     def collision_resolved_to_tp(self) -> int:
         return int(self._collision_resolved_counts.get("TP", 0))
+
+    @property
+    def gap_exit_stop_loss_count(self) -> int:
+        return int(self._gap_exit_counts.get("SL", 0))
+
+    @property
+    def gap_exit_take_profit_count(self) -> int:
+        return int(self._gap_exit_counts.get("TP", 0))
+
+    def _spread_price(self, symbol: str) -> float:
+        info = self.symbol_info.get(symbol, {}) or {}
+        sym_u = str(symbol or "").strip().upper()
+        if sym_u:
+            try:
+                if sym_u in self._spread_points_by_symbol:
+                    points = float(self._spread_points_by_symbol[sym_u])
+                    point = info.get("point")
+                    if point is not None and float(point) > 0 and points >= 0:
+                        return float(points) * float(point)
+                if self._spread_points_default > 0:
+                    point = info.get("point")
+                    if point is not None and float(point) > 0:
+                        return float(self._spread_points_default) * float(point)
+            except Exception:
+                pass
+        try:
+            spread_price = info.get("spread_price")
+            if spread_price is not None and math.isfinite(float(spread_price)) and float(spread_price) >= 0:
+                return float(spread_price)
+        except Exception:
+            pass
+        try:
+            spread_points = info.get("spread_points")
+            point = info.get("point")
+            if spread_points is not None and point is not None:
+                return max(0.0, float(spread_points) * float(point))
+        except Exception:
+            pass
+        return 0.0
+
+    def _half_spread(self, symbol: str) -> float:
+        return float(self._spread_price(symbol)) * 0.5
+
+    def _entry_fill_price_from_mid(self, *, symbol: str, side: str, mid_open: float) -> float:
+        if not self._simulate_bid_ask_fills:
+            return float(mid_open)
+        hs = self._half_spread(symbol)
+        s = str(side or "").strip().upper()
+        if s == "BUY":
+            return float(mid_open) + hs
+        if s == "SELL":
+            return float(mid_open) - hs
+        return float(mid_open)
+
+    def _mark_exit_price_from_mid(self, *, symbol: str, side: str, mid_price: float) -> float:
+        if not self._simulate_bid_ask_fills:
+            return float(mid_price)
+        hs = self._half_spread(symbol)
+        s = str(side or "").strip().upper()
+        if s == "BUY":
+            return float(mid_price) - hs
+        if s == "SELL":
+            return float(mid_price) + hs
+        return float(mid_price)
+
+    def _trigger_levels_for_mid(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        sl: Optional[float],
+        tp: Optional[float],
+    ) -> Tuple[Optional[float], Optional[float]]:
+        if (not self._spread_aware_stop_triggers) or ((sl is None) and (tp is None)):
+            return (float(sl) if sl is not None else None, float(tp) if tp is not None else None)
+        hs = self._half_spread(symbol)
+        s = str(side or "").strip().upper()
+        sl_mid = float(sl) if sl is not None else None
+        tp_mid = float(tp) if tp is not None else None
+        if s == "BUY":
+            if sl_mid is not None:
+                sl_mid = sl_mid + hs
+            if tp_mid is not None:
+                tp_mid = tp_mid + hs
+        elif s == "SELL":
+            if sl_mid is not None:
+                sl_mid = sl_mid - hs
+            if tp_mid is not None:
+                tp_mid = tp_mid - hs
+        return sl_mid, tp_mid
+
+    def _gap_exit_decision(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        bar_open_mid: float,
+        sl: Optional[float],
+        tp: Optional[float],
+    ) -> Tuple[bool, Optional[float], Optional[str], Optional[str]]:
+        if not self._gap_exit_at_open:
+            return False, None, None, None
+        if sl is None and tp is None:
+            return False, None, None, None
+        s = str(side or "").strip().upper()
+        open_exec = self._mark_exit_price_from_mid(
+            symbol=str(symbol or ""),
+            side=s,
+            mid_price=float(bar_open_mid),
+        )
+        sl_val = float(sl) if sl is not None else None
+        tp_val = float(tp) if tp is not None else None
+        if s == "BUY":
+            if sl_val is not None and open_exec <= sl_val:
+                return True, float(open_exec), "stop_loss_gap_open", "SL"
+            if tp_val is not None and open_exec >= tp_val:
+                return True, float(open_exec), "take_profit_gap_open", "TP"
+        elif s == "SELL":
+            if sl_val is not None and open_exec >= sl_val:
+                return True, float(open_exec), "stop_loss_gap_open", "SL"
+            if tp_val is not None and open_exec <= tp_val:
+                return True, float(open_exec), "take_profit_gap_open", "TP"
+        return False, None, None, None
 
     def _resolve_collision_exit(
         self,
@@ -385,6 +519,12 @@ class BacktestBroker:
         if symbol is None:
             return [dict(v) for v in vals]
         return [dict(v) for v in vals if v.get("symbol") == symbol]
+
+    def compute_entry_fill_price(self, symbol: str, side: str, mid_open: float) -> float:
+        return self._entry_fill_price_from_mid(symbol=symbol, side=side, mid_open=mid_open)
+
+    def compute_mark_exit_price(self, symbol: str, side: str, mid_price: float) -> float:
+        return self._mark_exit_price_from_mid(symbol=symbol, side=side, mid_price=mid_price)
 
     def modify_position(self, position_ticket: int, sl=None, tp=None, deviation: int = 20, reason: Optional[str] = None) -> Dict[str, Any]:
         _ = deviation
@@ -733,26 +873,51 @@ class BacktestBroker:
             entry = float(pos.get("entry_price"))
             sl = pos.get("sl")
             tp = pos.get("tp")
+            gap_hit, gap_exit_price, gap_reason, gap_kind = self._gap_exit_decision(
+                symbol=symbol,
+                side=side,
+                bar_open_mid=open_price,
+                sl=sl,
+                tp=tp,
+            )
+            if gap_hit and gap_exit_price is not None and gap_reason is not None:
+                if gap_kind in ("SL", "TP"):
+                    self._gap_exit_counts[str(gap_kind)] = int(self._gap_exit_counts.get(str(gap_kind), 0)) + 1
+                self.close_position(
+                    position_ticket=int(ticket),
+                    symbol=symbol,
+                    volume=None,
+                    price=float(gap_exit_price),
+                    close_time=bar_time,
+                    reason=str(gap_reason),
+                    close_bar_index=bar_index,
+                )
+                continue
             if side == "BUY":
-                favorable = max(0.0, high - entry)
-                adverse = max(0.0, entry - low)
+                high_exec = self._mark_exit_price_from_mid(symbol=symbol, side=side, mid_price=high)
+                low_exec = self._mark_exit_price_from_mid(symbol=symbol, side=side, mid_price=low)
+                favorable = max(0.0, high_exec - entry)
+                adverse = max(0.0, entry - low_exec)
             else:
-                favorable = max(0.0, entry - low)
-                adverse = max(0.0, high - entry)
+                low_exec = self._mark_exit_price_from_mid(symbol=symbol, side=side, mid_price=low)
+                high_exec = self._mark_exit_price_from_mid(symbol=symbol, side=side, mid_price=high)
+                favorable = max(0.0, entry - low_exec)
+                adverse = max(0.0, high_exec - entry)
             pos["mfe_price"] = max(float(pos.get("mfe_price", 0.0) or 0.0), favorable)
             pos["mae_price"] = max(float(pos.get("mae_price", 0.0) or 0.0), adverse)
 
+            trig_sl, trig_tp = self._trigger_levels_for_mid(symbol=symbol, side=side, sl=sl, tp=tp)
             sl_hit = False
             tp_hit = False
             if side == "BUY":
-                if sl is not None and low <= float(sl):
+                if trig_sl is not None and low <= float(trig_sl):
                     sl_hit = True
-                if tp is not None and high >= float(tp):
+                if trig_tp is not None and high >= float(trig_tp):
                     tp_hit = True
             else:
-                if sl is not None and high >= float(sl):
+                if trig_sl is not None and high >= float(trig_sl):
                     sl_hit = True
-                if tp is not None and low <= float(tp):
+                if trig_tp is not None and low <= float(trig_tp):
                     tp_hit = True
 
             if not sl_hit and not tp_hit:
@@ -787,7 +952,11 @@ class BacktestBroker:
             sym = pos.get("symbol")
             if sym not in last_prices:
                 continue
-            mark = float(last_prices[sym])
+            mark = self._mark_exit_price_from_mid(
+                symbol=str(sym or ""),
+                side=str(pos.get("type", "")),
+                mid_price=float(last_prices[sym]),
+            )
             pnl = self._pnl_for_move(
                 symbol=sym,
                 side=str(pos.get("type", "")),
@@ -1856,6 +2025,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         oos_ratio_cfg = backtest_cfg.get("oos_ratio", 0.3)
         wf_folds_cfg = backtest_cfg.get("walk_forward_folds", 4)
         collision_policy_cfg = backtest_cfg.get("collision_resolution_policy", COLLISION_POLICY_SL_FIRST)
+        simulate_bid_ask_fills_cfg = bool(backtest_cfg.get("simulate_bid_ask_fills", True))
+        spread_aware_stop_triggers_cfg = bool(backtest_cfg.get("spread_aware_stop_triggers", True))
+        gap_exit_at_open_cfg = bool(backtest_cfg.get("gap_exit_at_open", True))
+        spread_points_default_cfg = _coerce_positive_float(backtest_cfg.get("spread_points_default", 0.0), 0.0)
+        spread_points_by_symbol_cfg = _normalize_symbol_cost_map(backtest_cfg.get("spread_points_by_symbol"))
         try:
             oos_ratio = float(args.oos_ratio) if args.oos_ratio is not None else float(oos_ratio_cfg)
         except Exception:
@@ -1874,6 +2048,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             initial_balance=initial_balance,
             cost_cfg=cost_cfg,
             collision_policy=collision_policy,
+            simulate_bid_ask_fills=simulate_bid_ask_fills_cfg,
+            spread_aware_stop_triggers=spread_aware_stop_triggers_cfg,
+            gap_exit_at_open=gap_exit_at_open_cfg,
+            spread_points_default=spread_points_default_cfg,
+            spread_points_by_symbol=spread_points_by_symbol_cfg,
         )
 
         time_index: Dict[datetime, List[Tuple[str, int]]] = {}
@@ -1896,6 +2075,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         pending_orders: List[PendingOrder] = []
         signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
         last_close_by_symbol: Dict[str, float] = {}
+        last_bar_index_by_symbol: Dict[str, int] = {}
         equity_rows: List[Dict[str, Any]] = []
         scoring_v2_rows: List[Dict[str, Any]] = []
         scoring_v2_monitoring_rows: List[Dict[str, Any]] = []
@@ -1925,6 +2105,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "collision_resolution_policy": str(collision_policy),
             "collision_resolved_to_sl": 0,
             "collision_resolved_to_tp": 0,
+            "simulate_bid_ask_fills": bool(simulate_bid_ask_fills_cfg),
+            "spread_aware_stop_triggers": bool(spread_aware_stop_triggers_cfg),
+            "gap_exit_at_open": bool(gap_exit_at_open_cfg),
+            "spread_points_default": float(spread_points_default_cfg),
+            "spread_points_by_symbol": dict(spread_points_by_symbol_cfg),
             "spread_rejects_count": 0,
             "spread_rejects_by_symbol": {},
             "news_filter_unavailable_count": 0,
@@ -1960,6 +2145,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "post_fill_modify_attempts": 0,
             "post_fill_modify_failures": 0,
             "post_fill_force_close_count": 0,
+            "gap_exit_stop_loss_count": 0,
+            "gap_exit_take_profit_count": 0,
         }
 
         for bar_time in timeline:
@@ -1968,7 +2155,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 bundle = symbol_frames[symbol]
                 df = bundle["df_entry"]
                 bar = df.iloc[idx]
-                open_price = float(bar["open"])
+                bar_open_mid = float(bar["open"])
                 atr_for_setup_invalidation = atr_from_frame(df.iloc[: idx + 1], period=atr_window)
                 trend_state_now = str(bar.get("trend_state", "NEUTRAL")).strip().upper()
                 due = [o for o in pending_orders if o.symbol == symbol and o.execute_time == bar_time]
@@ -1976,6 +2163,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     continue
                 for order in due:
                     side = order.side.upper()
+                    open_price = broker.compute_entry_fill_price(symbol=symbol, side=side, mid_open=bar_open_mid)
                     reason_codes: List[str] = []
                     post_fill_reanchor_applied = False
                     inv_reason = get_setup_invalidation_reason(
@@ -2404,6 +2592,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 runtime_stats["bars_processed"] += 1
                 bar_close = float(bar["close"])
                 last_close_by_symbol[symbol] = bar_close
+                last_bar_index_by_symbol[symbol] = int(idx)
 
                 broker.process_bar(symbol=symbol, bar=bar, bar_time=bar_time, bar_index=idx)
 
@@ -2875,7 +3064,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             final_time = timeline[-1]
             for pos in list(broker.open_positions.values()):
                 sym = pos.get("symbol")
-                mark = last_close_by_symbol.get(sym, float(pos.get("entry_price", 0.0)))
+                mid_mark = last_close_by_symbol.get(sym, float(pos.get("entry_price", 0.0)))
+                mark = broker.compute_mark_exit_price(
+                    symbol=str(sym or ""),
+                    side=str(pos.get("type", "")),
+                    mid_price=float(mid_mark),
+                )
                 broker.close_position(
                     position_ticket=int(pos["ticket"]),
                     symbol=sym,
@@ -2883,7 +3077,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     price=float(mark),
                     close_time=final_time,
                     reason="end_of_backtest",
-                    close_bar_index=int(pos.get("entry_bar_index", 0)),
+                    close_bar_index=int(last_bar_index_by_symbol.get(str(sym), pos.get("entry_bar_index", 0))),
                 )
 
         tm_close_reasons: Dict[str, int] = {}
@@ -2913,6 +3107,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         )
         runtime_stats["collision_resolved_to_sl"] = int(broker.collision_resolved_to_sl)
         runtime_stats["collision_resolved_to_tp"] = int(broker.collision_resolved_to_tp)
+        runtime_stats["gap_exit_stop_loss_count"] = int(broker.gap_exit_stop_loss_count)
+        runtime_stats["gap_exit_take_profit_count"] = int(broker.gap_exit_take_profit_count)
 
         runtime_stats["max_open_positions_observed"] = broker.max_open_positions_observed
         merge_exception_counters_into(runtime_stats)
@@ -2951,6 +3147,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "oos_ratio": float(oos_ratio),
             "walk_forward_folds": int(walk_forward_folds),
             "collision_resolution_policy": str(collision_policy),
+            "simulate_bid_ask_fills": bool(simulate_bid_ask_fills_cfg),
+            "spread_aware_stop_triggers": bool(spread_aware_stop_triggers_cfg),
+            "gap_exit_at_open": bool(gap_exit_at_open_cfg),
+            "spread_points_default": float(spread_points_default_cfg),
+            "spread_points_by_symbol": dict(spread_points_by_symbol_cfg),
             "output_directory": run_dir,
         }
         temporal_validation = _compute_temporal_validation(

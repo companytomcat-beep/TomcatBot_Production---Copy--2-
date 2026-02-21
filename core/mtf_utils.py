@@ -94,6 +94,8 @@ def _load_symbol_df(
     engine: Any,
     *,
     count_required: Optional[int] = None,
+    closed_only: bool = False,
+    incremental: Optional[bool] = None,
 ) -> pd.DataFrame:
     """Load symbol candles from engine first, then CSV fallback."""
     tf = _normalize_timeframe(timeframe, "H4")
@@ -107,11 +109,28 @@ def _load_symbol_df(
         if engine is not None and hasattr(engine, "fetch_symbol_data"):
             if req is not None:
                 try:
-                    df = engine.fetch_symbol_data(symbol, tf, count=req)
+                    df = engine.fetch_symbol_data(
+                        symbol,
+                        tf,
+                        count=req,
+                        closed_only=bool(closed_only),
+                        incremental=incremental,
+                    )
+                except TypeError:
+                    try:
+                        df = engine.fetch_symbol_data(symbol, tf, count=req)
+                    except TypeError:
+                        df = engine.fetch_symbol_data(symbol, tf)
+            else:
+                try:
+                    df = engine.fetch_symbol_data(
+                        symbol,
+                        tf,
+                        closed_only=bool(closed_only),
+                        incremental=incremental,
+                    )
                 except TypeError:
                     df = engine.fetch_symbol_data(symbol, tf)
-            else:
-                df = engine.fetch_symbol_data(symbol, tf)
             if isinstance(df, pd.DataFrame) and not df.empty:
                 out_df = _with_time_column(df)
                 if req is not None and len(out_df) > req:
@@ -971,6 +990,9 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
     confirm_tf = _normalize_timeframe(tf_cfg.get("confirm_tf"), "H1")
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
     entry_tf = _normalize_timeframe(tf_cfg.get("entry_tf"), "M15")
+    execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
+    closed_only = bool(execution_cfg.get("signal_use_closed_bars_only", False))
+    incremental_enabled = bool(execution_cfg.get("incremental_data_enabled", False))
     bars_required = compute_required_mtf_bar_counts(cfg)
 
     if not mtf_enabled:
@@ -980,6 +1002,8 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
             trend_tf,
             engine,
             count_required=bars_required.get("trend"),
+            closed_only=closed_only,
+            incremental=incremental_enabled,
         )
         if isinstance(df_primary, pd.DataFrame) and not df_primary.empty:
             df_primary = df_primary.copy()
@@ -1007,6 +1031,8 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
         trend_tf,
         engine,
         count_required=bars_required.get("trend"),
+        closed_only=closed_only,
+        incremental=incremental_enabled,
     )
     df_entry = _load_symbol_df(
         base_dir,
@@ -1014,6 +1040,8 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
         entry_tf,
         engine,
         count_required=bars_required.get("entry"),
+        closed_only=closed_only,
+        incremental=incremental_enabled,
     )
     df_confirm = (
         _load_symbol_df(
@@ -1022,6 +1050,8 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
             confirm_tf,
             engine,
             count_required=bars_required.get("confirm"),
+            closed_only=closed_only,
+            incremental=incremental_enabled,
         )
         if confirm_enabled
         else None

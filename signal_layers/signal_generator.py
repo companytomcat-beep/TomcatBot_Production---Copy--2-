@@ -77,14 +77,74 @@ def _build_buy_levels(
     atr_value: float,
     sl_atr_buffer_mult: float,
     rr_target: float,
+    eql_groups: Optional[List[Dict[str, Any]]] = None,
+    swings: Optional[List[Dict[str, Any]]] = None,
+    liquidity_anchor_enabled: bool = False,
+    liquidity_anchor_lookback_bars: int = 80,
+    liquidity_cluster_tolerance: float = 0.0,
 ) -> Optional[tuple]:
     """Build SL/TP for buy setups using sweep low + ATR buffer."""
     try:
         base_low = float(level_price)
         if sweep_idx is not None and 0 <= int(sweep_idx) < len(df):
             base_low = min(base_low, float(df['low'].iat[int(sweep_idx)]))
+
+        anchor_low = float(base_low)
+        if bool(liquidity_anchor_enabled):
+            anchor_candidates: List[float] = [anchor_low]
+            tol = max(0.0, float(liquidity_cluster_tolerance))
+            sweep_i = int(sweep_idx) if sweep_idx is not None else (len(df) - 1)
+            start_idx = max(0, sweep_i - max(1, int(liquidity_anchor_lookback_bars)))
+            end_idx = min(len(df) - 1, sweep_i)
+
+            try:
+                window_low = float(df['low'].iloc[start_idx:end_idx + 1].min())
+                if window_low <= (base_low + tol):
+                    anchor_candidates.append(window_low)
+            except Exception:
+                pass
+
+            for lvl in (eql_groups or []):
+                try:
+                    lvl_price = float(lvl.get('price'))
+                except Exception:
+                    continue
+                if lvl_price > (base_low + tol):
+                    continue
+                idxs = lvl.get('indices') if isinstance(lvl, dict) else None
+                in_window = False
+                if isinstance(idxs, list) and idxs:
+                    for idx_raw in idxs:
+                        try:
+                            idx_i = int(idx_raw)
+                        except Exception:
+                            continue
+                        if start_idx <= idx_i <= end_idx:
+                            in_window = True
+                            break
+                else:
+                    in_window = True
+                if in_window:
+                    anchor_candidates.append(lvl_price)
+
+            for sw in (swings or []):
+                if str(sw.get('type', '')).lower() != 'low':
+                    continue
+                try:
+                    sw_idx = int(sw.get('idx'))
+                    sw_price = float(sw.get('price'))
+                except Exception:
+                    continue
+                if not (start_idx <= sw_idx <= end_idx):
+                    continue
+                if sw_price <= (base_low + tol):
+                    anchor_candidates.append(sw_price)
+
+            if anchor_candidates:
+                anchor_low = float(min(anchor_candidates))
+
         atr_buffer = max(0.0, float(atr_value) * float(sl_atr_buffer_mult))
-        sl = base_low - (atr_buffer * float(sl_multiplier))
+        sl = anchor_low - (atr_buffer * float(sl_multiplier))
         risk = float(entry) - float(sl)
         if risk <= 0:
             return None
@@ -103,14 +163,74 @@ def _build_sell_levels(
     atr_value: float,
     sl_atr_buffer_mult: float,
     rr_target: float,
+    eqh_groups: Optional[List[Dict[str, Any]]] = None,
+    swings: Optional[List[Dict[str, Any]]] = None,
+    liquidity_anchor_enabled: bool = False,
+    liquidity_anchor_lookback_bars: int = 80,
+    liquidity_cluster_tolerance: float = 0.0,
 ) -> Optional[tuple]:
     """Build SL/TP for sell setups using sweep high + ATR buffer."""
     try:
         base_high = float(level_price)
         if sweep_idx is not None and 0 <= int(sweep_idx) < len(df):
             base_high = max(base_high, float(df['high'].iat[int(sweep_idx)]))
+
+        anchor_high = float(base_high)
+        if bool(liquidity_anchor_enabled):
+            anchor_candidates: List[float] = [anchor_high]
+            tol = max(0.0, float(liquidity_cluster_tolerance))
+            sweep_i = int(sweep_idx) if sweep_idx is not None else (len(df) - 1)
+            start_idx = max(0, sweep_i - max(1, int(liquidity_anchor_lookback_bars)))
+            end_idx = min(len(df) - 1, sweep_i)
+
+            try:
+                window_high = float(df['high'].iloc[start_idx:end_idx + 1].max())
+                if window_high >= (base_high - tol):
+                    anchor_candidates.append(window_high)
+            except Exception:
+                pass
+
+            for lvl in (eqh_groups or []):
+                try:
+                    lvl_price = float(lvl.get('price'))
+                except Exception:
+                    continue
+                if lvl_price < (base_high - tol):
+                    continue
+                idxs = lvl.get('indices') if isinstance(lvl, dict) else None
+                in_window = False
+                if isinstance(idxs, list) and idxs:
+                    for idx_raw in idxs:
+                        try:
+                            idx_i = int(idx_raw)
+                        except Exception:
+                            continue
+                        if start_idx <= idx_i <= end_idx:
+                            in_window = True
+                            break
+                else:
+                    in_window = True
+                if in_window:
+                    anchor_candidates.append(lvl_price)
+
+            for sw in (swings or []):
+                if str(sw.get('type', '')).lower() != 'high':
+                    continue
+                try:
+                    sw_idx = int(sw.get('idx'))
+                    sw_price = float(sw.get('price'))
+                except Exception:
+                    continue
+                if not (start_idx <= sw_idx <= end_idx):
+                    continue
+                if sw_price >= (base_high - tol):
+                    anchor_candidates.append(sw_price)
+
+            if anchor_candidates:
+                anchor_high = float(max(anchor_candidates))
+
         atr_buffer = max(0.0, float(atr_value) * float(sl_atr_buffer_mult))
-        sl = base_high + (atr_buffer * float(sl_multiplier))
+        sl = anchor_high + (atr_buffer * float(sl_multiplier))
         risk = float(sl) - float(entry)
         if risk <= 0:
             return None
@@ -118,6 +238,22 @@ def _build_sell_levels(
         return float(sl), float(tp)
     except Exception:
         return None
+
+
+def _levels_directionally_valid(direction: str, entry: float, sl: float, tp: float) -> bool:
+    """Basic directional sanity check for generated SL/TP levels."""
+    try:
+        d = str(direction or "").strip().upper()
+        e = float(entry)
+        s = float(sl)
+        t = float(tp)
+    except (TypeError, ValueError):
+        return False
+    if d.startswith("B"):
+        return bool(s < e < t)
+    if d.startswith("S"):
+        return bool(t < e < s)
+    return False
 
 
 def _resolve_signal_logging_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -493,6 +629,9 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
 
     rr_target = _safe_float(strategy_cfg.get('rr_target', 2.0), 2.0)
     sl_atr_buffer_mult = _safe_float(strategy_cfg.get('sl_atr_buffer_mult', 0.2), 0.2)
+    sl_liquidity_anchor_enabled = bool(strategy_cfg.get('sl_liquidity_anchor_enabled', True))
+    sl_liquidity_anchor_lookback_bars = max(10, _safe_int(strategy_cfg.get('sl_liquidity_anchor_lookback_bars', 80), 80))
+    sl_liquidity_cluster_atr_mult = max(0.0, _safe_float(strategy_cfg.get('sl_liquidity_cluster_atr_mult', 0.15), 0.15))
     atr_window = _safe_int(strategy_cfg.get('atr_window', 14), 14)
     sweep_anchor_lookback = max(20, _safe_int(strategy_cfg.get('sweep_anchor_lookback_bars', 60), 60))
     sweep_max_candidates = max(1, _safe_int(strategy_cfg.get('sweep_max_candidates', 8), 8))
@@ -627,20 +766,6 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             out.append({'indices': [i], 'price': lvl * 0.99})
         return out
 
-    try:
-        swings = identify_swings(df)
-        struct = detect_structure(df, swings)
-    except Exception as exc:
-        record_exception(
-            "signal_layers.signal_generator.generate_signals",
-            operation="structure_analysis",
-            logger=logging.getLogger(__name__),
-            symbol=str(symbol or ""),
-            recoverable=True,
-            exc=exc,
-        )
-        return signals
-
     # News filter with explicit fail-mode behavior.
     if not bool(news_filter_enabled):
         news_status = {
@@ -725,8 +850,50 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         logging.info('[%s] Outside trading sessions; skipping signal generation', symbol)
         return signals
 
+    trend_state_available = bool('trend_state' in df.columns)
+    latest_trend_state = _row_state(df, len(df) - 1, 'trend_state', default='NEUTRAL')
+    buy_allowed_by_mtf = True
+    sell_allowed_by_mtf = bool(sell_enabled)
+    mtf_pre_gate_active = bool(mtf_enabled_cfg and trend_state_available)
+    if mtf_pre_gate_active:
+        if latest_trend_state == 'BULLISH':
+            sell_allowed_by_mtf = False
+        elif latest_trend_state == 'BEARISH':
+            buy_allowed_by_mtf = False
+        else:
+            buy_allowed_by_mtf = False
+            sell_allowed_by_mtf = False
+        logging.info(
+            '[%s] [MTF PRE-GATE] trend_state=%s buy_allowed=%s sell_allowed=%s',
+            symbol,
+            latest_trend_state,
+            buy_allowed_by_mtf,
+            sell_allowed_by_mtf,
+        )
+        if not buy_allowed_by_mtf and not sell_allowed_by_mtf:
+            logging.info('[%s] [MTF PRE-GATE] No allowed direction on current entry bar; skipping analysis', symbol)
+            return signals
+    elif bool(mtf_enabled_cfg):
+        logging.info('[%s] [MTF PRE-GATE] trend_state column missing; skipping pre-gate and using downstream MTF filter', symbol)
+
+    try:
+        swings = identify_swings(df)
+        struct = detect_structure(df, swings)
+    except Exception as exc:
+        record_exception(
+            "signal_layers.signal_generator.generate_signals",
+            operation="structure_analysis",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol or ""),
+            recoverable=True,
+            exc=exc,
+        )
+        return signals
+
     # BUY gating only; do not early-return so SELL path can run when enabled.
-    buy_state_ok = True
+    buy_state_ok = bool(buy_allowed_by_mtf)
+    if not buy_state_ok and mtf_pre_gate_active:
+        logging.info('[%s] [MTF PRE-GATE] BUY path skipped on current entry bar', symbol)
     if local_structure_gate_applied:
         if struct.get('state') != 'bullish':
             highs_before_last = [s['price'] for s in swings if s.get('type') == 'high' and s.get('idx', 0) < (len(df) - 1)]
@@ -766,6 +933,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         atr_for_levels = 0.0
     if atr_for_levels <= 0:
         atr_for_levels = _atr_from_df(df, period=atr_window)
+    liquidity_cluster_tolerance = float(atr_for_levels * sl_liquidity_cluster_atr_mult) if atr_for_levels > 0 else 0.0
     logging.info('[%s] [SCAN] Volatility Regime: %s', symbol, vol_info.get('regime', 'UNKNOWN') if vol_info else 'UNKNOWN')
     regime_for_threshold = str((vol_info or {}).get('regime', 'NORMAL')).strip().upper() if isinstance(vol_info, dict) else 'NORMAL'
     threshold_adjust_map = {
@@ -869,17 +1037,29 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     if sweep_tol <= 0:
         sweep_tol = max(1e-8, float(atr_for_levels) * 0.05) if atr_for_levels > 0 else 1e-8
 
-    buy_scan = collect_sweep_candidates(
-        df,
-        direction='bearish',
-        level_groups=buy_level_candidates,
-        swings=swings,
-        tolerance=sweep_tol,
-        lookback_bars=sweep_anchor_lookback,
-        max_candidates=sweep_max_candidates,
-        decision_min_idx=max(0, len(df) - int(sweep_signal_max_age)),
-        sweep_func=check_liquidity_sweep,
-    )
+    if buy_state_ok:
+        buy_scan = collect_sweep_candidates(
+            df,
+            direction='bearish',
+            level_groups=buy_level_candidates,
+            swings=swings,
+            tolerance=sweep_tol,
+            lookback_bars=sweep_anchor_lookback,
+            max_candidates=sweep_max_candidates,
+            decision_min_idx=max(0, len(df) - int(sweep_signal_max_age)),
+            sweep_func=check_liquidity_sweep,
+        )
+    else:
+        buy_scan = {
+            'candidates': [],
+            'counters': {
+                'anchors_total': 0,
+                'anchors_from_eq': 0,
+                'anchors_from_swings': 0,
+                'sweep_candidates_found': 0,
+            },
+            'rejected_reasons': {'BUY_DISABLED_BY_PRE_GATE': 1},
+        }
     sweep_diag['buy'] = {
         'counters': dict(buy_scan.get('counters') or {}),
         'rejected_reasons': dict(buy_scan.get('rejected_reasons') or {}),
@@ -909,6 +1089,29 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             )
             _bump_side_reason('buy', 'STALE_SWEEP_CANDIDATE')
             continue
+        candidate_trend_state = latest_trend_state
+        if mtf_pre_gate_active:
+            candidate_trend_state = _row_state(df, decision_idx, 'trend_state', default=latest_trend_state)
+            if candidate_trend_state != 'BULLISH':
+                reject_reason = 'MTF_TREND_NEUTRAL_PRE_GATE' if candidate_trend_state == 'NEUTRAL' else 'MTF_DIRECTION_PRE_GATE_FAIL'
+                _emit_signal_log(
+                    'SIGNAL_DETECTED',
+                    'BUY',
+                    bar_idx=decision_idx,
+                    reason=reject_reason,
+                    rejected_candidate=True,
+                    sweep_candidate=cand,
+                )
+                _emit_signal_log(
+                    'SIGNAL_REJECTED',
+                    'BUY',
+                    bar_idx=decision_idx,
+                    reason=reject_reason,
+                    rejected_candidate=True,
+                    sweep_candidate=cand,
+                )
+                _bump_side_reason('buy', reject_reason)
+                continue
         formed_idx = cand.get('formed_idx')
         anchor_idx = int(formed_idx) if formed_idx is not None else int(sweep_idx)
         sweep_check = {
@@ -1091,6 +1294,11 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             atr_value=atr_for_levels,
             sl_atr_buffer_mult=sl_atr_buffer_mult,
             rr_target=rr_target,
+            eql_groups=eqls,
+            swings=swings,
+            liquidity_anchor_enabled=sl_liquidity_anchor_enabled,
+            liquidity_anchor_lookback_bars=sl_liquidity_anchor_lookback_bars,
+            liquidity_cluster_tolerance=liquidity_cluster_tolerance,
         )
         if levels is None:
             _emit_signal_log(
@@ -1105,6 +1313,21 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             )
             continue
         sl, tp = levels
+        if not _levels_directionally_valid('BUY', entry, sl, tp):
+            _emit_signal_log(
+                'SIGNAL_REJECTED',
+                'BUY',
+                bar_idx=decision_idx,
+                raw_score=float(score),
+                entry=entry,
+                sl=sl,
+                tp=tp,
+                reason='LEVEL_SIDE_INVALID_BUY',
+                rejected_candidate=True,
+                sweep_candidate=cand,
+            )
+            _bump_side_reason('buy', 'LEVEL_SIDE_INVALID_BUY')
+            continue
         breakdown_buy = _compute_scoring_v2(
             "BUY",
             decision_idx,
@@ -1191,8 +1414,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 )
 
     # SELL candidate path (symmetric to BUY), controlled by explicit sell_signals_enabled.
-    if sell_enabled:
-        sell_state_ok = True
+    if sell_enabled and sell_allowed_by_mtf:
+        sell_state_ok = bool(sell_allowed_by_mtf)
         if local_structure_gate_applied:
             if struct.get('state') != 'bearish':
                 lows_before_last = [s['price'] for s in swings if s.get('type') == 'low' and s.get('idx', 0) < (len(df) - 1)]
@@ -1283,6 +1506,29 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     )
                     _bump_side_reason('sell', 'STALE_SWEEP_CANDIDATE')
                     continue
+                candidate_trend_state = latest_trend_state
+                if mtf_pre_gate_active:
+                    candidate_trend_state = _row_state(df, decision_idx, 'trend_state', default=latest_trend_state)
+                    if candidate_trend_state != 'BEARISH':
+                        reject_reason = 'MTF_TREND_NEUTRAL_PRE_GATE' if candidate_trend_state == 'NEUTRAL' else 'MTF_DIRECTION_PRE_GATE_FAIL'
+                        _emit_signal_log(
+                            'SIGNAL_DETECTED',
+                            'SELL',
+                            bar_idx=decision_idx,
+                            reason=reject_reason,
+                            rejected_candidate=True,
+                            sweep_candidate=cand,
+                        )
+                        _emit_signal_log(
+                            'SIGNAL_REJECTED',
+                            'SELL',
+                            bar_idx=decision_idx,
+                            reason=reject_reason,
+                            rejected_candidate=True,
+                            sweep_candidate=cand,
+                        )
+                        _bump_side_reason('sell', reject_reason)
+                        continue
                 formed_idx = cand.get('formed_idx')
                 anchor_idx = int(formed_idx) if formed_idx is not None else int(sweep_idx)
                 sweep_check = {
@@ -1467,6 +1713,11 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     atr_value=atr_for_levels,
                     sl_atr_buffer_mult=sl_atr_buffer_mult,
                     rr_target=rr_target,
+                    eqh_groups=eqhs,
+                    swings=swings,
+                    liquidity_anchor_enabled=sl_liquidity_anchor_enabled,
+                    liquidity_anchor_lookback_bars=sl_liquidity_anchor_lookback_bars,
+                    liquidity_cluster_tolerance=liquidity_cluster_tolerance,
                 )
                 if levels is None:
                     _emit_signal_log(
@@ -1481,6 +1732,21 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     )
                     continue
                 sl, tp = levels
+                if not _levels_directionally_valid('SELL', entry, sl, tp):
+                    _emit_signal_log(
+                        'SIGNAL_REJECTED',
+                        'SELL',
+                        bar_idx=decision_idx,
+                        raw_score=float(score),
+                        entry=entry,
+                        sl=sl,
+                        tp=tp,
+                        reason='LEVEL_SIDE_INVALID_SELL',
+                        rejected_candidate=True,
+                        sweep_candidate=cand,
+                    )
+                    _bump_side_reason('sell', 'LEVEL_SIDE_INVALID_SELL')
+                    continue
                 breakdown_sell = _compute_scoring_v2(
                     "SELL",
                     decision_idx,
@@ -1565,6 +1831,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                             scoring_v2=breakdown_sell,
                         )
                     )
+    elif sell_enabled and not sell_allowed_by_mtf:
+        logging.info('[%s] [MTF PRE-GATE] SELL path skipped on current entry bar', symbol)
 
     assign_rank_positions(signals)
     legacy_signals = list(signals)

@@ -40,6 +40,15 @@ class RiskConfig(BaseModel):
 class StrategyConfig(BaseModel):
     atr_window: int = 14
     swing_window: int = 5
+    rr_target: float = 2.0
+    sl_atr_buffer_mult: float = 0.2
+    sweep_anchor_lookback_bars: int = 60
+    sweep_max_candidates: int = 8
+    sweep_signal_max_age_bars: int = 3
+    # SL anchoring behind nearby liquidity pools (opt-in style defaults kept active for safer placement).
+    sl_liquidity_anchor_enabled: bool = True
+    sl_liquidity_anchor_lookback_bars: int = 80
+    sl_liquidity_cluster_atr_mult: float = 0.15
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
     # Scoring V2 (diagnostic ranking only in SC0-RANK phase; no accept/reject impact).
@@ -152,7 +161,16 @@ class ExecutionConfig(BaseModel):
     time_mgmt_allow_loss_exit: bool = False
     time_mgmt_max_loss_r_multiple: float = 0.2
     time_mgmt_min_progress_r: float = 0.2
-    dry_run_orders: bool = True
+    # Incremental market-data mode (closed bars + rolling cache/history persistence).
+    incremental_data_enabled: bool = False
+    incremental_probe_bars: int = 6
+    signal_use_closed_bars_only: bool = False
+    incremental_persist_history: bool = True
+    incremental_cache_rows: int = 500
+    # Optional realtime tick cache for management/runtime pricing.
+    tick_feed_enabled: bool = False
+    tick_poll_interval_sec: float = 0.5
+    dry_run_orders: bool = False
 
 
 class LoggingConfig(BaseModel):
@@ -170,6 +188,13 @@ class BacktestConfig(BaseModel):
     walk_forward_folds: int = 4
     # Same-bar SL/TP collision resolution policy for backtest engine.
     collision_resolution_policy: str = "SL_FIRST"  # SL_FIRST | TP_FIRST | OPEN_DISTANCE
+    # Execution-physics realism controls (backtest-only).
+    simulate_bid_ask_fills: bool = True
+    spread_aware_stop_triggers: bool = True
+    gap_exit_at_open: bool = True
+    # Deterministic spread calibration for backtest execution.
+    spread_points_default: float = 0.0
+    spread_points_by_symbol: Dict[str, float] = Field(default_factory=dict)
 
 
 class _ConfigModel(BaseModel):
