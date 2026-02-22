@@ -31,6 +31,7 @@ symbols:
 - USDCAD
 - EURJPY
 - AUDCHF
+- AUDUSD
 strategy:
   atr_window: 14
   swing_window: 5
@@ -66,7 +67,7 @@ strategy:
     ny:
     - 12
     - 21
-  score_threshold: 55
+  score_threshold: 58
   rr_target: 2.0
   sl_atr_buffer_mult: 0.6
   sl_liquidity_anchor_enabled: true
@@ -83,7 +84,7 @@ strategy:
   scoring_v2_top_n_per_cycle: 1
   scoring_v2_min_quality: 0
   scoring_v2_min_confidence: 0.0
-  scoring_v2_min_rank_score: 30.0
+  scoring_v2_min_rank_score: 40.0
   scoring_v2_tiebreaker: QUALITY
   scoring_v2_selection_scope: PER_SYMBOL
   scoring_v2_window_mode: NONE
