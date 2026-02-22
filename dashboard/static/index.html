@@ -69,6 +69,7 @@
   <nav id="pageTabs" class="page-tabs glass">
     <button id="pageTabHome" type="button" class="page-tab active">هوم</button>
     <button id="pageTabSettings" type="button" class="page-tab">تنظیمات</button>
+    <button id="pageTabBacktest" type="button" class="page-tab">بک‌تست</button>
   </nav>
 
   <main id="homePanel" class="layout dashboard-shell">
@@ -278,6 +279,134 @@
         </div>
         <div class="config-actions">
           <span id="saveResult" class="muted"></span>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <main id="backtestPanel" class="layout backtest-shell hidden">
+    <section class="grid backtest-grid">
+      <article class="card glass">
+        <div class="card-head">
+          <h3 id="backtestTitle">مرکز بک‌تست</h3>
+          <div class="card-head-actions">
+            <button class="btn ghost" id="reloadBacktestRunsBtn">به‌روزرسانی تاریخچه</button>
+          </div>
+        </div>
+
+        <div class="bt-controls">
+          <div class="bt-field">
+            <label id="btRangeValueLabel" for="backtestRangeValue">مقدار بازه</label>
+            <input id="backtestRangeValue" type="number" min="1" max="365" step="1" value="7" />
+          </div>
+          <div class="bt-field">
+            <label id="btRangeUnitLabel" for="backtestRangeUnit">واحد بازه</label>
+            <select id="backtestRangeUnit">
+              <option value="day">روز</option>
+              <option value="month">ماه</option>
+            </select>
+          </div>
+          <div class="bt-field">
+            <label id="btTimeframeLabel" for="backtestTimeframe">تایم‌فریم اجرا</label>
+            <select id="backtestTimeframe"></select>
+          </div>
+          <div class="bt-field">
+            <label id="btInitialBalanceLabel" for="backtestInitialBalance">بالانس شروع (اختیاری)</label>
+            <input id="backtestInitialBalance" type="number" step="0.01" min="0" placeholder="مثال: 10000" />
+          </div>
+          <div class="bt-field bt-switch">
+            <span id="btAllSymbolsLabel">همه نمادها</span>
+            <label class="theme-switch" for="backtestAllSymbols">
+              <input id="backtestAllSymbols" type="checkbox" checked />
+              <span class="theme-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="bt-symbols-wrap">
+          <div class="card-head config-form-head">
+            <label id="btSymbolsLabel" class="muted">نمادهای انتخابی</label>
+            <div class="card-head-actions">
+              <button class="btn ghost" id="btSelectAllSymbolsBtn">انتخاب همه</button>
+              <button class="btn ghost" id="btClearSymbolsBtn">پاک‌کردن</button>
+            </div>
+          </div>
+          <div id="backtestSymbolsMeta" class="muted">-</div>
+          <div id="backtestSymbolsList" class="bt-symbols-list"></div>
+        </div>
+
+        <div class="bt-actions">
+          <button class="btn primary" id="startBacktestBtn">شروع بک‌تست</button>
+          <button class="btn ghost" id="cancelBacktestBtn">توقف بک‌تست</button>
+          <span id="backtestActionResult" class="muted"></span>
+        </div>
+
+        <div class="bt-progress">
+          <div class="bt-progress-track">
+            <div id="backtestProgressBar" class="bt-progress-bar" style="width: 0%;"></div>
+          </div>
+          <div class="bt-progress-row">
+            <span id="backtestProgressLabel">پیشرفت: ۰٪</span>
+            <span id="backtestProgressStage" class="muted">مرحله: آماده</span>
+          </div>
+          <div id="backtestCurrentMeta" class="muted">-</div>
+        </div>
+      </article>
+
+      <article class="card glass">
+        <div class="card-head">
+          <h3 id="backtestRunsTitle">تاریخچه بک‌تست‌ها</h3>
+        </div>
+        <div class="table-wrap">
+          <table id="backtestRunsTable">
+            <thead>
+              <tr>
+                <th id="thBtRunId">شناسه اجرا</th>
+                <th id="thBtGenerated">زمان اجرا</th>
+                <th id="thBtRange">بازه</th>
+                <th id="thBtTf">تایم‌فریم</th>
+                <th id="thBtSymbols">نمادها</th>
+                <th id="thBtTrades">تعداد معامله</th>
+                <th id="thBtNet">سود خالص</th>
+                <th id="thBtNetPct">درصد سود</th>
+                <th id="thBtPf">پرافیت فکتور</th>
+                <th id="thBtWinrate">نرخ برد</th>
+                <th id="thBtDd">افت سرمایه</th>
+                <th id="thBtExpectancy">امید ریاضی</th>
+                <th id="thBtFinalBalance">بالانس نهایی</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card glass">
+        <div class="card-head">
+          <h3 id="backtestResultTitle">نتیجه اجرای انتخاب‌شده</h3>
+        </div>
+        <div id="backtestResultSummary" class="chips"></div>
+        <div class="table-wrap">
+          <table id="backtestSymbolPerfTable">
+            <thead>
+              <tr>
+                <th id="thBtSym">نماد</th>
+                <th id="thBtSymTrades">معامله</th>
+                <th id="thBtSymWins">برد</th>
+                <th id="thBtSymLosses">باخت</th>
+                <th id="thBtSymWinrate">نرخ برد</th>
+                <th id="thBtSymNet">سود خالص</th>
+                <th id="thBtSymGrossProfit">سود ناخالص</th>
+                <th id="thBtSymGrossLoss">زیان ناخالص</th>
+                <th id="thBtSymPf">پرافیت فکتور</th>
+                <th id="thBtSymAvgPnl">میانگین سود</th>
+                <th id="thBtSymAvgRr">میانگین R</th>
+                <th id="thBtSymAvgDuration">میانگین زمان</th>
+                <th id="thBtSymVolume">حجم کل</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
         </div>
       </article>
     </section>

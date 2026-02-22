@@ -735,6 +735,117 @@ tbody tr:hover {
   display: none !important;
 }
 
+.backtest-shell {
+  margin-top: 14px;
+}
+
+.backtest-grid {
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.bt-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.bt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bt-field label,
+.bt-field span {
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.bt-field input,
+.bt-field select {
+  border: 1px solid var(--stroke);
+  background: var(--input-bg);
+  color: var(--input-text);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-family: inherit;
+}
+
+.bt-switch {
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+.bt-symbols-wrap {
+  margin: 10px 0 8px;
+}
+
+#backtestSymbolsMeta {
+  margin-top: 6px;
+  font-size: 0.82rem;
+}
+
+.bt-symbols-list {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+  background: var(--btn-ghost-bg);
+}
+
+.bt-symbol {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+.bt-actions {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bt-progress {
+  margin-top: 14px;
+}
+
+.bt-progress-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(43, 100, 121, 0.18);
+  overflow: hidden;
+  border: 1px solid var(--stroke);
+}
+
+.bt-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--siemens-green), var(--teal), var(--sky));
+  transition: width 0.35s ease;
+}
+
+.bt-progress-row {
+  margin-top: 7px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+#backtestRunsTable tbody tr.active {
+  background: rgba(19, 185, 183, 0.14);
+}
+
 .config-form-head {
   margin-bottom: 8px;
 }

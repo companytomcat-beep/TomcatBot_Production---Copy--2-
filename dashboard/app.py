@@ -250,6 +250,43 @@ def api_control_set(
     )
 
 
+@app.get("/api/backtest/options")
+def api_backtest_options() -> Dict[str, Any]:
+    return services.get_backtest_options()
+
+
+@app.get("/api/backtest/status")
+def api_backtest_status() -> Dict[str, Any]:
+    return services.get_backtest_job_status()
+
+
+@app.get("/api/backtest/runs")
+def api_backtest_runs(limit: int = Query(default=40, ge=1, le=300)) -> Dict[str, Any]:
+    return services.list_backtest_runs(limit=limit)
+
+
+@app.get("/api/backtest/run/{run_id}")
+def api_backtest_run_details(run_id: str) -> Dict[str, Any]:
+    return services.get_backtest_run_details(run_id=run_id)
+
+
+@app.post("/api/backtest/run")
+def api_backtest_run_start(
+    payload: Dict[str, Any],
+    x_dashboard_token: str | None = Header(default=None),
+) -> Dict[str, Any]:
+    _require_write_token(x_dashboard_token)
+    return services.start_backtest_job(payload=payload or {})
+
+
+@app.post("/api/backtest/cancel")
+def api_backtest_cancel(
+    x_dashboard_token: str | None = Header(default=None),
+) -> Dict[str, Any]:
+    _require_write_token(x_dashboard_token)
+    return services.cancel_backtest_job()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="TomcatBot Dashboard")
     parser.add_argument("--host", default="0.0.0.0")

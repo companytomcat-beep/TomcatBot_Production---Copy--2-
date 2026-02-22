@@ -36,6 +36,10 @@ DATA_HISTORY_DIR = ROOT_DIR / "data_history"
 PID_FILE_PATH = ROOT_DIR / "bot.pid"
 MAIN_ENTRYPOINT = ROOT_DIR / "main.py"
 LAUNCHER_LOG_PATH = LOG_DIR / "dashboard_robot_launcher.log"
+BACKTEST_ENTRYPOINT = ROOT_DIR / "backtest" / "run_backtest.py"
+BACKTEST_OUTPUT_DIR = ROOT_DIR / "backtest" / "output"
+BACKTEST_PROGRESS_DIR = ROOT_DIR / "runtime" / "backtest"
+BACKTEST_LAUNCHER_LOG_PATH = LOG_DIR / "dashboard_backtest_launcher.log"
 
 LOG_TIME_RE = re.compile(r"^\[(?P<ts>[^\]]+)\]")
 _BROKER_CACHE_LOCK = threading.RLock()
@@ -50,6 +54,31 @@ _BROKER_HISTORY_CACHE_TTL_SEC = 12.0
 _MARKET_WATCH_CACHE_LOCK = threading.RLock()
 _MARKET_WATCH_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
 _MARKET_WATCH_CACHE_TTL_SEC = 2.0
+_BACKTEST_JOB_LOCK = threading.RLock()
+_TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
+_BACKTEST_JOB_STATE: Dict[str, Any] = {
+    "running": False,
+    "job_id": None,
+    "run_id": None,
+    "run_dir": None,
+    "progress_pct": 0.0,
+    "stage": "idle",
+    "message": "",
+    "started_at_utc": None,
+    "finished_at_utc": None,
+    "process_pid": None,
+    "return_code": None,
+    "success": None,
+    "error": None,
+    "progress_file": None,
+    "symbols": [],
+    "months": None,
+    "days": None,
+    "range_unit": None,
+    "range_value": None,
+    "timeframe": None,
+    "report_path": None,
+}
 
 
 @dataclass
@@ -62,6 +91,74 @@ class LayerStatus:
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _now_tehran() -> datetime:
+    return _now_utc().astimezone(_TEHRAN_TZ)
+
+
+def _gregorian_to_jalali(gy: int, gm: int, gd: int) -> Tuple[int, int, int]:
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (
+        355666
+        + (365 * gy)
+        + ((gy2 + 3) // 4)
+        - ((gy2 + 99) // 100)
+        + ((gy2 + 399) // 400)
+        + gd
+        + g_d_m[gm - 1]
+    )
+    jy = -1595 + (33 * (days // 12053))
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + (days // 31)
+        jd = 1 + (days % 31)
+    else:
+        jm = 7 + ((days - 186) // 30)
+        jd = 1 + ((days - 186) % 30)
+    return int(jy), int(jm), int(jd)
+
+
+def _fmt_jalali_tehran(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local_dt = dt.astimezone(_TEHRAN_TZ)
+    jy, jm, jd = _gregorian_to_jalali(local_dt.year, local_dt.month, local_dt.day)
+    return f"{jy:04d}/{jm:02d}/{jd:02d} {local_dt:%H:%M:%S}"
+
+
+def _jalali_run_id() -> str:
+    now_local = _now_tehran()
+    jy, jm, jd = _gregorian_to_jalali(now_local.year, now_local.month, now_local.day)
+    return f"{jy:04d}{jm:02d}{jd:02d}_{now_local:%H%M%S}"
+
+
+def _sanitize_run_id(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    cleaned = re.sub(r"[^0-9A-Za-z._-]+", "_", txt)
+    cleaned = cleaned.strip("._-")
+    return cleaned[:96]
+
+
+def _read_json_file(path: Path) -> Dict[str, Any]:
+    try:
+        if not path.exists():
+            return {}
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def _read_tail_lines(path: Path, limit: int = 400) -> List[str]:
@@ -444,6 +541,431 @@ def apply_config_form_updates(updates: Dict[str, Any]) -> Tuple[bool, str]:
     except Exception as exc:
         return False, f"YAML serialization failed: {exc}"
     return write_config_text(yaml_text)
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        dt = pd.to_datetime(raw, utc=True, errors="coerce")
+        if pd.isna(dt):
+            return None
+        py = dt.to_pydatetime()
+        if py.tzinfo is None:
+            py = py.replace(tzinfo=timezone.utc)
+        return py.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _copy_backtest_state() -> Dict[str, Any]:
+    with _BACKTEST_JOB_LOCK:
+        return json.loads(json.dumps(_BACKTEST_JOB_STATE, ensure_ascii=False, default=str))
+
+
+def _set_backtest_state(**updates: Any) -> Dict[str, Any]:
+    with _BACKTEST_JOB_LOCK:
+        _BACKTEST_JOB_STATE.update(updates)
+        return json.loads(json.dumps(_BACKTEST_JOB_STATE, ensure_ascii=False, default=str))
+
+
+def _resolve_backtest_symbols(payload_symbols: Any, all_symbols: bool) -> List[str]:
+    cfg = _load_config_dict()
+    cfg_symbols = [str(s).strip().upper() for s in (cfg.get("symbols") or []) if str(s).strip()]
+    if all_symbols:
+        return list(dict.fromkeys(cfg_symbols))
+    if not payload_symbols:
+        return []
+    if isinstance(payload_symbols, str):
+        raw_list = [x.strip().upper() for x in payload_symbols.split(",") if str(x).strip()]
+    elif isinstance(payload_symbols, list):
+        raw_list = [str(x).strip().upper() for x in payload_symbols if str(x).strip()]
+    else:
+        raw_list = []
+    if not raw_list:
+        return list(dict.fromkeys(cfg_symbols))
+    cfg_set = set(cfg_symbols)
+    filtered = [s for s in raw_list if s in cfg_set]
+    return list(dict.fromkeys(filtered))
+
+
+def get_backtest_options() -> Dict[str, Any]:
+    cfg = _load_config_dict()
+    tf_cfg = resolve_timeframes(cfg)
+    symbols = [str(s).strip().upper() for s in (cfg.get("symbols") or []) if str(s).strip()]
+    default_tf = str(tf_cfg.get("entry_tf") or "M15").upper()
+    allowed_tf = ["M15", "H1", "H4", "D1"]
+    if default_tf not in allowed_tf:
+        default_tf = "M15"
+    return {
+        "symbols": list(dict.fromkeys(symbols)),
+        "timeframes": allowed_tf,
+        "default_months": 1,
+        "default_days": 7,
+        "default_range_unit": "day",
+        "default_range_value": 7,
+        "default_timeframe": default_tf,
+        "default_all_symbols": True,
+        "running_job": _copy_backtest_state(),
+    }
+
+
+def _backtest_summary_from_report(run_dir: Path, report: Dict[str, Any]) -> Dict[str, Any]:
+    meta = report.get("run_metadata", {}) if isinstance(report, dict) else {}
+    summary = report.get("summary", {}) if isinstance(report, dict) else {}
+    drawdown = report.get("drawdown", {}) if isinstance(report, dict) else {}
+    generated_utc_raw = meta.get("generated_at_utc")
+    generated_utc_dt = _parse_iso_utc(generated_utc_raw)
+    if generated_utc_dt is None:
+        try:
+            generated_utc_dt = datetime.fromtimestamp(run_dir.stat().st_mtime, tz=timezone.utc)
+        except Exception:
+            generated_utc_dt = _now_utc()
+    generated_utc = generated_utc_dt.isoformat()
+    generated_tehran_jalali = _fmt_jalali_tehran(generated_utc_dt)
+    return {
+        "run_id": str(run_dir.name),
+        "run_dir": str(run_dir),
+        "generated_at_utc": generated_utc,
+        "generated_at_tehran_jalali": generated_tehran_jalali,
+        "months": int(meta.get("months", 0) or 0),
+        "days": int(meta.get("days", 0) or 0),
+        "range_unit": str(meta.get("range_unit") or ""),
+        "range_value": int(meta.get("range_value", 0) or 0),
+        "timeframe": str(meta.get("timeframe") or ""),
+        "entry_tf": str(meta.get("entry_tf") or ""),
+        "trend_tf": str(meta.get("trend_tf") or ""),
+        "confirm_tf_enabled": bool(meta.get("confirm_tf_enabled", False)),
+        "symbols_count": len(meta.get("symbols_with_data") or []),
+        "symbols_with_data": list(meta.get("symbols_with_data") or []),
+        "total_trades": int(summary.get("total_trades", 0) or 0),
+        "net_profit": float(summary.get("net_profit", 0.0) or 0.0),
+        "net_profit_pct": float(summary.get("net_profit_pct", 0.0) or 0.0),
+        "profit_factor": summary.get("profit_factor"),
+        "win_rate_pct": float(summary.get("win_rate_pct", 0.0) or 0.0),
+        "expectancy_per_trade": float(summary.get("expectancy_per_trade", 0.0) or 0.0),
+        "max_drawdown_pct": float(drawdown.get("max_drawdown_pct", 0.0) or 0.0),
+        "avg_rr_realized": float(summary.get("avg_rr_realized", 0.0) or 0.0),
+        "initial_balance": float(summary.get("initial_balance", 0.0) or 0.0),
+        "final_balance": float(summary.get("final_balance", 0.0) or 0.0),
+    }
+
+
+def list_backtest_runs(limit: int = 40) -> Dict[str, Any]:
+    lim = max(1, min(300, int(limit)))
+    rows: List[Dict[str, Any]] = []
+    if BACKTEST_OUTPUT_DIR.exists():
+        for d in BACKTEST_OUTPUT_DIR.iterdir():
+            if not d.is_dir():
+                continue
+            report = _read_json_file(d / "backtest_report.json")
+            if report:
+                rows.append(_backtest_summary_from_report(d, report))
+            else:
+                try:
+                    mdt = datetime.fromtimestamp(d.stat().st_mtime, tz=timezone.utc)
+                except Exception:
+                    mdt = _now_utc()
+                rows.append(
+                    {
+                        "run_id": str(d.name),
+                        "run_dir": str(d),
+                        "generated_at_utc": mdt.isoformat(),
+                        "generated_at_tehran_jalali": _fmt_jalali_tehran(mdt),
+                        "months": 0,
+                        "days": 0,
+                        "range_unit": "",
+                        "range_value": 0,
+                        "timeframe": "",
+                        "entry_tf": "",
+                        "trend_tf": "",
+                        "confirm_tf_enabled": False,
+                        "symbols_count": 0,
+                        "symbols_with_data": [],
+                        "total_trades": 0,
+                        "net_profit": 0.0,
+                        "net_profit_pct": 0.0,
+                        "profit_factor": None,
+                        "win_rate_pct": 0.0,
+                        "expectancy_per_trade": 0.0,
+                        "max_drawdown_pct": 0.0,
+                        "avg_rr_realized": 0.0,
+                        "initial_balance": 0.0,
+                        "final_balance": 0.0,
+                    }
+                )
+    rows.sort(key=lambda x: str(x.get("generated_at_utc") or ""), reverse=True)
+    return {
+        "count": len(rows[:lim]),
+        "rows": rows[:lim],
+        "running_job": _copy_backtest_state(),
+    }
+
+
+def get_backtest_run_details(run_id: str) -> Dict[str, Any]:
+    rid = _sanitize_run_id(run_id)
+    if not rid:
+        return {"ok": False, "error": "invalid_run_id"}
+    run_dir = (BACKTEST_OUTPUT_DIR / rid).resolve()
+    try:
+        run_dir.relative_to(BACKTEST_OUTPUT_DIR.resolve())
+    except Exception:
+        return {"ok": False, "error": "invalid_run_path"}
+    if not run_dir.exists() or not run_dir.is_dir():
+        return {"ok": False, "error": "run_not_found"}
+
+    report = _read_json_file(run_dir / "backtest_report.json")
+    summary_row = _backtest_summary_from_report(run_dir, report) if report else None
+    symbol_rows: List[Dict[str, Any]] = []
+    symbol_csv = run_dir / "symbol_performance.csv"
+    if symbol_csv.exists():
+        try:
+            df = pd.read_csv(symbol_csv)
+            if not df.empty:
+                symbol_rows = df.fillna("").to_dict(orient="records")
+        except Exception:
+            symbol_rows = []
+    files = {
+        "report_path": str(run_dir / "backtest_report.json"),
+        "trades_path": str(run_dir / "backtest_trades.csv"),
+        "equity_curve_path": str(run_dir / "equity_curve.csv"),
+        "symbol_performance_path": str(symbol_csv),
+        "management_events_path": str(run_dir / "management_events.csv"),
+        "scoring_v2_path": str(run_dir / "scoring_v2.csv"),
+    }
+    return {
+        "ok": True,
+        "run_id": rid,
+        "run_dir": str(run_dir),
+        "summary_row": summary_row,
+        "report": report,
+        "symbol_performance_rows": symbol_rows,
+        "files": files,
+    }
+
+
+def _update_backtest_progress_from_file(job_id: str, progress_file: Path) -> None:
+    payload = _read_json_file(progress_file)
+    if not payload:
+        return
+    with _BACKTEST_JOB_LOCK:
+        if str(_BACKTEST_JOB_STATE.get("job_id") or "") != str(job_id):
+            return
+        pct = float(payload.get("progress_pct", _BACKTEST_JOB_STATE.get("progress_pct", 0.0)) or 0.0)
+        _BACKTEST_JOB_STATE["progress_pct"] = max(0.0, min(100.0, pct))
+        _BACKTEST_JOB_STATE["stage"] = str(payload.get("stage") or _BACKTEST_JOB_STATE.get("stage") or "running")
+        _BACKTEST_JOB_STATE["message"] = str(payload.get("message") or _BACKTEST_JOB_STATE.get("message") or "")
+        run_dir = payload.get("run_dir")
+        if run_dir:
+            _BACKTEST_JOB_STATE["run_dir"] = str(run_dir)
+        run_id = payload.get("run_id")
+        if run_id:
+            _BACKTEST_JOB_STATE["run_id"] = str(run_id)
+
+
+def _monitor_backtest_job(job_id: str, proc: subprocess.Popen[Any], progress_file: Path) -> None:
+    while True:
+        _update_backtest_progress_from_file(job_id, progress_file)
+        rc = proc.poll()
+        if rc is not None:
+            break
+        time.sleep(0.8)
+    _update_backtest_progress_from_file(job_id, progress_file)
+    with _BACKTEST_JOB_LOCK:
+        if str(_BACKTEST_JOB_STATE.get("job_id") or "") != str(job_id):
+            return
+        _BACKTEST_JOB_STATE["running"] = False
+        _BACKTEST_JOB_STATE["finished_at_utc"] = _now_utc().isoformat()
+        _BACKTEST_JOB_STATE["process_pid"] = None
+        _BACKTEST_JOB_STATE["return_code"] = int(proc.returncode or 0)
+        _BACKTEST_JOB_STATE["success"] = bool((proc.returncode or 0) == 0)
+        if _BACKTEST_JOB_STATE["success"]:
+            _BACKTEST_JOB_STATE["progress_pct"] = 100.0
+            _BACKTEST_JOB_STATE["stage"] = "completed"
+            _BACKTEST_JOB_STATE["message"] = "Backtest completed"
+        else:
+            _BACKTEST_JOB_STATE["stage"] = "failed"
+            _BACKTEST_JOB_STATE["message"] = "Backtest failed"
+            _BACKTEST_JOB_STATE["error"] = f"return_code={proc.returncode}"
+        run_id = str(_BACKTEST_JOB_STATE.get("run_id") or "")
+        if run_id:
+            run_dir = BACKTEST_OUTPUT_DIR / run_id
+            if run_dir.exists():
+                _BACKTEST_JOB_STATE["run_dir"] = str(run_dir)
+                rpt = run_dir / "backtest_report.json"
+                if rpt.exists():
+                    _BACKTEST_JOB_STATE["report_path"] = str(rpt)
+
+
+def get_backtest_job_status() -> Dict[str, Any]:
+    return _copy_backtest_state()
+
+
+def start_backtest_job(payload: Dict[str, Any]) -> Dict[str, Any]:
+    data = payload if isinstance(payload, dict) else {}
+    with _BACKTEST_JOB_LOCK:
+        if bool(_BACKTEST_JOB_STATE.get("running", False)):
+            return {"ok": False, "error": "backtest_already_running", "job": _copy_backtest_state()}
+    range_unit_raw = str(data.get("range_unit") or "").strip().lower()
+    range_unit = "day" if range_unit_raw in ("day", "days", "daily", "d") else "month"
+    range_value_raw = data.get("range_value")
+    months_raw = data.get("months")
+    days_raw = data.get("days")
+    if range_unit == "day":
+        try:
+            if range_value_raw is not None and str(range_value_raw).strip() != "":
+                days = int(range_value_raw)
+            elif days_raw is not None and str(days_raw).strip() != "":
+                days = int(days_raw)
+            else:
+                days = 7
+        except Exception:
+            days = 7
+        days = max(1, min(365, days))
+        months = max(1, min(24, int((days + 29) // 30)))
+        range_value = int(days)
+    else:
+        try:
+            if range_value_raw is not None and str(range_value_raw).strip() != "":
+                months = int(range_value_raw)
+            elif months_raw is not None and str(months_raw).strip() != "":
+                months = int(months_raw)
+            else:
+                months = 1
+        except Exception:
+            months = 1
+        months = max(1, min(24, months))
+        days = None
+        range_value = int(months)
+    timeframe = str(data.get("timeframe") or "M15").strip().upper()
+    if timeframe not in ("M15", "H1", "H4", "D1"):
+        timeframe = "M15"
+    all_symbols = bool(data.get("all_symbols", True))
+    symbols = _resolve_backtest_symbols(data.get("symbols"), all_symbols=all_symbols)
+    if not symbols:
+        return {"ok": False, "error": "no_symbols_selected", "job": _copy_backtest_state()}
+
+    initial_balance = data.get("initial_balance")
+    run_id = _sanitize_run_id(data.get("run_id")) or _jalali_run_id()
+    if not _sanitize_run_id(data.get("run_id")):
+        base_run_id = str(run_id)
+        seq = 1
+        while (BACKTEST_OUTPUT_DIR / run_id).exists() or (BACKTEST_PROGRESS_DIR / f"{run_id}.progress.json").exists():
+            run_id = f"{base_run_id}_{seq:02d}"
+            seq += 1
+    output_dir = str(data.get("output_dir") or "").strip()
+    if not output_dir:
+        output_dir = str(BACKTEST_OUTPUT_DIR)
+    BACKTEST_PROGRESS_DIR.mkdir(parents=True, exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    progress_file = BACKTEST_PROGRESS_DIR / f"{run_id}.progress.json"
+
+    cmd: List[str] = [
+        sys.executable,
+        str(BACKTEST_ENTRYPOINT),
+        "--months",
+        str(months),
+        "--timeframe",
+        timeframe,
+        "--symbols",
+        ",".join(symbols),
+        "--output-dir",
+        str(output_dir),
+        "--run-id",
+        str(run_id),
+        "--progress-file",
+        str(progress_file),
+        "--log-level",
+        "INFO",
+    ]
+    if days is not None:
+        cmd.extend(["--days", str(days)])
+    try:
+        if initial_balance is not None and str(initial_balance).strip() != "":
+            cmd.extend(["--initial-balance", str(float(initial_balance))])
+    except Exception:
+        pass
+
+    if not BACKTEST_ENTRYPOINT.exists():
+        return {
+            "ok": False,
+            "error": f"backtest_entrypoint_missing: {BACKTEST_ENTRYPOINT}",
+            "job": _copy_backtest_state(),
+        }
+
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+    try:
+        with BACKTEST_LAUNCHER_LOG_PATH.open("a", encoding="utf-8") as out:
+            out.write(
+                f"[{_now_utc().isoformat()}] [DASHBOARD] starting backtest run_id={run_id} cmd={' '.join(cmd)}\n"
+            )
+            out.flush()
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(ROOT_DIR),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=out,
+                close_fds=True,
+                creationflags=creationflags,
+            )
+    except Exception as exc:
+        return {"ok": False, "error": f"backtest_start_failed: {exc}", "job": _copy_backtest_state()}
+
+    job_id = f"{run_id}-{int(time.time())}"
+    started = _now_utc()
+    _set_backtest_state(
+        running=True,
+        job_id=job_id,
+        run_id=run_id,
+        run_dir=str(Path(output_dir) / run_id),
+        progress_pct=1.0,
+        stage="queued",
+        message="Backtest queued",
+        started_at_utc=started.isoformat(),
+        finished_at_utc=None,
+        process_pid=int(proc.pid),
+        return_code=None,
+        success=None,
+        error=None,
+        progress_file=str(progress_file),
+        symbols=list(symbols),
+        months=int(months),
+        days=int(days) if days is not None else None,
+        range_unit=str(range_unit),
+        range_value=int(range_value),
+        timeframe=str(timeframe),
+        report_path=None,
+    )
+    worker = threading.Thread(
+        target=_monitor_backtest_job,
+        args=(job_id, proc, progress_file),
+        daemon=True,
+        name=f"backtest-monitor-{run_id}",
+    )
+    worker.start()
+    return {"ok": True, "job": _copy_backtest_state()}
+
+
+def cancel_backtest_job() -> Dict[str, Any]:
+    state = _copy_backtest_state()
+    if not bool(state.get("running", False)):
+        return {"ok": False, "error": "no_running_backtest", "job": state}
+    pid = int(state.get("process_pid") or 0)
+    if pid <= 0:
+        return {"ok": False, "error": "missing_process_pid", "job": state}
+    try:
+        if os.name == "nt":
+            os.kill(pid, signal.SIGINT)
+        else:
+            os.kill(pid, signal.SIGTERM)
+    except Exception as exc:
+        return {"ok": False, "error": f"cancel_failed: {exc}", "job": _copy_backtest_state()}
+    _set_backtest_state(message="Backtest cancel signal sent")
+    return {"ok": True, "job": _copy_backtest_state()}
 
 
 def _read_last_candle_time(csv_path: Path) -> Optional[datetime]:

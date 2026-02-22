@@ -16,7 +16,9 @@ import json
 import logging
 import math
 import os
+import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -1036,6 +1038,30 @@ def _safe_pct(numerator: int, denominator: int) -> float:
     return float(numerator) / float(denominator) * 100.0
 
 
+def _safe_run_id(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    cleaned = re.sub(r"[^0-9A-Za-z._-]+", "_", txt)
+    cleaned = cleaned.strip("._-")
+    return cleaned[:96]
+
+
+def _write_progress_payload(progress_file: str, payload: Dict[str, Any]) -> None:
+    if not progress_file:
+        return
+    try:
+        p = os.path.abspath(str(progress_file))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = f"{p}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2, default=str)
+        os.replace(tmp, p)
+    except Exception:
+        # Progress reporting must never break the backtest run.
+        return
+
+
 def _build_trade_execution_audit_summary_md(
     *,
     run_id: str,
@@ -1924,17 +1950,88 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         account_balance = float(getattr(account, "balance", 0.0)) if account is not None else 0.0
 
         end_utc = datetime.now(timezone.utc)
-        start_utc = end_utc - timedelta(days=int(args.months * 30))
-        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        days_arg = getattr(args, "days", None)
+        days_effective: Optional[int] = None
+        try:
+            if days_arg is not None and str(days_arg).strip() != "":
+                days_effective = max(1, int(days_arg))
+        except Exception:
+            days_effective = None
+        if days_effective is not None:
+            start_utc = end_utc - timedelta(days=int(days_effective))
+            range_unit_effective = "day"
+            range_value_effective = int(days_effective)
+        else:
+            months_effective = max(1, int(getattr(args, "months", 1) or 1))
+            start_utc = end_utc - timedelta(days=int(months_effective * 30))
+            range_unit_effective = "month"
+            range_value_effective = int(months_effective)
+        run_id = _safe_run_id(getattr(args, "run_id", ""))
+        if not run_id:
+            run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         output_root = args.output_dir or os.path.join(base_dir, "backtest", "output")
         run_dir = os.path.join(output_root, run_id)
         raw_data_dir = os.path.join(run_dir, "raw_data")
         os.makedirs(run_dir, exist_ok=True)
+        progress_file = str(getattr(args, "progress_file", "") or "").strip()
+        progress_state = {"pct": -1.0, "stage": "", "ts": 0.0}
+
+        def report_progress(
+            pct: float,
+            stage: str,
+            message: str,
+            *,
+            extra: Optional[Dict[str, Any]] = None,
+            force: bool = False,
+        ) -> None:
+            nonlocal progress_state
+            pct_c = max(0.0, min(100.0, float(pct)))
+            stage_s = str(stage or "").strip().lower()
+            now_ts = time.time()
+            should_emit = bool(force)
+            if not should_emit:
+                if stage_s != str(progress_state.get("stage", "")):
+                    should_emit = True
+                elif abs(pct_c - float(progress_state.get("pct", -1.0))) >= 0.5:
+                    should_emit = True
+                elif now_ts - float(progress_state.get("ts", 0.0)) >= 2.0:
+                    should_emit = True
+            if not should_emit:
+                return
+            payload: Dict[str, Any] = {
+                "ok": True,
+                "run_id": str(run_id),
+                "run_dir": str(run_dir),
+                "progress_pct": round(pct_c, 2),
+                "stage": stage_s,
+                "message": str(message or ""),
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            if isinstance(extra, dict) and extra:
+                payload["meta"] = dict(extra)
+            _write_progress_payload(progress_file, payload)
+            progress_state = {"pct": pct_c, "stage": stage_s, "ts": now_ts}
+
+        report_progress(
+            1.0,
+            "init",
+            "Backtest initialized",
+            extra={
+                "months": int(getattr(args, "months", 1) or 1),
+                "days": int(days_effective) if days_effective is not None else None,
+                "range_unit": str(range_unit_effective),
+                "range_value": int(range_value_effective),
+                "timeframe": str(args.timeframe),
+                "symbols_requested": list(symbols),
+            },
+            force=True,
+        )
 
         fetch_tf_cfg = dict(tf_cfg)
         if not bool(fetch_tf_cfg.get("mtf_enabled", False)):
             fetch_tf_cfg["trend_tf"] = args.timeframe
         mtf_enabled = bool(fetch_tf_cfg.get("mtf_enabled", False))
+        report_progress(8.0, "fetch", "Fetching historical candles")
         symbol_frames, sym_info, primary_timeframe = _build_symbol_frames(
             symbols=symbols,
             tf_cfg=fetch_tf_cfg,
@@ -1943,6 +2040,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             output_data_dir=raw_data_dir,
             full_cfg=cfg,
         )
+        report_progress(16.0, "fetch", "Historical candles fetched")
         if not symbol_frames:
             raise RuntimeError("No historical data fetched. Check symbols/connection.")
 
@@ -2071,6 +2169,17 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             timeline = list(timeline_all)
         if not timeline:
             raise RuntimeError("Timeline is empty after loading historical data.")
+        total_symbol_bars = 0
+        for t in timeline:
+            total_symbol_bars += int(len(time_index.get(t, [])))
+        total_symbol_bars = max(1, int(total_symbol_bars))
+        processed_symbol_bars = 0
+        report_progress(
+            20.0,
+            "simulate",
+            "Starting simulation loop",
+            extra={"timeline_bars": int(len(timeline)), "symbol_bars": int(total_symbol_bars)},
+        )
 
         pending_orders: List[PendingOrder] = []
         signal_dedup_state_by_symbol: Dict[str, Dict[Tuple[str, str, str, str, int], int]] = {}
@@ -2590,6 +2699,19 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 df = bundle["df_entry"]
                 bar = df.iloc[idx]
                 runtime_stats["bars_processed"] += 1
+                processed_symbol_bars += 1
+                if processed_symbol_bars % 120 == 0 or processed_symbol_bars == total_symbol_bars:
+                    sim_pct = 20.0 + (70.0 * (float(processed_symbol_bars) / float(total_symbol_bars)))
+                    report_progress(
+                        sim_pct,
+                        "simulate",
+                        "Running simulation",
+                        extra={
+                            "processed_symbol_bars": int(processed_symbol_bars),
+                            "total_symbol_bars": int(total_symbol_bars),
+                            "bars_processed": int(runtime_stats.get("bars_processed", 0)),
+                        },
+                    )
                 bar_close = float(bar["close"])
                 last_close_by_symbol[symbol] = bar_close
                 last_bar_index_by_symbol[symbol] = int(idx)
@@ -3125,6 +3247,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "run_id": run_id,
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
             "months": int(args.months),
+            "days": int(days_effective) if days_effective is not None else None,
+            "range_unit": str(range_unit_effective),
+            "range_value": int(range_value_effective),
             "timeframe": primary_timeframe,
             "mtf_enabled": bool(mtf_enabled),
             "trend_tf": str(fetch_tf_cfg.get("trend_tf") or primary_timeframe).upper(),
@@ -3167,6 +3292,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             runtime_stats=runtime_stats,
             run_meta=run_meta,
             temporal_validation=temporal_validation,
+        )
+        report_progress(
+            92.0,
+            "write_outputs",
+            "Writing output artifacts",
+            extra={"total_trades": int(report.get("summary", {}).get("total_trades", 0) or 0)},
         )
 
         trades_path = os.path.join(run_dir, "backtest_trades.csv")
@@ -3268,6 +3399,17 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 indent=2,
                 ensure_ascii=False,
             )
+        report_progress(
+            100.0,
+            "completed",
+            "Backtest completed",
+            extra={
+                "report_path": str(report_path),
+                "run_dir": str(run_dir),
+                "total_trades": int(report.get("summary", {}).get("total_trades", 0) or 0),
+            },
+            force=True,
+        )
 
         return {
             "report_path": report_path,
@@ -3293,6 +3435,18 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "summary": report.get("summary", {}),
             "run_dir": run_dir,
         }
+    except Exception as exc:
+        try:
+            report_progress(
+                100.0,
+                "failed",
+                f"Backtest failed: {exc}",
+                extra={"error": str(exc)},
+                force=True,
+            )
+        except Exception:
+            pass
+        raise
     finally:
         try:
             mt5.shutdown()
@@ -3308,10 +3462,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TomcatBot real-data MT5 backtest runner")
     parser.add_argument("--months", type=int, default=3, help="How many months of historical data to fetch (default: 3)")
+    parser.add_argument("--days", type=int, default=None, help="Optional explicit day range; when set, overrides --months")
     parser.add_argument("--timeframe", type=str, default=None, choices=sorted(TIMEFRAME_MAP.keys()), help="Backtest timeframe")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols override (default: config symbols)")
     parser.add_argument("--initial-balance", type=float, default=None, help="Optional initial balance override")
     parser.add_argument("--output-dir", type=str, default="", help="Output directory root (default: backtest/output)")
+    parser.add_argument("--run-id", type=str, default="", help="Optional explicit run id (folder name)")
+    parser.add_argument("--progress-file", type=str, default="", help="Optional progress JSON file path")
     parser.add_argument("--log-level", type=str, default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
     parser.add_argument("--oos-ratio", type=float, default=None, help="Out-of-sample ratio in (0,1). Default from config.backtest.oos_ratio or 0.3")
     parser.add_argument("--walk-forward-folds", type=int, default=None, help="Walk-forward fold count (>=2). Default from config.backtest.walk_forward_folds or 4")

@@ -19,6 +19,11 @@ let logSourceCache = { source: null, sourcePath: null };
 let configFormPayloadCache = null;
 let configTabMode = "form";
 let pageTabMode = "home";
+let backtestOptionsCache = null;
+let backtestRunsCache = [];
+let backtestStatusCache = null;
+let selectedBacktestRunId = "";
+let backtestLastCompletionToken = "";
 
 const MAX_LOG_BUFFER = 1200;
 const LOG_SOURCE = "robot";
@@ -29,6 +34,7 @@ const I18N = {
     subtitle: "مانیتورینگ لایه‌به‌لایه + تنظیم امن کانفیگ",
     page_tab_home: "هوم",
     page_tab_settings: "تنظیمات",
+    page_tab_backtest: "بک‌تست",
     mode_live: "لایو",
     mode_shadow: "سایه",
     refresh: "به‌روزرسانی",
@@ -203,6 +209,73 @@ const I18N = {
     lang_fa: "فارسی",
     lang_en: "انگلیسی",
     loading: "در حال دریافت...",
+    backtest_title: "مرکز بک‌تست",
+    backtest_runs_title: "تاریخچه بک‌تست‌ها",
+    backtest_result_title: "نتیجه اجرای انتخاب‌شده",
+    bt_range_value_label: "مقدار بازه",
+    bt_range_unit_label: "واحد بازه",
+    bt_range_unit_day: "روز",
+    bt_range_unit_month: "ماه",
+    bt_timeframe_label: "تایم‌فریم اجرا",
+    bt_initial_balance_label: "بالانس شروع (اختیاری)",
+    bt_all_symbols_label: "همه نمادها",
+    bt_symbols_label: "نمادهای انتخابی",
+    bt_symbols_meta: "نماد انتخابی: {selected} از {total}",
+    bt_select_all_symbols: "انتخاب همه",
+    bt_clear_symbols: "پاک‌کردن",
+    bt_reload_runs: "به‌روزرسانی تاریخچه",
+    bt_start: "شروع بک‌تست",
+    bt_cancel: "توقف بک‌تست",
+    bt_progress: "پیشرفت",
+    bt_stage: "مرحله",
+    bt_stage_idle: "آماده",
+    bt_stage_queued: "در صف",
+    bt_stage_init: "آماده‌سازی",
+    bt_stage_fetch: "دریافت داده",
+    bt_stage_simulate: "شبیه‌سازی",
+    bt_stage_write_outputs: "ثبت خروجی",
+    bt_stage_completed: "تمام شد",
+    bt_stage_failed: "خطا",
+    bt_run_id: "شناسه اجرا",
+    bt_generated: "زمان اجرا",
+    bt_range: "بازه",
+    bt_tf: "تایم‌فریم",
+    bt_symbols: "نمادها",
+    bt_trades: "تعداد معامله",
+    bt_net: "سود خالص",
+    bt_net_pct: "درصد سود",
+    bt_pf: "پرافیت فکتور",
+    bt_winrate: "نرخ برد",
+    bt_dd: "افت سرمایه",
+    bt_expectancy: "امید ریاضی",
+    bt_final_balance: "بالانس نهایی",
+    bt_sym: "نماد",
+    bt_sym_trades: "معامله",
+    bt_sym_wins: "برد",
+    bt_sym_losses: "باخت",
+    bt_sym_winrate: "نرخ برد",
+    bt_sym_net: "سود خالص",
+    bt_sym_gross_profit: "سود ناخالص",
+    bt_sym_gross_loss: "زیان ناخالص",
+    bt_sym_pf: "پرافیت فکتور",
+    bt_sym_avg_pnl: "میانگین سود",
+    bt_sym_avg_rr: "میانگین R",
+    bt_sym_avg_duration: "میانگین زمان (ساعت)",
+    bt_sym_volume: "حجم کل",
+    bt_no_symbol_rows: "داده عملکرد نماد برای این اجرا موجود نیست",
+    bt_no_runs: "هنوز بک‌تستی ثبت نشده",
+    bt_select_run_hint: "برای مشاهده جزئیات، یک اجرا را انتخاب کن",
+    bt_starting: "در حال شروع بک‌تست...",
+    bt_start_ok: "بک‌تست شروع شد",
+    bt_start_err: "شروع بک‌تست ناموفق",
+    bt_cancel_ok: "درخواست توقف ارسال شد",
+    bt_cancel_err: "توقف بک‌تست ناموفق",
+    bt_status_running: "در حال اجرا",
+    bt_status_done: "تکمیل شد",
+    bt_status_failed: "ناموفق",
+    bt_select_symbols_alert: "حداقل یک نماد انتخاب کن",
+    bt_job_meta: "شناسه: {run_id} | بازه: {months} | نماد: {symbols}",
+    bt_details_loaded: "جزئیات بارگذاری شد",
     parse_failed: "خطا در تجزیه پاسخ",
   },
   en: {
@@ -210,6 +283,7 @@ const I18N = {
     subtitle: "Layer-by-layer monitoring + safe config control",
     page_tab_home: "Home",
     page_tab_settings: "Settings",
+    page_tab_backtest: "Backtest",
     mode_live: "Live",
     mode_shadow: "Shadow",
     refresh: "Refresh",
@@ -384,6 +458,73 @@ const I18N = {
     lang_fa: "Persian",
     lang_en: "English",
     loading: "Loading...",
+    backtest_title: "Backtest Center",
+    backtest_runs_title: "Backtest Runs",
+    backtest_result_title: "Selected Run Result",
+    bt_range_value_label: "Range value",
+    bt_range_unit_label: "Range unit",
+    bt_range_unit_day: "Day",
+    bt_range_unit_month: "Month",
+    bt_timeframe_label: "Execution timeframe",
+    bt_initial_balance_label: "Initial balance (optional)",
+    bt_all_symbols_label: "All symbols",
+    bt_symbols_label: "Selected symbols",
+    bt_symbols_meta: "Selected symbols: {selected} of {total}",
+    bt_select_all_symbols: "Select All",
+    bt_clear_symbols: "Clear",
+    bt_reload_runs: "Reload History",
+    bt_start: "Start Backtest",
+    bt_cancel: "Cancel Backtest",
+    bt_progress: "Progress",
+    bt_stage: "Stage",
+    bt_stage_idle: "Idle",
+    bt_stage_queued: "Queued",
+    bt_stage_init: "Init",
+    bt_stage_fetch: "Data Fetch",
+    bt_stage_simulate: "Simulation",
+    bt_stage_write_outputs: "Writing Outputs",
+    bt_stage_completed: "Completed",
+    bt_stage_failed: "Failed",
+    bt_run_id: "Run ID",
+    bt_generated: "Run Time",
+    bt_range: "Range",
+    bt_tf: "Timeframes",
+    bt_symbols: "Symbols",
+    bt_trades: "Trades",
+    bt_net: "Net PnL",
+    bt_net_pct: "Net %",
+    bt_pf: "Profit Factor",
+    bt_winrate: "Win Rate",
+    bt_dd: "Max DD %",
+    bt_expectancy: "Expectancy",
+    bt_final_balance: "Final Balance",
+    bt_sym: "Symbol",
+    bt_sym_trades: "Trades",
+    bt_sym_wins: "Wins",
+    bt_sym_losses: "Losses",
+    bt_sym_winrate: "Win Rate",
+    bt_sym_net: "Net PnL",
+    bt_sym_gross_profit: "Gross Profit",
+    bt_sym_gross_loss: "Gross Loss",
+    bt_sym_pf: "Profit Factor",
+    bt_sym_avg_pnl: "Avg PnL",
+    bt_sym_avg_rr: "Avg R",
+    bt_sym_avg_duration: "Avg Duration (h)",
+    bt_sym_volume: "Total Volume",
+    bt_no_symbol_rows: "No symbol performance rows available for this run",
+    bt_no_runs: "No backtest run yet",
+    bt_select_run_hint: "Select a run to view details",
+    bt_starting: "Starting backtest...",
+    bt_start_ok: "Backtest started",
+    bt_start_err: "Failed to start backtest",
+    bt_cancel_ok: "Cancel signal sent",
+    bt_cancel_err: "Failed to cancel backtest",
+    bt_status_running: "Running",
+    bt_status_done: "Completed",
+    bt_status_failed: "Failed",
+    bt_select_symbols_alert: "Select at least one symbol",
+    bt_job_meta: "Run: {run_id} | Period: {months} | Symbols: {symbols}",
+    bt_details_loaded: "Details loaded",
     parse_failed: "Failed to parse response",
   },
 };
@@ -436,6 +577,8 @@ function applyLanguage(langRaw) {
   if (openTradesCache) renderOpenTrades(openTradesCache);
   if (signalsCache) renderSignals(signalsCache);
   if (historySummaryCache) renderHistorySummary(historySummaryCache);
+  if (backtestStatusCache) renderBacktestStatus(backtestStatusCache);
+  if (backtestRunsCache.length) renderBacktestRuns(backtestRunsCache);
   setTimeout(() => drawHistoryChart(historyChartRows), 20);
 }
 
@@ -456,7 +599,17 @@ function fmtDate(v) {
   try {
     const d = new Date(v);
     if (Number.isNaN(d.getTime())) return String(v);
-    return d.toLocaleString(uiLang === "en" ? "en-US" : "fa-IR");
+    const locale = uiLang === "en" ? "en-US-u-ca-persian-nu-latn" : "fa-IR-u-ca-persian";
+    return d.toLocaleString(locale, {
+      timeZone: "Asia/Tehran",
+      hour12: false,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
   } catch {
     return String(v);
   }
@@ -540,6 +693,7 @@ function renderStaticTexts() {
   setText("dashboardSubtitle", tr("subtitle"));
   setText("pageTabHome", tr("page_tab_home"));
   setText("pageTabSettings", tr("page_tab_settings"));
+  setText("pageTabBacktest", tr("page_tab_backtest"));
   setText("modeBtnLive", tr("mode_live"));
   setText("modeBtnShadow", tr("mode_shadow"));
   setText("langFaLabel", tr("lang_fa"));
@@ -606,6 +760,57 @@ function renderStaticTexts() {
   setText("dataLayerTitle", tr("data_layer_title"));
   setText("signalLayerTitle", tr("signal_layer_title"));
   setText("executionLayerTitle", tr("execution_layer_title"));
+  setText("backtestTitle", tr("backtest_title"));
+  setText("backtestRunsTitle", tr("backtest_runs_title"));
+  setText("backtestResultTitle", tr("backtest_result_title"));
+  setText("btRangeValueLabel", tr("bt_range_value_label"));
+  setText("btRangeUnitLabel", tr("bt_range_unit_label"));
+  setText("btTimeframeLabel", tr("bt_timeframe_label"));
+  setText("btInitialBalanceLabel", tr("bt_initial_balance_label"));
+  setText("btAllSymbolsLabel", tr("bt_all_symbols_label"));
+  setText("btSymbolsLabel", tr("bt_symbols_label"));
+  setText("btSelectAllSymbolsBtn", tr("bt_select_all_symbols"));
+  setText("btClearSymbolsBtn", tr("bt_clear_symbols"));
+  setText("reloadBacktestRunsBtn", tr("bt_reload_runs"));
+  setText("startBacktestBtn", tr("bt_start"));
+  setText("cancelBacktestBtn", tr("bt_cancel"));
+  setText("thBtRunId", tr("bt_run_id"));
+  setText("thBtGenerated", tr("bt_generated"));
+  setText("thBtRange", tr("bt_range"));
+  setText("thBtTf", tr("bt_tf"));
+  setText("thBtSymbols", tr("bt_symbols"));
+  setText("thBtTrades", tr("bt_trades"));
+  setText("thBtNet", tr("bt_net"));
+  setText("thBtNetPct", tr("bt_net_pct"));
+  setText("thBtPf", tr("bt_pf"));
+  setText("thBtWinrate", tr("bt_winrate"));
+  setText("thBtDd", tr("bt_dd"));
+  setText("thBtExpectancy", tr("bt_expectancy"));
+  setText("thBtFinalBalance", tr("bt_final_balance"));
+  setText("thBtSym", tr("bt_sym"));
+  setText("thBtSymTrades", tr("bt_sym_trades"));
+  setText("thBtSymWins", tr("bt_sym_wins"));
+  setText("thBtSymLosses", tr("bt_sym_losses"));
+  setText("thBtSymWinrate", tr("bt_sym_winrate"));
+  setText("thBtSymNet", tr("bt_sym_net"));
+  setText("thBtSymGrossProfit", tr("bt_sym_gross_profit"));
+  setText("thBtSymGrossLoss", tr("bt_sym_gross_loss"));
+  setText("thBtSymPf", tr("bt_sym_pf"));
+  setText("thBtSymAvgPnl", tr("bt_sym_avg_pnl"));
+  setText("thBtSymAvgRr", tr("bt_sym_avg_rr"));
+  setText("thBtSymAvgDuration", tr("bt_sym_avg_duration"));
+  setText("thBtSymVolume", tr("bt_sym_volume"));
+  setText("backtestProgressLabel", `${tr("bt_progress")}: 0%`);
+  setText("backtestProgressStage", `${tr("bt_stage")}: ${tr("bt_stage_idle")}`);
+  const btSymMeta = el("backtestSymbolsMeta");
+  if (btSymMeta) btSymMeta.textContent = tr("bt_symbols_meta", { selected: 0, total: 0 });
+  const btRangeUnit = el("backtestRangeUnit");
+  if (btRangeUnit) {
+    const dayOpt = btRangeUnit.querySelector('option[value="day"]');
+    const monthOpt = btRangeUnit.querySelector('option[value="month"]');
+    if (dayOpt) dayOpt.textContent = tr("bt_range_unit_day");
+    if (monthOpt) monthOpt.textContent = tr("bt_range_unit_month");
+  }
 
   const tokenNode = el("writeToken");
   if (tokenNode) tokenNode.setAttribute("placeholder", tr("write_token_placeholder"));
@@ -1412,7 +1617,10 @@ function normalizeConfigTab(raw) {
 }
 
 function normalizePageTab(raw) {
-  return String(raw || "").toLowerCase() === "settings" ? "settings" : "home";
+  const mode = String(raw || "").toLowerCase();
+  if (mode === "settings") return "settings";
+  if (mode === "backtest") return "backtest";
+  return "home";
 }
 
 function humanizeConfigPath(pathRaw) {
@@ -1433,13 +1641,17 @@ function setPageTab(nextMode, persist = true) {
   pageTabMode = normalizePageTab(nextMode);
   const homeBtn = el("pageTabHome");
   const settingsBtn = el("pageTabSettings");
+  const backtestBtn = el("pageTabBacktest");
   const homePanel = el("homePanel");
   const settingsPanel = el("settingsPanel");
+  const backtestPanel = el("backtestPanel");
 
   if (homeBtn) homeBtn.classList.toggle("active", pageTabMode === "home");
   if (settingsBtn) settingsBtn.classList.toggle("active", pageTabMode === "settings");
+  if (backtestBtn) backtestBtn.classList.toggle("active", pageTabMode === "backtest");
   if (homePanel) homePanel.classList.toggle("hidden", pageTabMode !== "home");
   if (settingsPanel) settingsPanel.classList.toggle("hidden", pageTabMode !== "settings");
+  if (backtestPanel) backtestPanel.classList.toggle("hidden", pageTabMode !== "backtest");
 
   if (persist) {
     try {
@@ -1638,6 +1850,423 @@ async function saveConfigForm() {
   return payload;
 }
 
+function backtestStageLabel(stageRaw) {
+  const stage = String(stageRaw || "idle").toLowerCase();
+  const key = `bt_stage_${stage}`;
+  if ((I18N[uiLang] && I18N[uiLang][key]) || I18N.fa[key]) return tr(key);
+  return stage || tr("bt_stage_idle");
+}
+
+function backtestRangeLabel(unitRaw) {
+  return String(unitRaw || "").toLowerCase() === "month" ? tr("bt_range_unit_month") : tr("bt_range_unit_day");
+}
+
+function formatBacktestRange(row) {
+  const rawValue = Number(row?.range_value ?? row?.days ?? row?.months ?? 0);
+  if (!Number.isFinite(rawValue) || rawValue <= 0) return "-";
+  const unitRaw =
+    String(row?.range_unit || "").toLowerCase() ||
+    (Number(row?.days || 0) > 0 ? "day" : "month");
+  return `${fmtNum(rawValue, 0)} ${backtestRangeLabel(unitRaw)}`;
+}
+
+function formatBacktestTimeframes(row) {
+  const entry = String(row?.entry_tf || row?.timeframe || "").toUpperCase();
+  const trend = String(row?.trend_tf || "").toUpperCase();
+  if (entry && trend && trend !== entry) return `${entry} / ${trend}`;
+  return entry || trend || "-";
+}
+
+function formatBacktestSymbolsSummary(row) {
+  const list = Array.isArray(row?.symbols_with_data)
+    ? row.symbols_with_data.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  const countRaw = Number(row?.symbols_count ?? list.length ?? 0);
+  const count = Number.isFinite(countRaw) && countRaw > 0 ? Math.floor(countRaw) : list.length;
+  if (!count) return "-";
+  if (!list.length) return fmtNum(count, 0);
+  const preview = list.slice(0, 3).join(", ");
+  return `${fmtNum(count, 0)} (${preview}${list.length > 3 ? "..." : ""})`;
+}
+
+function renderBacktestOptions(payload) {
+  backtestOptionsCache = payload || {};
+  const tfSelect = el("backtestTimeframe");
+  const symbolsWrap = el("backtestSymbolsList");
+  const allToggle = el("backtestAllSymbols");
+  const rangeUnitSelect = el("backtestRangeUnit");
+  const rangeValueInput = el("backtestRangeValue");
+  const optionsTf = Array.isArray(payload?.timeframes) ? payload.timeframes : [];
+  const optionsSym = Array.isArray(payload?.symbols) ? payload.symbols : [];
+
+  if (tfSelect) {
+    tfSelect.innerHTML = "";
+    optionsTf.forEach((tf) => {
+      const opt = document.createElement("option");
+      opt.value = String(tf || "");
+      opt.textContent = String(tf || "");
+      tfSelect.appendChild(opt);
+    });
+    const defTf = String(payload?.default_timeframe || "M15").toUpperCase();
+    tfSelect.value = optionsTf.includes(defTf) ? defTf : (optionsTf[0] || "M15");
+  }
+
+  if (allToggle) {
+    allToggle.checked = !!payload?.default_all_symbols;
+  }
+  if (rangeUnitSelect) {
+    const defUnit = String(payload?.default_range_unit || "day").toLowerCase();
+    rangeUnitSelect.value = defUnit === "month" ? "month" : "day";
+  }
+  if (rangeValueInput) {
+    const defValue = Number(payload?.default_range_value ?? payload?.default_days ?? 7);
+    rangeValueInput.value = Number.isFinite(defValue) && defValue > 0 ? String(Math.floor(defValue)) : "7";
+  }
+
+  if (symbolsWrap) {
+    symbolsWrap.innerHTML = "";
+    optionsSym.forEach((sym) => {
+      const label = document.createElement("label");
+      label.className = "bt-symbol";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = String(sym || "");
+      cb.checked = !!payload?.default_all_symbols;
+      cb.className = "bt-symbol-cb";
+      cb.addEventListener("change", () => {
+        const allNode = el("backtestAllSymbols");
+        if (allNode && allNode.checked && !cb.checked) allNode.checked = false;
+        updateBacktestSymbolsMeta();
+      });
+      label.appendChild(cb);
+      const txt = document.createElement("span");
+      txt.textContent = String(sym || "");
+      label.appendChild(txt);
+      symbolsWrap.appendChild(label);
+    });
+  }
+  applyBacktestAllSymbolsState();
+  updateBacktestSymbolsMeta();
+}
+
+function applyBacktestAllSymbolsState() {
+  const allToggle = el("backtestAllSymbols");
+  const allOn = !!allToggle?.checked;
+  const symbolsWrap = el("backtestSymbolsList");
+  if (!symbolsWrap) return;
+  symbolsWrap.querySelectorAll("input.bt-symbol-cb").forEach((cb) => {
+    if (allOn) cb.checked = true;
+  });
+  updateBacktestSymbolsMeta();
+}
+
+function updateBacktestSymbolsMeta() {
+  const node = el("backtestSymbolsMeta");
+  const symbolsWrap = el("backtestSymbolsList");
+  if (!node || !symbolsWrap) return;
+  const all = symbolsWrap.querySelectorAll("input.bt-symbol-cb");
+  const selected = symbolsWrap.querySelectorAll("input.bt-symbol-cb:checked");
+  node.textContent = tr("bt_symbols_meta", {
+    selected: selected.length,
+    total: all.length,
+  });
+}
+
+function setAllBacktestSymbols(checked) {
+  const symbolsWrap = el("backtestSymbolsList");
+  if (!symbolsWrap) return;
+  symbolsWrap.querySelectorAll("input.bt-symbol-cb").forEach((cb) => {
+    cb.checked = !!checked;
+  });
+  const allToggle = el("backtestAllSymbols");
+  if (allToggle) allToggle.checked = !!checked;
+  updateBacktestSymbolsMeta();
+}
+
+function selectedBacktestSymbols() {
+  const symbolsWrap = el("backtestSymbolsList");
+  if (!symbolsWrap) return [];
+  const out = [];
+  symbolsWrap.querySelectorAll("input.bt-symbol-cb").forEach((cb) => {
+    if (cb.checked) out.push(String(cb.value || "").toUpperCase());
+  });
+  return out;
+}
+
+function renderBacktestStatus(payload) {
+  backtestStatusCache = payload || {};
+  const progress = Math.max(0, Math.min(100, Number(payload?.progress_pct || 0)));
+  const bar = el("backtestProgressBar");
+  const label = el("backtestProgressLabel");
+  const stageNode = el("backtestProgressStage");
+  const meta = el("backtestCurrentMeta");
+  if (bar) bar.style.width = `${progress}%`;
+  if (label) label.textContent = `${tr("bt_progress")}: ${fmtNum(progress, 0)}%`;
+  if (stageNode) {
+    stageNode.textContent = `${tr("bt_stage")}: ${backtestStageLabel(payload?.stage || "idle")}`;
+  }
+  if (meta) {
+    const statusTxt = payload?.running
+      ? tr("bt_status_running")
+      : payload?.success === true
+      ? tr("bt_status_done")
+      : payload?.success === false
+      ? tr("bt_status_failed")
+      : tr("bt_stage_idle");
+    const rv = payload?.range_value ?? payload?.days ?? payload?.months ?? "-";
+    const ru = String(payload?.range_unit || (payload?.days ? "day" : "month")).toLowerCase();
+    const unitLabel = ru === "month" ? tr("bt_range_unit_month") : tr("bt_range_unit_day");
+    meta.textContent = `${statusTxt} | ${tr("bt_job_meta", {
+      run_id: payload?.run_id || "-",
+      months: `${rv} ${unitLabel}`,
+      symbols: Array.isArray(payload?.symbols) ? payload.symbols.length : 0,
+    })}`;
+  }
+}
+
+function renderBacktestRuns(rows) {
+  backtestRunsCache = Array.isArray(rows) ? rows.slice() : [];
+  const table = el("backtestRunsTable");
+  const tbody = table?.querySelector("tbody");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+  if (!backtestRunsCache.length) {
+    const trEl = document.createElement("tr");
+    trEl.innerHTML = `<td colspan="13">${esc(tr("bt_no_runs"))}</td>`;
+    tbody.appendChild(trEl);
+    return;
+  }
+  backtestRunsCache.forEach((r) => {
+    const trEl = document.createElement("tr");
+    const runId = String(r?.run_id || "");
+    if (selectedBacktestRunId && runId === selectedBacktestRunId) trEl.classList.add("active");
+    trEl.innerHTML = `
+      <td>${esc(runId)}</td>
+      <td>${esc(r?.generated_at_tehran_jalali || fmtDate(r?.generated_at_utc))}</td>
+      <td>${esc(formatBacktestRange(r))}</td>
+      <td>${esc(formatBacktestTimeframes(r))}</td>
+      <td>${esc(formatBacktestSymbolsSummary(r))}</td>
+      <td>${fmtNum(r?.total_trades, 0)}</td>
+      <td class="${Number(r?.net_profit || 0) > 0 ? "tag-buy" : Number(r?.net_profit || 0) < 0 ? "tag-sell" : ""}">${fmtNum(r?.net_profit, 2)}</td>
+      <td>${fmtNum(r?.net_profit_pct, 2)}%</td>
+      <td>${r?.profit_factor == null ? "-" : fmtNum(r?.profit_factor, 2)}</td>
+      <td>${fmtNum(r?.win_rate_pct, 1)}%</td>
+      <td>${fmtNum(r?.max_drawdown_pct, 2)}%</td>
+      <td>${fmtNum(r?.expectancy_per_trade, 2)}</td>
+      <td>${fmtNum(r?.final_balance, 2)}</td>
+    `;
+    trEl.addEventListener("click", () => {
+      loadBacktestRunDetails(runId).catch((err) => {
+        const node = el("backtestActionResult");
+        if (node) node.textContent = String(err?.message || err);
+      });
+    });
+    tbody.appendChild(trEl);
+  });
+}
+
+function renderBacktestRunDetails(payload) {
+  const summaryBox = el("backtestResultSummary");
+  const symbolTable = el("backtestSymbolPerfTable");
+  const symbolBody = symbolTable?.querySelector("tbody");
+  if (summaryBox) summaryBox.innerHTML = "";
+  if (symbolBody) symbolBody.innerHTML = "";
+
+  if (!payload?.ok) {
+    if (summaryBox) {
+      renderLayerChips(summaryBox, { [tr("status_unknown")]: payload?.error || tr("bt_select_run_hint") }, (k, v) => `${k}: ${v}`);
+    }
+    return;
+  }
+  const row = payload?.summary_row || {};
+  selectedBacktestRunId = String(row?.run_id || payload?.run_id || selectedBacktestRunId || "");
+  if (summaryBox) {
+    renderLayerChips(
+      summaryBox,
+      {
+        [tr("bt_run_id")]: row?.run_id || "-",
+        [tr("bt_generated")]: row?.generated_at_tehran_jalali || fmtDate(row?.generated_at_utc),
+        [tr("bt_range")]: formatBacktestRange(row),
+        [tr("bt_tf")]: formatBacktestTimeframes(row),
+        [tr("bt_symbols")]: formatBacktestSymbolsSummary(row),
+        [tr("bt_trades")]: fmtNum(row?.total_trades, 0),
+        [tr("bt_net")]: fmtNum(row?.net_profit, 2),
+        [tr("bt_net_pct")]: `${fmtNum(row?.net_profit_pct, 2)}%`,
+        [tr("bt_pf")]: row?.profit_factor == null ? "-" : fmtNum(row?.profit_factor, 2),
+        [tr("bt_winrate")]: `${fmtNum(row?.win_rate_pct, 1)}%`,
+        [tr("bt_dd")]: `${fmtNum(row?.max_drawdown_pct, 2)}%`,
+        [tr("bt_expectancy")]: fmtNum(row?.expectancy_per_trade, 2),
+        [tr("bt_final_balance")]: fmtNum(row?.final_balance, 2),
+      },
+      (k, v) => `${k}: ${v}`
+    );
+  }
+
+  if (symbolBody) {
+    const rows = Array.isArray(payload?.symbol_performance_rows) ? payload.symbol_performance_rows : [];
+    if (!rows.length) {
+      const trEl = document.createElement("tr");
+      trEl.innerHTML = `<td colspan="13">${esc(tr("bt_no_symbol_rows"))}</td>`;
+      symbolBody.appendChild(trEl);
+    } else {
+      rows.forEach((r) => {
+        const trEl = document.createElement("tr");
+        trEl.innerHTML = `
+          <td>${esc(r?.symbol)}</td>
+          <td>${fmtNum(r?.trades, 0)}</td>
+          <td>${fmtNum(r?.wins, 0)}</td>
+          <td>${fmtNum(r?.losses, 0)}</td>
+          <td>${fmtNum(r?.win_rate_pct, 1)}%</td>
+          <td class="${Number(r?.net_pnl || 0) > 0 ? "tag-buy" : Number(r?.net_pnl || 0) < 0 ? "tag-sell" : ""}">${fmtNum(r?.net_pnl, 2)}</td>
+          <td>${fmtNum(r?.gross_profit, 2)}</td>
+          <td>${fmtNum(r?.gross_loss, 2)}</td>
+          <td>${r?.profit_factor === "" || r?.profit_factor == null ? "-" : fmtNum(r?.profit_factor, 2)}</td>
+          <td>${fmtNum(r?.avg_pnl, 2)}</td>
+          <td>${fmtNum(r?.avg_rr_realized, 2)}</td>
+          <td>${fmtNum(r?.avg_duration_hours, 2)}</td>
+          <td>${fmtNum(r?.total_volume_closed, 2)}</td>
+        `;
+        symbolBody.appendChild(trEl);
+      });
+    }
+  }
+  renderBacktestRuns(backtestRunsCache);
+}
+
+async function loadBacktestOptions() {
+  const data = await fetchJson("/api/backtest/options");
+  renderBacktestOptions(data || {});
+  renderBacktestStatus(data?.running_job || {});
+  applyBacktestAllSymbolsState();
+  applyBacktestRangeUnitUI();
+}
+
+async function loadBacktestStatus() {
+  const prev = backtestStatusCache || {};
+  const data = await fetchJson("/api/backtest/status");
+  const payload = data || {};
+  renderBacktestStatus(payload);
+  const justFinished =
+    !!prev?.running &&
+    !payload?.running &&
+    (payload?.success === true || payload?.success === false);
+  const completionToken = `${payload?.run_id || ""}|${payload?.finished_at_utc || ""}|${String(payload?.success)}`;
+  if (
+    !payload?.running &&
+    (payload?.success === true || payload?.success === false) &&
+    completionToken &&
+    completionToken !== backtestLastCompletionToken &&
+    (justFinished || pageTabMode === "backtest")
+  ) {
+    backtestLastCompletionToken = completionToken;
+    await loadBacktestRuns();
+    if (payload?.run_id) {
+      await loadBacktestRunDetails(String(payload.run_id));
+    }
+  }
+}
+
+async function loadBacktestRuns() {
+  const data = await fetchJson("/api/backtest/runs?limit=60");
+  renderBacktestRuns(data?.rows || []);
+  if (Array.isArray(data?.rows) && data.rows.length > 0) {
+    if (!selectedBacktestRunId) {
+      await loadBacktestRunDetails(String(data.rows[0].run_id || ""));
+    }
+  } else {
+    selectedBacktestRunId = "";
+    renderBacktestRunDetails({ ok: false, error: tr("bt_select_run_hint") });
+  }
+}
+
+async function loadBacktestRunDetails(runId) {
+  const rid = String(runId || "").trim();
+  if (!rid) return;
+  const data = await fetchJson(`/api/backtest/run/${encodeURIComponent(rid)}`);
+  renderBacktestRunDetails(data || {});
+  const node = el("backtestActionResult");
+  if (node) node.textContent = tr("bt_details_loaded");
+}
+
+function normalizeBacktestRangeUnit(raw) {
+  return String(raw || "").toLowerCase() === "month" ? "month" : "day";
+}
+
+function applyBacktestRangeUnitUI() {
+  const unit = normalizeBacktestRangeUnit(el("backtestRangeUnit")?.value || "day");
+  const valueInput = el("backtestRangeValue");
+  if (!valueInput) return;
+  if (unit === "month") {
+    valueInput.min = "1";
+    valueInput.max = "24";
+    if (Number(valueInput.value || 0) <= 0 || Number(valueInput.value) > 24) {
+      valueInput.value = String(backtestOptionsCache?.default_months || 1);
+    }
+  } else {
+    valueInput.min = "1";
+    valueInput.max = "365";
+    if (Number(valueInput.value || 0) <= 0 || Number(valueInput.value) > 365) {
+      valueInput.value = String(backtestOptionsCache?.default_days || 7);
+    }
+  }
+}
+
+async function startBacktestRun() {
+  const allSymbols = !!el("backtestAllSymbols")?.checked;
+  const symbols = selectedBacktestSymbols();
+  if (!allSymbols && !symbols.length) {
+    throw new Error(tr("bt_select_symbols_alert"));
+  }
+  const rangeUnit = normalizeBacktestRangeUnit(el("backtestRangeUnit")?.value || "day");
+  const rawRangeValue = parseInt(el("backtestRangeValue")?.value || "1", 10) || 1;
+  const rangeValue = rangeUnit === "month"
+    ? Math.max(1, Math.min(24, rawRangeValue))
+    : Math.max(1, Math.min(365, rawRangeValue));
+  const timeframe = String(el("backtestTimeframe")?.value || "M15").toUpperCase();
+  const initialBalanceRaw = String(el("backtestInitialBalance")?.value || "").trim();
+  const token = el("writeToken")?.value || localStorage.getItem("dashboardWriteToken") || "";
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["X-Dashboard-Token"] = token;
+
+  const payload = {
+    range_unit: rangeUnit,
+    range_value: rangeValue,
+    timeframe,
+    all_symbols: allSymbols,
+    symbols: allSymbols ? [] : symbols,
+  };
+  if (initialBalanceRaw !== "") {
+    payload.initial_balance = Number(initialBalanceRaw);
+  }
+  const res = await fetch("/api/backtest/run", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out?.ok) {
+    throw new Error(out?.detail || out?.error || tr("bt_start_err"));
+  }
+  if (token) localStorage.setItem("dashboardWriteToken", token);
+  renderBacktestStatus(out?.job || {});
+}
+
+async function cancelBacktestRun() {
+  const token = el("writeToken")?.value || localStorage.getItem("dashboardWriteToken") || "";
+  const headers = {};
+  if (token) headers["X-Dashboard-Token"] = token;
+  const res = await fetch("/api/backtest/cancel", {
+    method: "POST",
+    headers,
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out?.ok) {
+    throw new Error(out?.detail || out?.error || tr("bt_cancel_err"));
+  }
+  if (token) localStorage.setItem("dashboardWriteToken", token);
+  renderBacktestStatus(out?.job || {});
+}
+
 async function fullRefresh() {
   await Promise.all([
     loadOverview(),
@@ -1645,12 +2274,14 @@ async function fullRefresh() {
     loadSignals(),
     loadTradeHistory(),
     loadRobotControlStatus(),
+    loadBacktestStatus(),
   ]);
 }
 
 function bindActions() {
   el("pageTabHome")?.addEventListener("click", () => setPageTab("home"));
   el("pageTabSettings")?.addEventListener("click", () => setPageTab("settings"));
+  el("pageTabBacktest")?.addEventListener("click", () => setPageTab("backtest"));
 
   const themeToggle = el("themeToggle");
   if (themeToggle) {
@@ -1730,6 +2361,51 @@ function bindActions() {
     }
   });
 
+  el("backtestAllSymbols")?.addEventListener("change", () => {
+    applyBacktestAllSymbolsState();
+  });
+  el("backtestRangeUnit")?.addEventListener("change", () => {
+    applyBacktestRangeUnitUI();
+  });
+  el("btSelectAllSymbolsBtn")?.addEventListener("click", () => {
+    setAllBacktestSymbols(true);
+  });
+  el("btClearSymbolsBtn")?.addEventListener("click", () => {
+    setAllBacktestSymbols(false);
+  });
+
+  el("reloadBacktestRunsBtn")?.addEventListener("click", async () => {
+    try {
+      await loadBacktestRuns();
+      await loadBacktestStatus();
+    } catch (err) {
+      const node = el("backtestActionResult");
+      if (node) node.textContent = String(err?.message || err);
+    }
+  });
+
+  el("startBacktestBtn")?.addEventListener("click", async () => {
+    const node = el("backtestActionResult");
+    if (node) node.textContent = tr("bt_starting");
+    try {
+      await startBacktestRun();
+      if (node) node.textContent = tr("bt_start_ok");
+      await loadBacktestRuns();
+    } catch (err) {
+      if (node) node.textContent = `${tr("bt_start_err")}: ${String(err?.message || err)}`;
+    }
+  });
+
+  el("cancelBacktestBtn")?.addEventListener("click", async () => {
+    const node = el("backtestActionResult");
+    try {
+      await cancelBacktestRun();
+      if (node) node.textContent = tr("bt_cancel_ok");
+    } catch (err) {
+      if (node) node.textContent = `${tr("bt_cancel_err")}: ${String(err?.message || err)}`;
+    }
+  });
+
   el("saveConfigBtn")?.addEventListener("click", async () => {
     const result = el("saveResult");
     if (result) result.textContent = tr("saving");
@@ -1774,7 +2450,8 @@ async function bootstrap() {
   setHistoryRangeUI(historyRange);
   setConfigTab(configTabMode);
 
-  await Promise.all([loadConfigText(), loadConfigForm()]);
+  await Promise.all([loadConfigText(), loadConfigForm(), loadBacktestOptions()]);
+  await loadBacktestRuns();
   await loadLogs();
   startLogStream();
   await fullRefresh();
