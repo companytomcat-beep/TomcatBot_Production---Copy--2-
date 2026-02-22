@@ -1,0 +1,174 @@
+mt5:
+  path: ''
+  login: ''
+  password: ''
+  server: ''
+risk:
+  risk_percent: 1.0
+  max_open_trades: 10
+  max_lot_cap: 0.01
+  max_spread: 0.4
+  max_spread_points: 40
+  min_sl_spread_ratio: 2.5
+  max_spread_points_by_symbol:
+    XAUUSD: 70
+  min_stop_points: 10
+  auto_adjust_sl_for_spread: true
+  min_volume_policy: ROUND_UP_WITH_CAP
+  max_risk_multiplier_when_rounding: 3.0
+  commission_per_lot_per_side: 0.0
+  commission_per_lot_per_side_by_symbol: {}
+  slippage_points: 0.0
+  slippage_points_by_symbol: {}
+  swap_per_lot_per_day_buy: 0.0
+  swap_per_lot_per_day_sell: 0.0
+  swap_per_lot_per_day_buy_by_symbol: {}
+  swap_per_lot_per_day_sell_by_symbol: {}
+symbols:
+- EURUSD
+- GBPUSD
+- USDJPY
+- USDCAD
+- EURJPY
+- AUDCHF
+strategy:
+  atr_window: 14
+  swing_window: 5
+  sell_signals_enabled: true
+  local_structure_gate_enabled: true
+  local_structure_gate_skip_when_mtf_enabled: true
+  local_score_gate_skip_when_context_available: true
+  local_score_soft_pass_max_gap: 20
+  local_score_soft_pass_min_context_final_score: 60
+  local_score_soft_pass_require_context_allowed: true
+  local_score_dynamic_threshold_enabled: false
+  local_score_threshold_adjust_quiet: -3
+  local_score_threshold_adjust_normal: 0
+  local_score_threshold_adjust_volatile: 0
+  local_score_threshold_adjust_extreme: 1
+  mtf_enabled: true
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: false
+  entry_tf: M15
+  sweep_signal_max_age_bars: 6
+  entry_structure_confirm_enabled: false
+  entry_structure_confirm_lookback_bars: 10
+  liquidity_context_enabled: false
+  liquidity_fallback_mode: CONSERVATIVE
+  liquidity_proximity_atr_mult: 0.5
+  liquidity_require_sweep: true
+  liquidity_require_equal_level: true
+  session_times:
+    london:
+    - 7
+    - 16
+    ny:
+    - 12
+    - 21
+  score_threshold: 55
+  rr_target: 2.0
+  sl_atr_buffer_mult: 0.6
+  sl_liquidity_anchor_enabled: true
+  sl_liquidity_anchor_lookback_bars: 120
+  sl_liquidity_cluster_atr_mult: 0.2
+  scoring_v2_quality_weights:
+    base_sweep: 0.2
+    volume_confirmation: 0.2
+    displacement_velocity: 0.2
+    fvg_overlap: 0.15
+    divergence: 0.1
+    inducement_swept: 0.15
+  scoring_v2_selection_enabled: true
+  scoring_v2_top_n_per_cycle: 2
+  scoring_v2_min_quality: 0
+  scoring_v2_min_confidence: 0.0
+  scoring_v2_min_rank_score: 30.0
+  scoring_v2_tiebreaker: QUALITY
+  scoring_v2_selection_scope: PER_SYMBOL
+  scoring_v2_window_mode: NONE
+  scoring_v2_window_bars: 1
+  scoring_v2_sticky_winner_enabled: false
+  scoring_v2_sticky_winner_bars: 2
+  scoring_v2_min_rank_margin: 0.0
+  scoring_v2_max_selected_per_symbol_per_window: 1
+  scoring_v2_production_enabled: true
+  scoring_v2_shadow_mode: false
+  scoring_v2_fallback_on_error: true
+  scoring_v2_kill_switch_enabled: true
+  scoring_v2_kill_switch_error_limit: 3
+  scoring_v2_monitoring_enabled: true
+  signal_dedup_enabled: false
+  signal_dedup_cooldown_bars: 12
+  signal_dedup_atr_bucket_mult: 0.25
+  setup_invalidation_enabled: false
+  setup_invalidation_move_atr_mult: 1.5
+  news_filter_enabled: false
+  news_filter_fail_mode: ALLOW
+  news_filter_window_minutes: 30
+  backtest_disable_news_filter: true
+ai:
+  dxy_bias_enabled: false
+  dxy_bias_strength: 5.0
+  dxy_symbols_allowlist: []
+  dxy_bias: Neutral
+  technical_score_mode: BLEND
+  technical_score_blend_alpha: 0.8
+  technical_penalty_floor_mult: 0.65
+execution:
+  dry_run_orders: false
+  partial_tp_pct: 0.5
+  partial_rr: 2.0
+  trail_atr_multiplier: 0.2
+  atr_window: 14
+  be_enabled: true
+  be_trigger_rr: 0.8
+  be_offset_ticks: 2
+  trailing_enabled: true
+  trailing_start_rr: 1.2
+  trailing_step_rr: 0.3
+  time_mgmt_enabled: false
+  time_mgmt_entry_tf_only: true
+  time_mgmt_grace_bars: 12
+  time_mgmt_protection_bars: 24
+  time_mgmt_hard_bars: 48
+  time_mgmt_allow_loss_exit: false
+  time_mgmt_max_loss_r_multiple: 0.2
+  time_mgmt_min_progress_r: 0.2
+  incremental_data_enabled: true
+  incremental_probe_bars: 6
+  signal_use_closed_bars_only: true
+  incremental_persist_history: true
+  incremental_cache_rows: 500
+  tick_feed_enabled: true
+  tick_poll_interval_sec: 0.5
+backtest:
+  oos_ratio: 0.3
+  walk_forward_folds: 4
+  collision_resolution_policy: SL_FIRST
+  simulate_bid_ask_fills: true
+  spread_aware_stop_triggers: true
+  gap_exit_at_open: true
+  spread_points_default: 0.0
+  spread_points_by_symbol: {}
+logging:
+  signal_detect_log_enabled: false
+  signal_detect_log_min_level: DEBUG
+  signal_detect_rate_limit_per_bar: true
+  signal_detect_include_features: true
+  signal_detect_log_even_if_rejected: true
+state_db: bot_state.db
+trading_sessions:
+  london: true
+  new_york: true
+  asia: true
+  ignore_time_filters: true
+secrets:
+  MT5_LOGIN: ''
+  MT5_PASSWORD: ''
+  MT5_SERVER: ''
+  TELEGRAM_BOT_TOKEN: ''
+  TELEGRAM_GROUP_ID: ''
+  TELEGRAM_CONF_THRESHOLD: ''
+  MAX_LOT_CAP: ''
+  MIN_AI_SCORE: ''

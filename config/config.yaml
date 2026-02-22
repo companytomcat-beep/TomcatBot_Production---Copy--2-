@@ -1,4 +1,4 @@
-﻿mt5:
+mt5:
   path: ''
   login: ''
   password: ''
@@ -14,8 +14,8 @@ risk:
     XAUUSD: 70
   min_stop_points: 10
   auto_adjust_sl_for_spread: true
-  min_volume_policy: ROUND_UP_WITH_CAP
-  max_risk_multiplier_when_rounding: 3.0
+  min_volume_policy: REJECT
+  max_risk_multiplier_when_rounding: 1.2
   commission_per_lot_per_side: 0.0
   commission_per_lot_per_side_by_symbol: {}
   slippage_points: 0.0
@@ -25,32 +25,16 @@ risk:
   swap_per_lot_per_day_buy_by_symbol: {}
   swap_per_lot_per_day_sell_by_symbol: {}
 symbols:
-- XAUUSD
 - EURUSD
 - GBPUSD
 - USDJPY
-- AUDJPY
-- CADJPY
-- AUDUSD
-- GBPAUD
-- EURGBP
-- GBPCAD
-- BTCUSD
-- AUDCHF
-- CADCHF
-- CHFJPY
-- EURAUD
-- EURCHF
-- EURJPY
-- GBPCHF
 - USDCAD
-- USDCHF
-- EURCAD
-- DXY
+- EURJPY
+- AUDCHF
 strategy:
   atr_window: 14
   swing_window: 5
-  sell_signals_enabled: true 
+  sell_signals_enabled: true
   local_structure_gate_enabled: true
   local_structure_gate_skip_when_mtf_enabled: true
   local_score_gate_skip_when_context_available: true
@@ -96,7 +80,7 @@ strategy:
     divergence: 0.1
     inducement_swept: 0.15
   scoring_v2_selection_enabled: true
-  scoring_v2_top_n_per_cycle: 2
+  scoring_v2_top_n_per_cycle: 1
   scoring_v2_min_quality: 0
   scoring_v2_min_confidence: 0.0
   scoring_v2_min_rank_score: 30.0
@@ -114,10 +98,10 @@ strategy:
   scoring_v2_kill_switch_enabled: true
   scoring_v2_kill_switch_error_limit: 3
   scoring_v2_monitoring_enabled: true
-  signal_dedup_enabled: false
+  signal_dedup_enabled: true
   signal_dedup_cooldown_bars: 12
   signal_dedup_atr_bucket_mult: 0.25
-  setup_invalidation_enabled: false
+  setup_invalidation_enabled: true
   setup_invalidation_move_atr_mult: 1.5
   news_filter_enabled: false
   news_filter_fail_mode: ALLOW
