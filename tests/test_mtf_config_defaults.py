@@ -36,3 +36,9 @@ def test_strategy_local_score_gate_skip_default():
     assert cfg.local_score_threshold_adjust_normal == 0
     assert cfg.local_score_threshold_adjust_volatile == 0
     assert cfg.local_score_threshold_adjust_extreme == 0
+    assert cfg.buy_rehab_enabled is False
+    assert cfg.buy_rehab_require_local_bullish_state is True
+    assert cfg.buy_rehab_require_volume_confirmation is False
+    assert cfg.buy_rehab_require_displacement is False
+    assert cfg.buy_rehab_min_displacement_ratio == 0.0
+    assert cfg.buy_rehab_min_context_score == 0.0

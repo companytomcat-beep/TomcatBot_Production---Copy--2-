@@ -6,6 +6,44 @@ mt5:
 risk:
   risk_percent: 1.0
   max_open_trades: 10
+  portfolio_risk_enabled: true
+  max_total_open_risk_pct: 2.5
+  max_symbol_open_risk_pct: 1.0
+  currency_exposure_enabled: true
+  max_currency_open_risk_pct: 2.0
+  currency_exposure_allowlist:
+  - USD
+  - EUR
+  - GBP
+  - JPY
+  - AUD
+  - CHF
+  - CAD
+  portfolio_assume_missing_risk_pct: 1.0
+  correlation_guard_enabled: true
+  correlation_max_open_per_group: 1
+  correlation_groups:
+    USD_QUOTE:
+      symbols:
+      - EURUSD
+      - GBPUSD
+      - AUDUSD
+      - NZDUSD
+      - XAUUSD
+      max_open: 1
+    USD_BASE:
+      symbols:
+      - USDJPY
+      - USDCAD
+      - USDCHF
+      max_open: 1
+    JPY_CROSS:
+      symbols:
+      - USDJPY
+      - EURJPY
+      - GBPJPY
+      - AUDJPY
+      max_open: 1
   max_lot_cap: 0.01
   max_spread: 0.4
   max_spread_points: 40
@@ -26,11 +64,7 @@ risk:
   swap_per_lot_per_day_sell_by_symbol: {}
 symbols:
 - EURUSD
-- GBPUSD
 - USDJPY
-- USDCAD
-- EURJPY
-- AUDCHF
 - AUDUSD
 strategy:
   atr_window: 14
@@ -47,6 +81,12 @@ strategy:
   local_score_threshold_adjust_normal: 0
   local_score_threshold_adjust_volatile: 0
   local_score_threshold_adjust_extreme: 1
+  buy_rehab_enabled: false
+  buy_rehab_require_local_bullish_state: true
+  buy_rehab_require_volume_confirmation: false
+  buy_rehab_require_displacement: false
+  buy_rehab_min_displacement_ratio: 0.0
+  buy_rehab_min_context_score: 0.0
   mtf_enabled: true
   trend_tf: H4
   confirm_tf: H1
@@ -68,11 +108,22 @@ strategy:
     - 12
     - 21
   score_threshold: 58
+  regime_gate_enabled: true
+  direction_mode: SELL_ONLY
+  regime_allowed_directions:
+    QUIET: SELL_ONLY
+    NORMAL: SELL_ONLY
+    VOLATILE: SELL_ONLY
+    EXTREME: NONE
   rr_target: 2.0
   sl_atr_buffer_mult: 0.6
   sl_liquidity_anchor_enabled: true
   sl_liquidity_anchor_lookback_bars: 120
   sl_liquidity_cluster_atr_mult: 0.2
+  sl_liquidity_anchor_max_atr_distance: 0.0
+  sl_min_distance_atr_mult: 0.6
+  rr_quality_guard_enabled: true
+  min_rr_quality_floor: 1.2
   scoring_v2_quality_weights:
     base_sweep: 0.2
     volume_confirmation: 0.2
@@ -82,8 +133,8 @@ strategy:
     inducement_swept: 0.15
   scoring_v2_selection_enabled: true
   scoring_v2_top_n_per_cycle: 1
-  scoring_v2_min_quality: 0
-  scoring_v2_min_confidence: 0.0
+  scoring_v2_min_quality: 70
+  scoring_v2_min_confidence: 0.6
   scoring_v2_min_rank_score: 40.0
   scoring_v2_tiebreaker: QUALITY
   scoring_v2_selection_scope: PER_SYMBOL
@@ -123,12 +174,12 @@ execution:
   trail_atr_multiplier: 0.2
   atr_window: 14
   be_enabled: true
-  be_trigger_rr: 0.8
+  be_trigger_rr: 1.0
   be_offset_ticks: 2
   trailing_enabled: true
-  trailing_start_rr: 1.2
-  trailing_step_rr: 0.3
-  time_mgmt_enabled: false
+  trailing_start_rr: 1.6
+  trailing_step_rr: 0.5
+  time_mgmt_enabled: true
   time_mgmt_entry_tf_only: true
   time_mgmt_grace_bars: 12
   time_mgmt_protection_bars: 24
@@ -161,9 +212,9 @@ logging:
 state_db: bot_state.db
 trading_sessions:
   london: true
-  new_york: true
-  asia: true
-  ignore_time_filters: true
+  new_york: false
+  asia: false
+  ignore_time_filters: false
 secrets:
   MT5_LOGIN: ''
   MT5_PASSWORD: ''

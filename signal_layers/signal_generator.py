@@ -72,6 +72,7 @@ def _build_buy_levels(
     df: pd.DataFrame,
     entry: float,
     level_price: float,
+    formed_idx: Optional[int],
     sweep_idx: Optional[int],
     sl_multiplier: float,
     atr_value: float,
@@ -82,6 +83,8 @@ def _build_buy_levels(
     liquidity_anchor_enabled: bool = False,
     liquidity_anchor_lookback_bars: int = 80,
     liquidity_cluster_tolerance: float = 0.0,
+    max_anchor_distance: float = 0.0,
+    min_risk_distance: float = 0.0,
 ) -> Optional[tuple]:
     """Build SL/TP for buy setups using sweep low + ATR buffer."""
     try:
@@ -93,13 +96,25 @@ def _build_buy_levels(
         if bool(liquidity_anchor_enabled):
             anchor_candidates: List[float] = [anchor_low]
             tol = max(0.0, float(liquidity_cluster_tolerance))
+            max_dist = max(0.0, float(max_anchor_distance))
+
+            def _within_anchor_band(v: float) -> bool:
+                if max_dist <= 0:
+                    return True
+                return float(v) >= (float(base_low) - float(max_dist))
+
             sweep_i = int(sweep_idx) if sweep_idx is not None else (len(df) - 1)
             start_idx = max(0, sweep_i - max(1, int(liquidity_anchor_lookback_bars)))
+            try:
+                if formed_idx is not None:
+                    start_idx = max(start_idx, int(formed_idx))
+            except Exception:
+                pass
             end_idx = min(len(df) - 1, sweep_i)
 
             try:
                 window_low = float(df['low'].iloc[start_idx:end_idx + 1].min())
-                if window_low <= (base_low + tol):
+                if window_low <= (base_low + tol) and _within_anchor_band(window_low):
                     anchor_candidates.append(window_low)
             except Exception:
                 pass
@@ -110,6 +125,8 @@ def _build_buy_levels(
                 except Exception:
                     continue
                 if lvl_price > (base_low + tol):
+                    continue
+                if not _within_anchor_band(lvl_price):
                     continue
                 idxs = lvl.get('indices') if isinstance(lvl, dict) else None
                 in_window = False
@@ -137,7 +154,7 @@ def _build_buy_levels(
                     continue
                 if not (start_idx <= sw_idx <= end_idx):
                     continue
-                if sw_price <= (base_low + tol):
+                if sw_price <= (base_low + tol) and _within_anchor_band(sw_price):
                     anchor_candidates.append(sw_price)
 
             if anchor_candidates:
@@ -146,6 +163,10 @@ def _build_buy_levels(
         atr_buffer = max(0.0, float(atr_value) * float(sl_atr_buffer_mult))
         sl = anchor_low - (atr_buffer * float(sl_multiplier))
         risk = float(entry) - float(sl)
+        min_risk = max(0.0, float(min_risk_distance))
+        if min_risk > 0 and risk < min_risk:
+            sl = float(entry) - float(min_risk)
+            risk = float(min_risk)
         if risk <= 0:
             return None
         tp = float(entry) + (risk * float(rr_target))
@@ -158,6 +179,7 @@ def _build_sell_levels(
     df: pd.DataFrame,
     entry: float,
     level_price: float,
+    formed_idx: Optional[int],
     sweep_idx: Optional[int],
     sl_multiplier: float,
     atr_value: float,
@@ -168,6 +190,8 @@ def _build_sell_levels(
     liquidity_anchor_enabled: bool = False,
     liquidity_anchor_lookback_bars: int = 80,
     liquidity_cluster_tolerance: float = 0.0,
+    max_anchor_distance: float = 0.0,
+    min_risk_distance: float = 0.0,
 ) -> Optional[tuple]:
     """Build SL/TP for sell setups using sweep high + ATR buffer."""
     try:
@@ -179,13 +203,25 @@ def _build_sell_levels(
         if bool(liquidity_anchor_enabled):
             anchor_candidates: List[float] = [anchor_high]
             tol = max(0.0, float(liquidity_cluster_tolerance))
+            max_dist = max(0.0, float(max_anchor_distance))
+
+            def _within_anchor_band(v: float) -> bool:
+                if max_dist <= 0:
+                    return True
+                return float(v) <= (float(base_high) + float(max_dist))
+
             sweep_i = int(sweep_idx) if sweep_idx is not None else (len(df) - 1)
             start_idx = max(0, sweep_i - max(1, int(liquidity_anchor_lookback_bars)))
+            try:
+                if formed_idx is not None:
+                    start_idx = max(start_idx, int(formed_idx))
+            except Exception:
+                pass
             end_idx = min(len(df) - 1, sweep_i)
 
             try:
                 window_high = float(df['high'].iloc[start_idx:end_idx + 1].max())
-                if window_high >= (base_high - tol):
+                if window_high >= (base_high - tol) and _within_anchor_band(window_high):
                     anchor_candidates.append(window_high)
             except Exception:
                 pass
@@ -196,6 +232,8 @@ def _build_sell_levels(
                 except Exception:
                     continue
                 if lvl_price < (base_high - tol):
+                    continue
+                if not _within_anchor_band(lvl_price):
                     continue
                 idxs = lvl.get('indices') if isinstance(lvl, dict) else None
                 in_window = False
@@ -223,7 +261,7 @@ def _build_sell_levels(
                     continue
                 if not (start_idx <= sw_idx <= end_idx):
                     continue
-                if sw_price >= (base_high - tol):
+                if sw_price >= (base_high - tol) and _within_anchor_band(sw_price):
                     anchor_candidates.append(sw_price)
 
             if anchor_candidates:
@@ -232,6 +270,10 @@ def _build_sell_levels(
         atr_buffer = max(0.0, float(atr_value) * float(sl_atr_buffer_mult))
         sl = anchor_high + (atr_buffer * float(sl_multiplier))
         risk = float(sl) - float(entry)
+        min_risk = max(0.0, float(min_risk_distance))
+        if min_risk > 0 and risk < min_risk:
+            sl = float(entry) + float(min_risk)
+            risk = float(min_risk)
         if risk <= 0:
             return None
         tp = float(entry) - (risk * float(rr_target))
@@ -388,6 +430,9 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'local_score_gate_reject_count': 0,
         'local_score_gate_soft_gap_block_count': 0,
         'local_score_gate_soft_context_block_count': 0,
+        'buy_rehab_enabled': False,
+        'buy_rehab_reject_count': 0,
+        'buy_rehab_reasons': {},
     }
     if df is None or df.empty:
         return signals
@@ -448,6 +493,30 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         local_score_threshold_adjust_extreme = int(strategy_cfg.get('local_score_threshold_adjust_extreme', 0))
     except (TypeError, ValueError):
         local_score_threshold_adjust_extreme = 0
+    buy_rehab_enabled = bool(strategy_cfg.get('buy_rehab_enabled', False))
+    buy_rehab_require_local_bullish_state = bool(
+        strategy_cfg.get('buy_rehab_require_local_bullish_state', True)
+    )
+    buy_rehab_require_volume_confirmation = bool(
+        strategy_cfg.get('buy_rehab_require_volume_confirmation', False)
+    )
+    buy_rehab_require_displacement = bool(
+        strategy_cfg.get('buy_rehab_require_displacement', False)
+    )
+    try:
+        buy_rehab_min_displacement_ratio = max(
+            0.0,
+            float(strategy_cfg.get('buy_rehab_min_displacement_ratio', 0.0)),
+        )
+    except (TypeError, ValueError):
+        buy_rehab_min_displacement_ratio = 0.0
+    try:
+        buy_rehab_min_context_score = max(
+            0.0,
+            min(100.0, float(strategy_cfg.get('buy_rehab_min_context_score', 0.0))),
+        )
+    except (TypeError, ValueError):
+        buy_rehab_min_context_score = 0.0
     mtf_enabled_cfg = bool(strategy_cfg.get('mtf_enabled', False))
     local_structure_gate_applied = bool(
         local_structure_gate_enabled and not (local_structure_gate_skip_when_mtf_enabled and mtf_enabled_cfg)
@@ -474,7 +543,19 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'local_score_gate_reject_count': 0,
         'local_score_gate_soft_gap_block_count': 0,
         'local_score_gate_soft_context_block_count': 0,
+        'buy_rehab_enabled': bool(buy_rehab_enabled),
+        'buy_rehab_reject_count': 0,
+        'buy_rehab_reasons': {},
     }
+
+    def _bump_buy_rehab_reason(reason_code: str) -> None:
+        LAST_STRATEGY_GATE_DIAGNOSTICS['buy_rehab_reject_count'] = int(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('buy_rehab_reject_count', 0)
+        ) + 1
+        hist = LAST_STRATEGY_GATE_DIAGNOSTICS.get('buy_rehab_reasons', {})
+        r = str(reason_code or 'BUY_REHAB_UNKNOWN')
+        hist[r] = int(hist.get(r, 0)) + 1
+        LAST_STRATEGY_GATE_DIAGNOSTICS['buy_rehab_reasons'] = hist
     signal_log_cfg = _resolve_signal_logging_settings(cfg if isinstance(cfg, dict) else {})
     signal_log_diag = {
         'symbol': symbol,
@@ -632,6 +713,11 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     sl_liquidity_anchor_enabled = bool(strategy_cfg.get('sl_liquidity_anchor_enabled', True))
     sl_liquidity_anchor_lookback_bars = max(10, _safe_int(strategy_cfg.get('sl_liquidity_anchor_lookback_bars', 80), 80))
     sl_liquidity_cluster_atr_mult = max(0.0, _safe_float(strategy_cfg.get('sl_liquidity_cluster_atr_mult', 0.15), 0.15))
+    sl_liquidity_anchor_max_atr_distance = max(
+        0.0,
+        _safe_float(strategy_cfg.get('sl_liquidity_anchor_max_atr_distance', 0.0), 0.0),
+    )
+    sl_min_distance_atr_mult = max(0.0, _safe_float(strategy_cfg.get('sl_min_distance_atr_mult', 0.0), 0.0))
     atr_window = _safe_int(strategy_cfg.get('atr_window', 14), 14)
     sweep_anchor_lookback = max(20, _safe_int(strategy_cfg.get('sweep_anchor_lookback_bars', 60), 60))
     sweep_max_candidates = max(1, _safe_int(strategy_cfg.get('sweep_max_candidates', 8), 8))
@@ -934,6 +1020,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     if atr_for_levels <= 0:
         atr_for_levels = _atr_from_df(df, period=atr_window)
     liquidity_cluster_tolerance = float(atr_for_levels * sl_liquidity_cluster_atr_mult) if atr_for_levels > 0 else 0.0
+    liquidity_anchor_max_distance = (
+        float(atr_for_levels * sl_liquidity_anchor_max_atr_distance)
+        if atr_for_levels > 0 and sl_liquidity_anchor_max_atr_distance > 0
+        else 0.0
+    )
+    min_risk_distance = float(atr_for_levels * sl_min_distance_atr_mult) if atr_for_levels > 0 else 0.0
     logging.info('[%s] [SCAN] Volatility Regime: %s', symbol, vol_info.get('regime', 'UNKNOWN') if vol_info else 'UNKNOWN')
     regime_for_threshold = str((vol_info or {}).get('regime', 'NORMAL')).strip().upper() if isinstance(vol_info, dict) else 'NORMAL'
     threshold_adjust_map = {
@@ -1142,6 +1234,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
 
         vel = calculate_displacement_velocity(df, sweep_idx, return_idx=sweep_check.get('return_idx', None))
         displacement_detected = bool(vel.get('displacement'))
+        displacement_ratio = _safe_float(vel.get('ratio', 0.0), 0.0)
         if displacement_detected:
             score += 25
             logging.info('[%s] [SCORE] Displacement velocity detected: +25pt (total: %d)', symbol, score)
@@ -1277,6 +1370,44 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         else:
             logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold_effective, score)
 
+        if buy_rehab_enabled:
+            buy_rehab_reason: Optional[str] = None
+            if buy_rehab_require_local_bullish_state and str(struct.get('state', '')).lower() != 'bullish':
+                buy_rehab_reason = 'BUY_REHAB_LOCAL_STATE_NOT_BULLISH'
+            elif buy_rehab_require_volume_confirmation and not volume_confirmed:
+                buy_rehab_reason = 'BUY_REHAB_VOLUME_REQUIRED'
+            elif buy_rehab_require_displacement and not displacement_detected:
+                buy_rehab_reason = 'BUY_REHAB_DISPLACEMENT_REQUIRED'
+            elif buy_rehab_min_displacement_ratio > 0 and float(displacement_ratio) < float(buy_rehab_min_displacement_ratio):
+                buy_rehab_reason = 'BUY_REHAB_DISPLACEMENT_RATIO_TOO_LOW'
+
+            if buy_rehab_reason is None and buy_rehab_min_context_score > 0:
+                if ctx is None:
+                    ctx, sl_buffer_multiplier = _compute_context(
+                        'buy',
+                        float(score),
+                        bool(inducement_swept),
+                        factor_scores,
+                        op_name="apply_contextual_scoring_buy_rehab_gate",
+                    )
+                ctx_final_for_rehab = _safe_float((ctx or {}).get('final_score', score), float(score))
+                if float(ctx_final_for_rehab) < float(buy_rehab_min_context_score):
+                    buy_rehab_reason = 'BUY_REHAB_CONTEXT_SCORE_TOO_LOW'
+
+            if buy_rehab_reason is not None:
+                _bump_buy_rehab_reason(buy_rehab_reason)
+                _emit_signal_log(
+                    'SIGNAL_REJECTED',
+                    'BUY',
+                    bar_idx=decision_idx,
+                    raw_score=float((ctx or {}).get('final_score', score)),
+                    entry=entry_for_log,
+                    reason=buy_rehab_reason,
+                    rejected_candidate=True,
+                    sweep_candidate=cand,
+                )
+                continue
+
         if ctx is None:
             ctx, sl_buffer_multiplier = _compute_context(
                 'buy',
@@ -1289,6 +1420,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             df=df,
             entry=entry,
             level_price=level_price,
+            formed_idx=formed_idx,
             sweep_idx=sweep_idx,
             sl_multiplier=sl_buffer_multiplier,
             atr_value=atr_for_levels,
@@ -1299,6 +1431,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             liquidity_anchor_enabled=sl_liquidity_anchor_enabled,
             liquidity_anchor_lookback_bars=sl_liquidity_anchor_lookback_bars,
             liquidity_cluster_tolerance=liquidity_cluster_tolerance,
+            max_anchor_distance=liquidity_anchor_max_distance,
+            min_risk_distance=min_risk_distance,
         )
         if levels is None:
             _emit_signal_log(
@@ -1335,7 +1469,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 "base_sweep_score": 40.0,
                 "volume_confirmed": volume_confirmed,
                 "displacement": displacement_detected,
-                "displacement_ratio": float(vel.get("ratio", 0.0) or 0.0),
+                "displacement_ratio": float(displacement_ratio),
                 "fvg_overlap": fvg_overlap,
                 "divergence": divergence,
                 "divergence_score": divergence_score,
@@ -1708,6 +1842,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     df=df,
                     entry=entry,
                     level_price=level_price,
+                    formed_idx=formed_idx,
                     sweep_idx=sweep_idx,
                     sl_multiplier=sl_buffer_multiplier,
                     atr_value=atr_for_levels,
@@ -1718,6 +1853,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     liquidity_anchor_enabled=sl_liquidity_anchor_enabled,
                     liquidity_anchor_lookback_bars=sl_liquidity_anchor_lookback_bars,
                     liquidity_cluster_tolerance=liquidity_cluster_tolerance,
+                    max_anchor_distance=liquidity_anchor_max_distance,
+                    min_risk_distance=min_risk_distance,
                 )
                 if levels is None:
                     _emit_signal_log(
@@ -2052,6 +2189,13 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         ),
         'local_score_gate_soft_context_block_count': int(
             LAST_STRATEGY_GATE_DIAGNOSTICS.get('local_score_gate_soft_context_block_count', 0) or 0
+        ),
+        'buy_rehab_enabled': bool(buy_rehab_enabled),
+        'buy_rehab_reject_count': int(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('buy_rehab_reject_count', 0) or 0
+        ),
+        'buy_rehab_reasons': dict(
+            LAST_STRATEGY_GATE_DIAGNOSTICS.get('buy_rehab_reasons', {}) or {}
         ),
     }
     LAST_SIGNAL_LOG_DIAGNOSTICS = {

@@ -48,6 +48,7 @@ from core.order_validation import (
     spread_price_to_points,
     validate_levels,
     validate_levels_relative_to_fill,
+    validate_rr_floor,
     widen_levels_for_spread_floor,
 )
 from core.position_sizing import (
@@ -63,6 +64,11 @@ from core.signal_dedup import (
     make_signal_key,
     serialize_signal_key,
 )
+from core.portfolio_risk import (
+    PORTFOLIO_RISK_OK,
+    bump_portfolio_risk_reject_stats,
+    evaluate_portfolio_risk,
+)
 from core.scoring_v2 import ScoringV2Breakdown
 from core.exception_hygiene import (
     merge_exception_counters_into,
@@ -70,6 +76,7 @@ from core.exception_hygiene import (
     reset_exception_counters,
 )
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
+from core.regime_gate import bump_regime_gate_reject_stats, evaluate_regime_gate
 from backtest.collision_logger import (
     get_collision_rows,
     classify_collision_type,
@@ -84,6 +91,7 @@ from backtest.collision_sensitivity import (
     save_collision_sensitivity_summary,
 )
 from execution_layer.trade_guardian import manage_open_positions
+from ai_engine.volatility_analyzer import analyze_volatility
 from data_layers.market_fetcher import ensure_volume
 from signal_layers.signal_generator import generate_signals
 import signal_layers.signal_generator as signal_generator_mod
@@ -128,6 +136,7 @@ class PendingOrder:
     signal_key: str
     setup_type: str
     setup_level_bucket: int
+    risk_percent: float = 0.0
 
 
 def _coerce_positive_float(value: Any, default: float = 0.0) -> float:
@@ -1699,6 +1708,34 @@ def _build_report(
             )
         symbol_perf = sorted(symbol_perf, key=lambda x: x["net_pnl"], reverse=True)
 
+    side_perf: List[Dict[str, Any]] = []
+    if total and "side" in closed.columns:
+        grouped_side = closed.groupby("side")
+        for side_name, g in grouped_side:
+            s_total = int(len(g))
+            s_wins = int((g["net_pnl"] > 0).sum())
+            s_losses = int((g["net_pnl"] < 0).sum())
+            s_net = float(g["net_pnl"].sum())
+            s_gp = float(g.loc[g["net_pnl"] > 0, "net_pnl"].sum())
+            s_gl = float(g.loc[g["net_pnl"] < 0, "net_pnl"].sum())
+            s_pf = (s_gp / abs(s_gl)) if s_gl < 0 else None
+            side_perf.append(
+                {
+                    "side": str(side_name),
+                    "trades": s_total,
+                    "wins": s_wins,
+                    "losses": s_losses,
+                    "win_rate_pct": (s_wins / s_total * 100.0) if s_total else 0.0,
+                    "net_pnl": s_net,
+                    "gross_profit": s_gp,
+                    "gross_loss": s_gl,
+                    "profit_factor": s_pf,
+                    "avg_pnl": float(g["net_pnl"].mean()) if s_total else 0.0,
+                    "avg_rr_realized": float(g["rr_realized"].dropna().mean()) if s_total else 0.0,
+                }
+            )
+        side_perf = sorted(side_perf, key=lambda x: x.get("net_pnl", 0.0), reverse=True)
+
     exit_reason_counts = {}
     if total and "exit_reason" in closed.columns:
         counts = closed["exit_reason"].value_counts(dropna=False)
@@ -1762,6 +1799,16 @@ def _build_report(
         "max_open_limit_breached": bool(runtime_stats.get("max_open_positions_observed", 0) > runtime_stats.get("max_open_trades", 0)),
         "duplicate_signal_blocks": int(runtime_stats.get("duplicate_signal_blocks", 0)),
         "max_open_blocks": int(runtime_stats.get("max_open_blocks", 0)),
+        "portfolio_risk_blocks": int(runtime_stats.get("portfolio_risk_blocks", 0)),
+        "portfolio_risk_reasons": dict(runtime_stats.get("portfolio_risk_reasons", {}) or {}),
+        "portfolio_risk_blocks_by_symbol": dict(runtime_stats.get("portfolio_risk_blocks_by_symbol", {}) or {}),
+        "orders_skipped_rr_quality": int(runtime_stats.get("orders_skipped_rr_quality", 0) or 0),
+        "rr_quality_reasons": dict(runtime_stats.get("rr_quality_reasons", {}) or {}),
+        "rr_quality_guard_enabled": bool(runtime_stats.get("rr_quality_guard_enabled", False)),
+        "rr_quality_floor": float(runtime_stats.get("rr_quality_floor", 0.0) or 0.0),
+        "signals_generated_by_side": dict(runtime_stats.get("signals_generated_by_side", {}) or {}),
+        "signals_scheduled_by_side": dict(runtime_stats.get("signals_scheduled_by_side", {}) or {}),
+        "orders_executed_by_side": dict(runtime_stats.get("orders_executed_by_side", {}) or {}),
     }
 
     summary = {
@@ -1835,6 +1882,8 @@ def _build_report(
         "local_score_gate_soft_context_block_count": int(
             runtime_stats.get("local_score_gate_soft_context_block_count", 0) or 0
         ),
+        "buy_rehab_reject_count": int(runtime_stats.get("buy_rehab_reject_count", 0) or 0),
+        "buy_rehab_reasons": dict(runtime_stats.get("buy_rehab_reasons", {}) or {}),
         "local_score_dynamic_threshold_applied_count": int(
             runtime_stats.get("local_score_dynamic_threshold_applied_count", 0) or 0
         ),
@@ -1845,6 +1894,10 @@ def _build_report(
         "exceptions_by_location": dict(runtime_stats.get("exceptions_by_location", {}) or {}),
         "invalid_levels_reasons": dict(runtime_stats.get("invalid_levels_reasons", {}) or {}),
         "risk_calc_reasons": dict(runtime_stats.get("risk_calc_reasons", {}) or {}),
+        "orders_skipped_rr_quality": int(runtime_stats.get("orders_skipped_rr_quality", 0) or 0),
+        "rr_quality_reasons": dict(runtime_stats.get("rr_quality_reasons", {}) or {}),
+        "rr_quality_guard_enabled": bool(runtime_stats.get("rr_quality_guard_enabled", False)),
+        "rr_quality_floor": float(runtime_stats.get("rr_quality_floor", 0.0) or 0.0),
         "sizing_roundups_count": int(runtime_stats.get("sizing_roundups_count", 0) or 0),
         "sizing_roundup_reasons": dict(runtime_stats.get("sizing_roundup_reasons", {}) or {}),
         "exit_reason_counts": exit_reason_counts,
@@ -1865,8 +1918,20 @@ def _build_report(
         "post_fill_modify_attempts": int(runtime_stats.get("post_fill_modify_attempts", 0) or 0),
         "post_fill_modify_failures": int(runtime_stats.get("post_fill_modify_failures", 0) or 0),
         "post_fill_force_close_count": int(runtime_stats.get("post_fill_force_close_count", 0) or 0),
+        "portfolio_risk_blocks": int(runtime_stats.get("portfolio_risk_blocks", 0) or 0),
+        "portfolio_risk_reasons": dict(runtime_stats.get("portfolio_risk_reasons", {}) or {}),
+        "portfolio_risk_blocks_by_symbol": dict(runtime_stats.get("portfolio_risk_blocks_by_symbol", {}) or {}),
+        "orders_skipped_portfolio_risk": int(runtime_stats.get("orders_skipped_portfolio_risk", 0) or 0),
+        "regime_gate_blocks": int(runtime_stats.get("regime_gate_blocks", 0) or 0),
+        "regime_gate_reasons": dict(runtime_stats.get("regime_gate_reasons", {}) or {}),
+        "regime_gate_regime_counts": dict(runtime_stats.get("regime_gate_regime_counts", {}) or {}),
+        "regime_gate_blocks_by_symbol": dict(runtime_stats.get("regime_gate_blocks_by_symbol", {}) or {}),
+        "signals_generated_by_side": dict(runtime_stats.get("signals_generated_by_side", {}) or {}),
+        "signals_scheduled_by_side": dict(runtime_stats.get("signals_scheduled_by_side", {}) or {}),
+        "orders_executed_by_side": dict(runtime_stats.get("orders_executed_by_side", {}) or {}),
         "avg_duration_by_exit_reason": avg_duration_by_exit_reason,
         "symbol_performance": symbol_perf,
+        "side_performance": side_perf,
     }
     return report
 
@@ -2112,6 +2177,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         dedup_bucket_atr_mult = float(strategy_cfg.get("signal_dedup_atr_bucket_mult", 0.25))
         setup_invalidation_enabled = bool(strategy_cfg.get("setup_invalidation_enabled", False))
         setup_invalidation_move_atr_mult = float(strategy_cfg.get("setup_invalidation_move_atr_mult", 1.5))
+        rr_quality_guard_enabled = bool(strategy_cfg.get("rr_quality_guard_enabled", False))
+        min_rr_quality_floor = float(strategy_cfg.get("min_rr_quality_floor", 0.0) or 0.0)
         logging_cfg = cfg.get("logging", {}) if isinstance(cfg, dict) else {}
         signal_log_enabled = bool(logging_cfg.get("signal_detect_log_enabled", False))
         signal_log_level = level_from_name(logging_cfg.get("signal_detect_log_min_level", "DEBUG"), default=logging.DEBUG)
@@ -2194,11 +2261,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "max_open_trades": max_open_trades,
             "bars_processed": 0,
             "signals_generated": 0,
+            "signals_generated_by_side": {},
             "signals_scheduled": 0,
+            "signals_scheduled_by_side": {},
             "duplicate_signal_blocks": 0,
             "duplicate_signal_blocks_dedup": 0,
             "max_open_blocks": 0,
             "orders_executed": 0,
+            "orders_executed_by_side": {},
             "orders_skipped_invalid_levels": 0,
             "orders_skipped_risk_calc": 0,
             "orders_auto_adjusted_spread_floor": 0,
@@ -2208,9 +2278,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "sizing_roundup_reasons": {},
             "orders_skipped_duplicate_open": 0,
             "orders_skipped_max_open": 0,
+            "orders_skipped_portfolio_risk": 0,
             "orders_skipped_no_next_bar": 0,
+            "orders_skipped_rr_quality": 0,
             "setups_invalidated_count": 0,
             "invalidation_reasons": {},
+            "rr_quality_reasons": {},
+            "rr_quality_guard_enabled": bool(rr_quality_guard_enabled),
+            "rr_quality_floor": float(min_rr_quality_floor),
             "collision_resolution_policy": str(collision_policy),
             "collision_resolved_to_sl": 0,
             "collision_resolved_to_tp": 0,
@@ -2238,10 +2313,19 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "local_score_gate_reject_count": 0,
             "local_score_gate_soft_gap_block_count": 0,
             "local_score_gate_soft_context_block_count": 0,
+            "buy_rehab_reject_count": 0,
+            "buy_rehab_reasons": {},
             "local_score_dynamic_threshold_applied_count": 0,
             "local_score_dynamic_threshold_regime_counts": {},
             "exceptions_caught_count": 0,
             "exceptions_by_location": {},
+            "portfolio_risk_blocks": 0,
+            "portfolio_risk_reasons": {},
+            "portfolio_risk_blocks_by_symbol": {},
+            "regime_gate_blocks": 0,
+            "regime_gate_reasons": {},
+            "regime_gate_regime_counts": {},
+            "regime_gate_blocks_by_symbol": {},
             "sweep_candidates_found": 0,
             "sweep_candidates_buy_found": 0,
             "sweep_candidates_sell_found": 0,
@@ -2310,6 +2394,34 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         continue
                     if broker.check_open_position_side(symbol, order.side):
                         runtime_stats["orders_skipped_duplicate_open"] += 1
+                        continue
+                    pending_for_risk = [o for o in pending_orders if o is not order]
+                    pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
+                        candidate_symbol=symbol,
+                        candidate_direction=side,
+                        candidate_risk_percent=float(getattr(order, "risk_percent", risk_percent) or risk_percent),
+                        open_positions=list(broker.open_positions.values()),
+                        pending_orders=pending_for_risk,
+                        risk_cfg=risk_cfg,
+                    )
+                    if not pr_ok:
+                        runtime_stats["orders_skipped_portfolio_risk"] = int(
+                            runtime_stats.get("orders_skipped_portfolio_risk", 0)
+                        ) + 1
+                        bump_portfolio_risk_reject_stats(runtime_stats, pr_reason, symbol)
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "PORTFOLIO_RISK_BLOCK",
+                                "event_type": "PORTFOLIO_RISK_BLOCK",
+                                "reason": str(pr_reason),
+                                "direction": side,
+                                "signal_time": _to_iso(order.signal_time),
+                                "execute_time": _to_iso(order.execute_time),
+                                "detail": json.dumps(pr_ctx, ensure_ascii=False),
+                            }
+                        )
                         continue
 
                     sl = float(order.signal_sl)
@@ -2570,6 +2682,53 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 }
                             )
                             continue
+                    if rr_quality_guard_enabled and min_rr_quality_floor > 0:
+                        rr_ok_exec, rr_reason_exec, rr_now_exec = validate_rr_floor(
+                            direction=side,
+                            entry_price=float(open_price),
+                            sl=float(sl),
+                            tp=float(tp),
+                            min_rr_floor=float(min_rr_quality_floor),
+                        )
+                        if not rr_ok_exec:
+                            runtime_stats["orders_skipped_rr_quality"] = int(
+                                runtime_stats.get("orders_skipped_rr_quality", 0)
+                            ) + 1
+                            rr_hist = runtime_stats.get("rr_quality_reasons", {})
+                            rr_key = f"EXEC_{str(rr_reason_exec)}"
+                            rr_hist[rr_key] = int(rr_hist.get(rr_key, 0)) + 1
+                            runtime_stats["rr_quality_reasons"] = rr_hist
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "RR_QUALITY_BLOCK",
+                                    "event_type": "RR_QUALITY_BLOCK",
+                                    "reason_code": str(rr_reason_exec),
+                                    "direction": side,
+                                    "rr_ratio": float(rr_now_exec or 0.0),
+                                    "rr_floor": float(min_rr_quality_floor),
+                                }
+                            )
+                            if signal_log_enabled:
+                                emit_signal_event(
+                                    logging.getLogger(__name__),
+                                    level=signal_log_level,
+                                    event="SIGNAL_REJECTED",
+                                    symbol=symbol,
+                                    direction=side,
+                                    message=(
+                                        f"event=SIGNAL_REJECTED | symbol={symbol} | direction={side} | "
+                                        f"tf={primary_timeframe} | reason=RR_QUALITY_{rr_reason_exec}"
+                                    ),
+                                    extra={
+                                        "signal_reason": f"RR_QUALITY_{rr_reason_exec}",
+                                        "signal_tf": str(primary_timeframe),
+                                        "rr_ratio": float(rr_now_exec or 0.0),
+                                        "rr_floor": float(min_rr_quality_floor),
+                                    },
+                                )
+                            continue
                     risk_dist = abs(open_price - sl) if side == "BUY" else abs(sl - open_price)
 
                     try:
@@ -2646,6 +2805,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     )
                     if res.get("success"):
                         runtime_stats["orders_executed"] += 1
+                        exec_hist = runtime_stats.get("orders_executed_by_side", {})
+                        exec_hist[str(side)] = int(exec_hist.get(str(side), 0)) + 1
+                        runtime_stats["orders_executed_by_side"] = exec_hist
                         sl_distance_price = abs(float(open_price) - float(sl))
                         tp_distance_price = abs(float(tp) - float(open_price))
                         pip_size = _resolve_pip_size(symbol, sym_meta)
@@ -3058,6 +3220,26 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         runtime_stats["local_score_gate_soft_context_block_count"] = int(
                             runtime_stats.get("local_score_gate_soft_context_block_count", 0)
                         ) + int(sg_diag.get("local_score_gate_soft_context_block_count", 0) or 0)
+                        runtime_stats["buy_rehab_reject_count"] = int(
+                            runtime_stats.get("buy_rehab_reject_count", 0)
+                        ) + int(sg_diag.get("buy_rehab_reject_count", 0) or 0)
+                        buy_rehab_hist = runtime_stats.get("buy_rehab_reasons", {})
+                        src_buy_hist = sg_diag.get("buy_rehab_reasons", {})
+                        if isinstance(src_buy_hist, dict):
+                            for code, val in src_buy_hist.items():
+                                try:
+                                    buy_rehab_hist[str(code)] = int(buy_rehab_hist.get(str(code), 0)) + int(val or 0)
+                                except Exception:
+                                    record_exception(
+                                        "backtest.run_backtest.run_backtest",
+                                        operation="aggregate_buy_rehab_reason_item",
+                                        logger=logging.getLogger(__name__),
+                                        symbol=symbol,
+                                        recoverable=True,
+                                        extra={"code": code, "value": val},
+                                    )
+                                    continue
+                        runtime_stats["buy_rehab_reasons"] = buy_rehab_hist
                         if bool(sg_diag.get("local_score_dynamic_threshold_enabled", False)):
                             runtime_stats["local_score_dynamic_threshold_applied_count"] = int(
                                 runtime_stats.get("local_score_dynamic_threshold_applied_count", 0)
@@ -3108,14 +3290,70 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 if not signals:
                     continue
                 runtime_stats["signals_generated"] += len(signals)
+                sig_gen_hist = runtime_stats.get("signals_generated_by_side", {})
+                for _sig in signals:
+                    _side = "BUY" if str(getattr(_sig, "direction", "")).lower().startswith("b") else "SELL"
+                    sig_gen_hist[str(_side)] = int(sig_gen_hist.get(str(_side), 0)) + 1
+                runtime_stats["signals_generated_by_side"] = sig_gen_hist
+                try:
+                    vol_info_now = analyze_volatility(hist) if len(hist) > 0 else {}
+                    regime_now = str((vol_info_now or {}).get("regime", "NORMAL")).upper()
+                except Exception:
+                    regime_now = "NORMAL"
 
                 for sig in signals:
                     side = "BUY" if str(getattr(sig, "direction", "")).lower().startswith("b") else "SELL"
+                    rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
+                        regime=regime_now,
+                        direction=side,
+                        strategy_cfg=strategy_cfg,
+                    )
+                    if not rg_ok:
+                        bump_regime_gate_reject_stats(runtime_stats, rg_reason, regime_now, symbol)
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "REGIME_GATE_BLOCK",
+                                "event_type": "REGIME_GATE_BLOCK",
+                                "reason": str(rg_reason),
+                                "direction": side,
+                                "regime": regime_now,
+                                "detail": json.dumps(rg_ctx, ensure_ascii=False),
+                            }
+                        )
+                        continue
                     if broker.check_open_position_side(symbol, side):
                         runtime_stats["duplicate_signal_blocks"] += 1
                         continue
                     if any(o.symbol == symbol and o.side == side for o in pending_orders):
                         runtime_stats["duplicate_signal_blocks"] += 1
+                        continue
+                    pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
+                        candidate_symbol=symbol,
+                        candidate_direction=side,
+                        candidate_risk_percent=float(risk_percent),
+                        open_positions=list(broker.open_positions.values()),
+                        pending_orders=list(pending_orders),
+                        risk_cfg=risk_cfg,
+                    )
+                    if not pr_ok:
+                        runtime_stats["max_open_blocks"] += 1
+                        runtime_stats["orders_skipped_portfolio_risk"] = int(
+                            runtime_stats.get("orders_skipped_portfolio_risk", 0)
+                        ) + 1
+                        bump_portfolio_risk_reject_stats(runtime_stats, pr_reason, symbol)
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "PORTFOLIO_RISK_BLOCK",
+                                "event_type": "PORTFOLIO_RISK_BLOCK",
+                                "reason": str(pr_reason),
+                                "direction": side,
+                                "detail": json.dumps(pr_ctx, ensure_ascii=False),
+                            }
+                        )
                         continue
                     if (len(broker.open_positions) + len(pending_orders)) >= max_open_trades:
                         runtime_stats["max_open_blocks"] += 1
@@ -3142,6 +3380,41 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     rr_ratio = (numer / denom) if denom > 0 else 2.0
                     if rr_ratio <= 0 or not math.isfinite(rr_ratio):
                         rr_ratio = 2.0
+                    if rr_quality_guard_enabled and min_rr_quality_floor > 0:
+                        rr_ok_sched, rr_reason_sched, rr_now_sched = validate_rr_floor(
+                            direction=side,
+                            entry_price=float(sig_entry),
+                            sl=float(sig_sl),
+                            tp=float(sig_tp),
+                            min_rr_floor=float(min_rr_quality_floor),
+                        )
+                        if not rr_ok_sched:
+                            runtime_stats["orders_skipped_rr_quality"] = int(
+                                runtime_stats.get("orders_skipped_rr_quality", 0)
+                            ) + 1
+                            rr_hist = runtime_stats.get("rr_quality_reasons", {})
+                            rr_key = f"SCHEDULE_{str(rr_reason_sched)}"
+                            rr_hist[rr_key] = int(rr_hist.get(rr_key, 0)) + 1
+                            runtime_stats["rr_quality_reasons"] = rr_hist
+                            if signal_log_enabled:
+                                emit_signal_event(
+                                    logging.getLogger(__name__),
+                                    level=signal_log_level,
+                                    event="SIGNAL_REJECTED",
+                                    symbol=symbol,
+                                    direction=side,
+                                    message=(
+                                        f"event=SIGNAL_REJECTED | symbol={symbol} | direction={side} | "
+                                        f"tf={primary_timeframe} | reason=RR_QUALITY_{rr_reason_sched}"
+                                    ),
+                                    extra={
+                                        "signal_reason": f"RR_QUALITY_{rr_reason_sched}",
+                                        "signal_tf": str(primary_timeframe),
+                                        "rr_ratio": float(rr_now_sched or 0.0),
+                                        "rr_floor": float(min_rr_quality_floor),
+                                    },
+                                )
+                            continue
                     sig_key_tuple = make_signal_key(
                         sig,
                         symbol=symbol,
@@ -3168,9 +3441,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             signal_key=sig_key,
                             setup_type=setup_type,
                             setup_level_bucket=setup_level_bucket,
+                            risk_percent=float(risk_percent),
                         )
                     )
                     runtime_stats["signals_scheduled"] += 1
+                    sig_sched_hist = runtime_stats.get("signals_scheduled_by_side", {})
+                    sig_sched_hist[str(side)] = int(sig_sched_hist.get(str(side), 0)) + 1
+                    runtime_stats["signals_scheduled_by_side"] = sig_sched_hist
 
             eq = broker.mark_to_market_equity(last_close_by_symbol)
             equity_rows.append(
@@ -3392,6 +3669,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         "signal_key": p.signal_key,
                         "setup_type": p.setup_type,
                         "setup_level_bucket": p.setup_level_bucket,
+                        "risk_percent": p.risk_percent,
                     }
                     for p in pending_orders
                 ],
@@ -3433,6 +3711,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "out_of_sample_summary_path": oos_summary_path,
             "walk_forward_path": walk_forward_path,
             "summary": report.get("summary", {}),
+            "runtime_flow_stats": report.get("runtime_flow_stats", {}),
             "run_dir": run_dir,
         }
     except Exception as exc:
@@ -3493,6 +3772,10 @@ def main() -> None:
     print(f"Report: {result.get('report_path')}")
     print(f"Trades: {result.get('trades_path')}")
     print(f"Total trades: {summary.get('total_trades')}")
+    runtime_stats = result.get("runtime_flow_stats", {}) or {}
+    print(f"Portfolio risk blocks: {runtime_stats.get('portfolio_risk_blocks', 0)}")
+    print(f"Regime gate blocks: {runtime_stats.get('regime_gate_blocks', 0)}")
+    print(f"RR quality blocks: {runtime_stats.get('orders_skipped_rr_quality', 0)}")
     collision_summary = result.get("collision_summary", {}) or {}
     print(f"Collision report: {result.get('collision_report_path')}")
     print(f"Collision trades: {collision_summary.get('collision_trades', 0)}")

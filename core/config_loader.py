@@ -13,6 +13,19 @@ class RiskConfig(BaseModel):
     risk_percent: float = 1.0
     # Hard cap on concurrently open trades to bound portfolio risk.
     max_open_trades: int = 5
+    # Portfolio-level concurrent-risk controls (opt-in).
+    portfolio_risk_enabled: bool = False
+    max_total_open_risk_pct: float = 0.0
+    max_symbol_open_risk_pct: float = 0.0
+    currency_exposure_enabled: bool = True
+    max_currency_open_risk_pct: float = 0.0
+    currency_exposure_allowlist: List[str] = Field(default_factory=list)
+    # Fallback risk % for open positions that do not carry risk metadata.
+    portfolio_assume_missing_risk_pct: float = 0.0
+    # Correlation cluster guard (opt-in).
+    correlation_guard_enabled: bool = False
+    correlation_max_open_per_group: int = 0
+    correlation_groups: Dict[str, Any] = Field(default_factory=dict)
     # Behavior when computed volume is below broker minimum.
     min_volume_policy: str = "REJECT"  # REJECT | ROUND_UP_WITH_CAP
     # Max allowed actual-risk / target-risk ratio for ROUND_UP_WITH_CAP.
@@ -49,8 +62,28 @@ class StrategyConfig(BaseModel):
     sl_liquidity_anchor_enabled: bool = True
     sl_liquidity_anchor_lookback_bars: int = 80
     sl_liquidity_cluster_atr_mult: float = 0.15
+    # Optional max distance (in ATR units) from swept level to liquidity anchor.
+    # 0 keeps legacy behavior (no cap).
+    sl_liquidity_anchor_max_atr_distance: float = 0.0
+    # Optional minimum SL distance floor in ATR units (0 disables).
+    sl_min_distance_atr_mult: float = 0.0
+    # Optional RR-quality guard (0/false keeps legacy behavior).
+    rr_quality_guard_enabled: bool = False
+    min_rr_quality_floor: float = 0.0
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
+    # Optional regime gate (opt-in): block or direction-limit entries by volatility regime.
+    regime_gate_enabled: bool = False
+    # Optional global direction override: BOTH | BUY_ONLY | SELL_ONLY | NONE.
+    direction_mode: str = "BOTH"
+    regime_allowed_directions: Dict[str, str] = Field(
+        default_factory=lambda: {
+            "QUIET": "BOTH",
+            "NORMAL": "BOTH",
+            "VOLATILE": "BOTH",
+            "EXTREME": "NONE",
+        }
+    )
     # Scoring V2 (diagnostic ranking only in SC0-RANK phase; no accept/reject impact).
     scoring_v2_quality_weights: Dict[str, float] = Field(
         default_factory=lambda: {
@@ -103,6 +136,13 @@ class StrategyConfig(BaseModel):
     local_score_threshold_adjust_normal: int = 0
     local_score_threshold_adjust_volatile: int = 0
     local_score_threshold_adjust_extreme: int = 0
+    # BUY-side rehabilitation gate (opt-in).
+    buy_rehab_enabled: bool = False
+    buy_rehab_require_local_bullish_state: bool = True
+    buy_rehab_require_volume_confirmation: bool = False
+    buy_rehab_require_displacement: bool = False
+    buy_rehab_min_displacement_ratio: float = 0.0
+    buy_rehab_min_context_score: float = 0.0
     # Multi-timeframe configuration (default to legacy single-TF behavior)
     mtf_enabled: bool = False
     trend_tf: str = "H4"
