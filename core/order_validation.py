@@ -17,6 +17,7 @@ NAN_OR_ZERO = "NAN_OR_ZERO"
 SPREAD_TOO_HIGH = "SPREAD_TOO_HIGH"
 SL_TOO_CLOSE_FOR_SPREAD = "SL_TOO_CLOSE_FOR_SPREAD"
 SPREAD_FLOOR_ADJUSTED = "SPREAD_FLOOR_ADJUSTED"
+RR_BELOW_MIN_FLOOR = "RR_BELOW_MIN_FLOOR"
 SL_WRONG_SIDE_AFTER_FILL = "SL_WRONG_SIDE_AFTER_FILL"
 TP_WRONG_SIDE_AFTER_FILL = "TP_WRONG_SIDE_AFTER_FILL"
 MODIFY_REJECTED_AFTER_FILL = "MODIFY_REJECTED_AFTER_FILL"
@@ -369,6 +370,55 @@ def reanchor_levels_to_fill(
     return float(fp + risk_dist), float(fp - reward_dist)
 
 
+def compute_rr_ratio(
+    direction: str,
+    entry_price: float,
+    sl: float,
+    tp: float,
+) -> Optional[float]:
+    """Return reward/risk ratio for validated directional levels."""
+    d = str(direction or "").strip().upper()
+    e = _to_float(entry_price)
+    s = _to_float(sl)
+    t = _to_float(tp)
+    if d not in ("BUY", "SELL"):
+        return None
+    if e is None or s is None or t is None:
+        return None
+    if d == "BUY":
+        risk = float(e - s)
+        reward = float(t - e)
+    else:
+        risk = float(s - e)
+        reward = float(e - t)
+    if risk <= 0 or reward <= 0:
+        return None
+    rr = float(reward / risk)
+    if not math.isfinite(rr):
+        return None
+    return rr
+
+
+def validate_rr_floor(
+    *,
+    direction: str,
+    entry_price: float,
+    sl: float,
+    tp: float,
+    min_rr_floor: Optional[float],
+) -> Tuple[bool, str, Optional[float]]:
+    """Validate RR floor; returns (ok, reason, rr_ratio)."""
+    rr = compute_rr_ratio(direction, entry_price, sl, tp)
+    if rr is None:
+        return False, NAN_OR_ZERO, None
+    floor = _to_float(min_rr_floor)
+    if floor is None or floor <= 0:
+        return True, LEVEL_OK, rr
+    if rr < float(floor):
+        return False, RR_BELOW_MIN_FLOOR, rr
+    return True, LEVEL_OK, rr
+
+
 __all__ = [
     "validate_levels",
     "is_fx_symbol",
@@ -386,8 +436,11 @@ __all__ = [
     "NAN_OR_ZERO",
     "SPREAD_TOO_HIGH",
     "SL_TOO_CLOSE_FOR_SPREAD",
+    "RR_BELOW_MIN_FLOOR",
     "SPREAD_FLOOR_ADJUSTED",
     "widen_levels_for_spread_floor",
+    "compute_rr_ratio",
+    "validate_rr_floor",
     "validate_levels_relative_to_fill",
     "reanchor_levels_to_fill",
     "SL_WRONG_SIDE_AFTER_FILL",

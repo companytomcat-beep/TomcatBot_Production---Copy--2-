@@ -32,10 +32,19 @@ from core.order_validation import (
     spread_price_to_points,
     validate_levels,
     validate_levels_relative_to_fill,
+    validate_rr_floor,
     widen_levels_for_spread_floor,
 )
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
+from core.portfolio_risk import (
+    bump_portfolio_risk_reject_stats,
+    evaluate_portfolio_risk,
+)
+from core.regime_gate import (
+    bump_regime_gate_reject_stats,
+    evaluate_regime_gate,
+)
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
@@ -43,6 +52,7 @@ from core.exception_hygiene import record_exception, snapshot_exception_counters
 from core.runtime_control import read_control_state
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
+from ai_engine.volatility_analyzer import analyze_volatility
 
 # Dry-run executor and risk manager
 from execution_layer.dry_order_executor import execute_dry_order
@@ -80,6 +90,22 @@ _post_fill_stats: Dict[str, int] = {
     'post_fill_modify_attempts': 0,
     'post_fill_modify_failures': 0,
     'post_fill_force_close_count': 0,
+}
+_portfolio_risk_stats: Dict[str, Any] = {
+    'portfolio_risk_blocks': 0,
+    'portfolio_risk_reasons': {},
+    'portfolio_risk_blocks_by_symbol': {},
+}
+_regime_gate_stats: Dict[str, Any] = {
+    'regime_gate_blocks': 0,
+    'regime_gate_reasons': {},
+    'regime_gate_regime_counts': {},
+    'regime_gate_blocks_by_symbol': {},
+}
+_rr_quality_stats: Dict[str, Any] = {
+    'rr_quality_blocks': 0,
+    'rr_quality_reasons': {},
+    'rr_quality_blocks_by_symbol': {},
 }
 
 
@@ -331,6 +357,33 @@ def _bump_post_fill_stat(key: str, amount: int = 1) -> None:
         pass
 
 
+def _bump_portfolio_risk_reject(reason_code: str, symbol: str) -> None:
+    try:
+        bump_portfolio_risk_reject_stats(_portfolio_risk_stats, reason_code, symbol)
+    except Exception:
+        pass
+
+
+def _bump_regime_gate_reject(reason_code: str, regime: str, symbol: str) -> None:
+    try:
+        bump_regime_gate_reject_stats(_regime_gate_stats, reason_code, regime, symbol)
+    except Exception:
+        pass
+
+
+def _bump_rr_quality_reject(reason_code: str, symbol: str) -> None:
+    try:
+        _rr_quality_stats['rr_quality_blocks'] = int(_rr_quality_stats.get('rr_quality_blocks', 0)) + 1
+        reason_hist = _rr_quality_stats.get('rr_quality_reasons', {})
+        reason_hist[str(reason_code)] = int(reason_hist.get(str(reason_code), 0)) + 1
+        _rr_quality_stats['rr_quality_reasons'] = reason_hist
+        by_symbol = _rr_quality_stats.get('rr_quality_blocks_by_symbol', {})
+        by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0)) + 1
+        _rr_quality_stats['rr_quality_blocks_by_symbol'] = by_symbol
+    except Exception:
+        pass
+
+
 def _extract_fill_position(exec_res: Dict[str, Any], action: str, requested_volume: Optional[float]) -> Optional[Dict[str, Any]]:
     positions = exec_res.get("positions") if isinstance(exec_res, dict) else None
     if not isinstance(positions, list) or not positions:
@@ -491,6 +544,25 @@ def _cleanup_process_resources(pidfile: Optional[str] = None) -> None:
             int(_post_fill_stats.get('post_fill_modify_attempts', 0)),
             int(_post_fill_stats.get('post_fill_modify_failures', 0)),
             int(_post_fill_stats.get('post_fill_force_close_count', 0)),
+        )
+        logging.info(
+            '[PORTFOLIO-RISK] blocks=%d reasons=%s by_symbol=%s',
+            int(_portfolio_risk_stats.get('portfolio_risk_blocks', 0)),
+            _portfolio_risk_stats.get('portfolio_risk_reasons', {}),
+            _portfolio_risk_stats.get('portfolio_risk_blocks_by_symbol', {}),
+        )
+        logging.info(
+            '[REGIME-GATE] blocks=%d reasons=%s regimes=%s by_symbol=%s',
+            int(_regime_gate_stats.get('regime_gate_blocks', 0)),
+            _regime_gate_stats.get('regime_gate_reasons', {}),
+            _regime_gate_stats.get('regime_gate_regime_counts', {}),
+            _regime_gate_stats.get('regime_gate_blocks_by_symbol', {}),
+        )
+        logging.info(
+            '[RR-QUALITY] blocks=%d reasons=%s by_symbol=%s',
+            int(_rr_quality_stats.get('rr_quality_blocks', 0)),
+            _rr_quality_stats.get('rr_quality_reasons', {}),
+            _rr_quality_stats.get('rr_quality_blocks_by_symbol', {}),
         )
     except Exception:
         record_exception(
@@ -742,6 +814,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                         logging.info('[SCAN] %s dedup blocked %d overlapping signal(s)', symbol, len(dedup_blocked))
                     
                     if candidate_signals and len(candidate_signals) > 0:
+                        try:
+                            vol_info_now = analyze_volatility(df) if len(df) > 0 else {}
+                            regime_now = str((vol_info_now or {}).get('regime', 'NORMAL')).upper()
+                        except Exception:
+                            regime_now = 'NORMAL'
                         signals_count += len(candidate_signals)
                         for sig in candidate_signals:
                             logging.info('[SIGNAL DETECTED] %s | Direction=%s | Entry=%.5f | Score=%.2f', 
@@ -750,6 +827,73 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 print(f'[SIGNAL] {symbol} {sig.direction.upper()} @ {sig.entry_price:.5f} (conf={sig.confidence_score:.0f}%)')
 
                             action = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
+                            rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
+                                regime=regime_now,
+                                direction=action,
+                                strategy_cfg=(cfg_local.get('strategy', {}) if isinstance(cfg_local, dict) else {}),
+                            )
+                            if not rg_ok:
+                                _bump_regime_gate_reject(str(rg_reason), regime_now, symbol)
+                                logging.info(
+                                    '[EXEC] Regime gate blocked %s %s: regime=%s reason=%s detail=%s',
+                                    symbol,
+                                    action,
+                                    regime_now,
+                                    rg_reason,
+                                    rg_ctx,
+                                )
+                                if signal_log_enabled:
+                                    emit_signal_event(
+                                        logging.getLogger(__name__),
+                                        level=signal_log_level,
+                                        event='SIGNAL_REJECTED',
+                                        symbol=symbol,
+                                        direction=action,
+                                        message=(
+                                            f'event=SIGNAL_REJECTED | symbol={symbol} | direction={action} | '
+                                            f'tf={primary_tf} | reason=REGIME_GATE_{rg_reason} | regime={regime_now}'
+                                        ),
+                                        extra={
+                                            'signal_reason': f'REGIME_GATE_{rg_reason}',
+                                            'signal_tf': str(primary_tf),
+                                        },
+                                    )
+                                continue
+                            risk_cfg_local = (cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {})
+                            pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
+                                candidate_symbol=symbol,
+                                candidate_direction=action,
+                                candidate_risk_percent=float(risk_percent_cfg),
+                                open_positions=_active_trades_snapshot(),
+                                pending_orders=None,
+                                risk_cfg=risk_cfg_local,
+                            )
+                            if not pr_ok:
+                                _bump_portfolio_risk_reject(str(pr_reason), symbol)
+                                logging.info(
+                                    '[EXEC] Portfolio risk blocked %s %s: reason=%s detail=%s',
+                                    symbol,
+                                    action,
+                                    pr_reason,
+                                    pr_ctx,
+                                )
+                                if signal_log_enabled:
+                                    emit_signal_event(
+                                        logging.getLogger(__name__),
+                                        level=signal_log_level,
+                                        event='SIGNAL_REJECTED',
+                                        symbol=symbol,
+                                        direction=action,
+                                        message=(
+                                            f'event=SIGNAL_REJECTED | symbol={symbol} | direction={action} | '
+                                            f'tf={primary_tf} | reason=PORTFOLIO_RISK_{pr_reason}'
+                                        ),
+                                        extra={
+                                            'signal_reason': f'PORTFOLIO_RISK_{pr_reason}',
+                                            'signal_tf': str(primary_tf),
+                                        },
+                                    )
+                                continue
 
                             # Risk calculation
                             try:
@@ -776,7 +920,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                         info = {}
                                 tick_size = info.get('tick_size') or info.get('point')
                                 point = info.get('point')
-                                risk_cfg_local = (cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {})
                                 try:
                                     min_stop_points = int(risk_cfg_local.get('min_stop_points', 10))
                                 except Exception:
@@ -908,6 +1051,52 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                                 sl_val = float(norm_sl) if norm_sl is not None else float(sl_val)
                                 tp_val = float(norm_tp) if norm_tp is not None else (float(tp_val) if tp_val is not None else None)
+                                rr_guard_enabled = False
+                                min_rr_floor = 0.0
+                                try:
+                                    strategy_cfg_local = cfg_local.get('strategy', {}) if isinstance(cfg_local, dict) else {}
+                                    rr_guard_enabled = bool(strategy_cfg_local.get('rr_quality_guard_enabled', False))
+                                    min_rr_floor = float(strategy_cfg_local.get('min_rr_quality_floor', 0.0) or 0.0)
+                                except Exception:
+                                    rr_guard_enabled = False
+                                    min_rr_floor = 0.0
+                                if rr_guard_enabled and min_rr_floor > 0:
+                                    rr_ok, rr_reason, rr_ratio_now = validate_rr_floor(
+                                        direction=action,
+                                        entry_price=float(entry_val),
+                                        sl=float(sl_val),
+                                        tp=float(tp_val) if tp_val is not None else float(entry_val),
+                                        min_rr_floor=min_rr_floor,
+                                    )
+                                    if not rr_ok:
+                                        _bump_rr_quality_reject(rr_reason, symbol)
+                                        logging.info(
+                                            '[EXEC] RR quality rejected for %s %s: reason=%s rr=%.4f floor=%.4f',
+                                            symbol,
+                                            action,
+                                            rr_reason,
+                                            float(rr_ratio_now or 0.0),
+                                            float(min_rr_floor),
+                                        )
+                                        if signal_log_enabled:
+                                            emit_signal_event(
+                                                logging.getLogger(__name__),
+                                                level=signal_log_level,
+                                                event='SIGNAL_REJECTED',
+                                                symbol=symbol,
+                                                direction=action,
+                                                message=(
+                                                    f'event=SIGNAL_REJECTED | symbol={symbol} | direction={action} | '
+                                                    f'tf={primary_tf} | reason=RR_QUALITY_{rr_reason}'
+                                                ),
+                                                extra={
+                                                    'signal_reason': f'RR_QUALITY_{rr_reason}',
+                                                    'signal_tf': str(primary_tf),
+                                                    'rr_ratio': float(rr_ratio_now or 0.0),
+                                                    'rr_floor': float(min_rr_floor),
+                                                },
+                                            )
+                                        continue
                                 risk_distance = abs(float(entry_val) - float(sl_val))
                                 try:
                                     ts = float(tick_size) if tick_size is not None else None
@@ -1041,6 +1230,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                     'tg_msg_id': None,
                                                     'position_ticket': sim_ticket,
                                                     'volume': float(vol),
+                                                    'risk_percent': float(risk_percent_cfg),
                                                     'partial_taken': False,
                                                     'timestamp': datetime.now(timezone.utc).isoformat(),
                                                 })
@@ -1411,6 +1601,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                     'tg_msg_id': None,
                                                     'position_ticket': live_ticket,
                                                     'volume': float(vol),
+                                                    'risk_percent': float(risk_percent_cfg),
                                                     'partial_taken': False,
                                                     'timestamp': datetime.now(timezone.utc).isoformat(),
                                                 })

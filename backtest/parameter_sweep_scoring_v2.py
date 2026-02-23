@@ -42,11 +42,29 @@ class SweepCombo:
     top_n: int
 
 
-def iter_combos() -> Iterable[SweepCombo]:
-    for min_quality in MIN_QUALITY_GRID:
-        for min_conf in MIN_CONFIDENCE_GRID:
-            for min_margin in MIN_RANK_MARGIN_GRID:
-                for top_n in TOP_N_GRID:
+def _parse_list(raw: Optional[str], cast_type: type, default: List[Any]) -> List[Any]:
+    if raw is None or str(raw).strip() == "":
+        return list(default)
+    out: List[Any] = []
+    for tok in str(raw).split(","):
+        tok_s = str(tok).strip()
+        if not tok_s:
+            continue
+        out.append(cast_type(tok_s))
+    return out if out else list(default)
+
+
+def iter_combos(
+    *,
+    min_quality_grid: List[int],
+    min_confidence_grid: List[float],
+    min_rank_margin_grid: List[int],
+    top_n_grid: List[int],
+) -> Iterable[SweepCombo]:
+    for min_quality in min_quality_grid:
+        for min_conf in min_confidence_grid:
+            for min_margin in min_rank_margin_grid:
+                for top_n in top_n_grid:
                     yield SweepCombo(
                         min_quality=int(min_quality),
                         min_confidence=float(min_conf),
@@ -137,6 +155,10 @@ def _select_best(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 def run_sweep(args: argparse.Namespace) -> Dict[str, Any]:
     base_cfg = copy.deepcopy(config_loader.config.load() or {})
+    min_quality_grid = _parse_list(args.min_quality_grid, int, MIN_QUALITY_GRID)
+    min_confidence_grid = _parse_list(args.min_confidence_grid, float, MIN_CONFIDENCE_GRID)
+    min_rank_margin_grid = _parse_list(args.min_rank_margin_grid, int, MIN_RANK_MARGIN_GRID)
+    top_n_grid = _parse_list(args.top_n_grid, int, TOP_N_GRID)
 
     symbols = [s.strip() for s in str(args.symbols or "").split(",") if s.strip()]
     if symbols:
@@ -145,11 +167,22 @@ def run_sweep(args: argparse.Namespace) -> Dict[str, Any]:
         symbols = list(base_cfg.get("symbols", []) or [])
     symbols_arg = ",".join(symbols)
 
-    total = len(MIN_QUALITY_GRID) * len(MIN_CONFIDENCE_GRID) * len(MIN_RANK_MARGIN_GRID) * len(TOP_N_GRID)
+    total = len(min_quality_grid) * len(min_confidence_grid) * len(min_rank_margin_grid) * len(top_n_grid)
+    max_runs = int(args.max_runs or 0)
     rows: List[Dict[str, Any]] = []
     run_refs: List[Dict[str, Any]] = []
 
-    for idx, combo in enumerate(iter_combos(), start=1):
+    for idx, combo in enumerate(
+        iter_combos(
+            min_quality_grid=min_quality_grid,
+            min_confidence_grid=min_confidence_grid,
+            min_rank_margin_grid=min_rank_margin_grid,
+            top_n_grid=top_n_grid,
+        ),
+        start=1,
+    ):
+        if max_runs > 0 and idx > max_runs:
+            break
         cfg = copy.deepcopy(base_cfg)
         strategy = cfg.setdefault("strategy", {})
         strategy.update(
@@ -179,6 +212,7 @@ def run_sweep(args: argparse.Namespace) -> Dict[str, Any]:
 
         bt_args = argparse.Namespace(
             months=int(args.months),
+            days=(int(args.days) if args.days is not None else None),
             timeframe=(str(args.timeframe).upper() if args.timeframe else None),
             symbols=symbols_arg,
             initial_balance=(float(args.initial_balance) if args.initial_balance is not None else None),
@@ -234,13 +268,14 @@ def run_sweep(args: argparse.Namespace) -> Dict[str, Any]:
             "expectancy": float(best["expectancy"]),
         },
         "grid": {
-            "scoring_v2_min_quality": MIN_QUALITY_GRID,
-            "scoring_v2_min_confidence": MIN_CONFIDENCE_GRID,
-            "scoring_v2_min_rank_margin": MIN_RANK_MARGIN_GRID,
-            "scoring_v2_top_n_per_cycle": TOP_N_GRID,
+            "scoring_v2_min_quality": min_quality_grid,
+            "scoring_v2_min_confidence": min_confidence_grid,
+            "scoring_v2_min_rank_margin": min_rank_margin_grid,
+            "scoring_v2_top_n_per_cycle": top_n_grid,
         },
         "dataset": {
             "months": int(args.months),
+            "days": (int(args.days) if args.days is not None else None),
             "timeframe": (str(args.timeframe).upper() if args.timeframe else None),
             "symbols": symbols,
         },
@@ -267,6 +302,7 @@ def run_sweep(args: argparse.Namespace) -> Dict[str, Any]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Scoring V2 parameter sweep runner")
     parser.add_argument("--months", type=int, default=1, help="Backtest months for each sweep run")
+    parser.add_argument("--days", type=int, default=None, help="Optional explicit day range; when set, overrides months")
     parser.add_argument(
         "--timeframe",
         type=str,
@@ -310,6 +346,11 @@ def parse_args() -> argparse.Namespace:
         default="WARNING",
         help="Backtest logging level for each run.",
     )
+    parser.add_argument("--min-quality-grid", type=str, default="", help="Comma list, e.g. 50,60,70")
+    parser.add_argument("--min-confidence-grid", type=str, default="", help="Comma list, e.g. 0.4,0.6,0.8")
+    parser.add_argument("--min-rank-margin-grid", type=str, default="", help="Comma list, e.g. 0,5,10")
+    parser.add_argument("--top-n-grid", type=str, default="", help="Comma list, e.g. 1,2")
+    parser.add_argument("--max-runs", type=int, default=0, help="Optional hard cap on combinations (0=all)")
     parser.add_argument("--log-level", type=str, default="INFO", help="Sweep logger level.")
     return parser.parse_args()
 

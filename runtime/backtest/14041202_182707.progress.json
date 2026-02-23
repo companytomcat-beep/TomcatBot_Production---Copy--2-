@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "run_id": "14041202_182707",
+  "run_dir": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\14041202_182707",
+  "progress_pct": 100.0,
+  "stage": "completed",
+  "message": "Backtest completed",
+  "timestamp_utc": "2026-02-21T15:03:03.553149+00:00",
+  "meta": {
+    "report_path": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\14041202_182707\\backtest_report.json",
+    "run_dir": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\14041202_182707",
+    "total_trades": 9
+  }
+}

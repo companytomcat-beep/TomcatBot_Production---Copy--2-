@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "mode": "live",
+  "updated_at": "2026-02-23T14:58:58.480294+00:00",
+  "updated_by": "dashboard_ui",
+  "reason": "disable_from_dashboard",
+  "source": "file"
+}

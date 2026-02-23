@@ -11,13 +11,16 @@ from datetime import datetime, timezone
 
 from core import config_loader
 from core.mt5_manager import init_engine
-from core.order_validation import validate_levels
+from core.order_validation import validate_levels, validate_rr_floor
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
+from core.portfolio_risk import evaluate_portfolio_risk
+from core.regime_gate import evaluate_regime_gate
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from execution_layer.dry_order_executor import execute_dry_order
 from signal_layers.signal_generator import generate_signals
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
+from ai_engine.volatility_analyzer import analyze_volatility
 
 
 def main():
@@ -48,6 +51,7 @@ def main():
     failures = []
     timeline = []
     executed_keys = set()
+    simulated_open_positions = []
     dedup_state_by_symbol = {}
     strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
     dedup_enabled = bool(strategy_cfg.get('signal_dedup_enabled', False))
@@ -76,6 +80,11 @@ def main():
                 continue
             sigs = generate_signals(symbol, df_entry)
             sigs = filter_signals_by_trend(sigs, df_entry, mtf_enabled=mtf_enabled)
+            try:
+                vol_info_now = analyze_volatility(df_entry) if len(df_entry) > 0 else {}
+                regime_now = str((vol_info_now or {}).get('regime', 'NORMAL')).upper()
+            except Exception:
+                regime_now = 'NORMAL'
             entry_tf = str(bundle.get('entry_tf') or bundle.get('primary_tf') or 'H4').upper()
             atr_for_dedup = atr_from_frame(df_entry, period=int((cfg.get('execution', {}) if isinstance(cfg, dict) else {}).get('atr_window', 14)))
             sym_dedup_state = dedup_state_by_symbol.setdefault(symbol, {})
@@ -106,6 +115,33 @@ def main():
                     sl_val = float(getattr(s, 'sl'))
                     tp_val = float(getattr(s, 'tp', entry_price))
                     direction = 'BUY' if str(getattr(s, 'direction', '')).lower().startswith('b') else 'SELL'
+                    rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
+                        regime=regime_now,
+                        direction=direction,
+                        strategy_cfg=strategy_cfg,
+                    )
+                    if not rg_ok:
+                        logging.info(
+                            'Signal %s blocked by regime gate: regime=%s reason=%s detail=%s',
+                            getattr(s, 'symbol', None),
+                            regime_now,
+                            rg_reason,
+                            rg_ctx,
+                        )
+                        if signal_log_enabled:
+                            emit_signal_event(
+                                logging.getLogger(__name__),
+                                level=signal_log_level,
+                                event='SIGNAL_REJECTED',
+                                symbol=getattr(s, 'symbol', symbol),
+                                direction=direction,
+                                message=(
+                                    f'event=SIGNAL_REJECTED | symbol={getattr(s, "symbol", symbol)} | '
+                                    f'direction={direction} | tf={entry_tf} | reason=REGIME_GATE_{rg_reason} | regime={regime_now}'
+                                ),
+                                extra={'signal_reason': f'REGIME_GATE_{rg_reason}', 'signal_tf': str(entry_tf)},
+                            )
+                        continue
                     info = {}
                     try:
                         if engine is not None and hasattr(engine, 'get_symbol_info'):
@@ -171,6 +207,45 @@ def main():
                         continue
                     sl_val = float(norm_sl) if norm_sl is not None else sl_val
                     tp_val = float(norm_tp) if norm_tp is not None else tp_val
+                    rr_guard_enabled = False
+                    min_rr_floor = 0.0
+                    try:
+                        strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
+                        rr_guard_enabled = bool(strategy_cfg.get('rr_quality_guard_enabled', False))
+                        min_rr_floor = float(strategy_cfg.get('min_rr_quality_floor', 0.0) or 0.0)
+                    except Exception:
+                        rr_guard_enabled = False
+                        min_rr_floor = 0.0
+                    if rr_guard_enabled and min_rr_floor > 0:
+                        rr_ok, rr_reason, rr_ratio_now = validate_rr_floor(
+                            direction=direction,
+                            entry_price=entry_price,
+                            sl=sl_val,
+                            tp=tp_val,
+                            min_rr_floor=min_rr_floor,
+                        )
+                        if not rr_ok:
+                            logging.info(
+                                'Signal %s RR quality rejected: %s rr=%.4f floor=%.4f',
+                                getattr(s, 'symbol', None),
+                                rr_reason,
+                                float(rr_ratio_now or 0.0),
+                                float(min_rr_floor),
+                            )
+                            if signal_log_enabled:
+                                emit_signal_event(
+                                    logging.getLogger(__name__),
+                                    level=signal_log_level,
+                                    event='SIGNAL_REJECTED',
+                                    symbol=getattr(s, 'symbol', symbol),
+                                    direction=direction,
+                                    message=(
+                                        f'event=SIGNAL_REJECTED | symbol={getattr(s, "symbol", symbol)} | '
+                                        f'direction={direction} | tf={entry_tf} | reason=RR_QUALITY_{rr_reason}'
+                                    ),
+                                    extra={'signal_reason': f'RR_QUALITY_{rr_reason}', 'signal_tf': str(entry_tf)},
+                                )
+                            continue
                     risk_distance = abs(entry_price - sl_val)
                     # read risk percent from config; normalize if config uses decimal (e.g., 0.01)
                     risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
@@ -255,11 +330,48 @@ def main():
                         continue
                     risk_output = {'volume': vol}
 
+                    pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
+                        candidate_symbol=getattr(s, 'symbol', symbol),
+                        candidate_direction=direction,
+                        candidate_risk_percent=float(rfloat),
+                        open_positions=simulated_open_positions,
+                        pending_orders=None,
+                        risk_cfg=risk_cfg,
+                    )
+                    if not pr_ok:
+                        logging.info(
+                            'Signal %s blocked by portfolio risk: %s detail=%s',
+                            getattr(s, 'symbol', None),
+                            pr_reason,
+                            pr_ctx,
+                        )
+                        if signal_log_enabled:
+                            emit_signal_event(
+                                logging.getLogger(__name__),
+                                level=signal_log_level,
+                                event='SIGNAL_REJECTED',
+                                symbol=getattr(s, 'symbol', symbol),
+                                direction=direction,
+                                message=(
+                                    f'event=SIGNAL_REJECTED | symbol={getattr(s, "symbol", symbol)} | '
+                                    f'direction={direction} | tf={entry_tf} | reason=PORTFOLIO_RISK_{pr_reason}'
+                                ),
+                                extra={'signal_reason': f'PORTFOLIO_RISK_{pr_reason}', 'signal_tf': str(entry_tf)},
+                            )
+                        continue
+
                     if args.dry_run_orders:
                         res = execute_dry_order(s, risk_output, context_score=getattr(s, 'confidence_score', None), db=None, state_mgr=None)
                         total_dry_orders += 1 if res.get('ok') else 0
                         if res.get('ok'):
                             executed_keys.add(dedupe_key)
+                            simulated_open_positions.append(
+                                {
+                                    'symbol': getattr(s, 'symbol', symbol),
+                                    'type': direction,
+                                    'risk_percent': float(rfloat),
+                                }
+                            )
                         timeline.append({'symbol': symbol, 'signal': getattr(s, 'direction', None), 'sim_id': res.get('sim_id'), 'time': datetime.now(timezone.utc).isoformat()})
                     else:
                         logging.warning('Real order execution requested but disabled by policy; skipping')
