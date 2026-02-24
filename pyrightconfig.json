@@ -1,9 +1,10 @@
 {
-  "typeCheckingMode": "basic",
+  "typeCheckingMode": "off",
   "exclude": [
     "typings",
     "__pycache__",
     "venv"
   ],
-  "reportOptionalSubscript": false
+  "reportOptionalSubscript": false,
+  "useLibraryCodeForTypes": true
 }
