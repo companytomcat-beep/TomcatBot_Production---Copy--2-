@@ -846,6 +846,22 @@ def _extract_production_cfg(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "kill_switch_enabled": bool(strategy_cfg.get("scoring_v2_kill_switch_enabled", True)),
         "kill_switch_error_limit": max(1, kill_limit),
         "monitoring_enabled": bool(strategy_cfg.get("scoring_v2_monitoring_enabled", True)),
+        "rollout_guard_enabled": bool(strategy_cfg.get("scoring_v2_rollout_guard_enabled", False)),
+        "rollout_shadow_min_cycles": max(
+            1,
+            int(strategy_cfg.get("scoring_v2_rollout_shadow_min_cycles", 200) or 200),
+        ),
+        "rollout_min_v2_selected": max(
+            0,
+            int(strategy_cfg.get("scoring_v2_rollout_min_v2_selected", 20) or 20),
+        ),
+        "rollout_max_fallback_rate": max(
+            0.0,
+            min(1.0, float(strategy_cfg.get("scoring_v2_rollout_max_fallback_rate", 0.05) or 0.05)),
+        ),
+        "rollout_require_zero_kill_switch": bool(
+            strategy_cfg.get("scoring_v2_rollout_require_zero_kill_switch", True)
+        ),
     }
 
 
@@ -875,10 +891,42 @@ def safe_process_scoring_v2(
     production_effective = bool(state.get("production_enabled_effective", False))
     shadow_mode = bool(prod_cfg["shadow_mode"])
     selection_enabled = bool(prod_cfg["selection_enabled"])
-    should_run_v2 = bool(selection_enabled and (production_effective or shadow_mode))
+    rollout_guard_enabled = bool(prod_cfg.get("rollout_guard_enabled", False))
+    rollout_forced_shadow = False
+    rollout_guard_reason = "OFF"
+    if rollout_guard_enabled and bool(prod_cfg.get("production_enabled", False)):
+        rollout_cycles = int(state.get("rollout_cycles", 0) or 0)
+        rollout_selected = int(state.get("rollout_v2_selected", 0) or 0)
+        rollout_fallback = int(state.get("rollout_fallback_count", 0) or 0)
+        fallback_rate = (float(rollout_fallback) / float(rollout_cycles)) if rollout_cycles > 0 else 0.0
+        min_cycles = int(prod_cfg.get("rollout_shadow_min_cycles", 200) or 200)
+        min_selected = int(prod_cfg.get("rollout_min_v2_selected", 20) or 20)
+        max_fallback_rate = float(prod_cfg.get("rollout_max_fallback_rate", 0.05) or 0.05)
+        require_zero_kill = bool(prod_cfg.get("rollout_require_zero_kill_switch", True))
+        kill_triggered = bool(state.get("v2_disabled_runtime", False))
+        ready = True
+        if rollout_cycles < min_cycles:
+            ready = False
+            rollout_guard_reason = "ROLLOUT_MIN_CYCLES_NOT_MET"
+        elif rollout_selected < min_selected:
+            ready = False
+            rollout_guard_reason = "ROLLOUT_MIN_SELECTED_NOT_MET"
+        elif fallback_rate > max_fallback_rate:
+            ready = False
+            rollout_guard_reason = "ROLLOUT_FALLBACK_RATE_TOO_HIGH"
+        elif require_zero_kill and kill_triggered:
+            ready = False
+            rollout_guard_reason = "ROLLOUT_KILL_SWITCH_PREVIOUSLY_TRIGGERED"
+        else:
+            rollout_guard_reason = "ROLLOUT_READY"
+        if not ready:
+            production_effective = False
+            rollout_forced_shadow = True
+    should_run_v2 = bool(selection_enabled and (production_effective or shadow_mode or rollout_forced_shadow))
+    effective_shadow_mode = bool(shadow_mode or rollout_forced_shadow)
 
     meta: Dict[str, Any] = {
-        "shadow_mode": shadow_mode,
+        "shadow_mode": effective_shadow_mode,
         "production_enabled_effective": production_effective,
         "fallback_triggered": False,
         "v2_error_count": int(state.get("error_count", 0) or 0),
@@ -886,6 +934,12 @@ def safe_process_scoring_v2(
         "total_candidates": len(legacy_signals),
         "v2_selected_count": len(legacy_signals),
         "monitoring_enabled": bool(prod_cfg["monitoring_enabled"]),
+        "rollout_guard_enabled": rollout_guard_enabled,
+        "rollout_guard_forced_shadow": bool(rollout_forced_shadow),
+        "rollout_guard_reason": str(rollout_guard_reason),
+        "rollout_cycles": int(state.get("rollout_cycles", 0) or 0),
+        "rollout_v2_selected": int(state.get("rollout_v2_selected", 0) or 0),
+        "rollout_fallback_count": int(state.get("rollout_fallback_count", 0) or 0),
         "shadow_selected_ids": set(),
         "selection_summary": {
             "enabled": False,
@@ -903,6 +957,8 @@ def safe_process_scoring_v2(
     if not should_run_v2:
         return legacy_signals, meta
 
+    state["rollout_cycles"] = int(state.get("rollout_cycles", 0) or 0) + 1
+
     try:
         selected_signals, dropped_signals, selection_summary = select_signals_v2(
             signals=legacy_signals,
@@ -916,14 +972,21 @@ def safe_process_scoring_v2(
         meta["dropped_signals"] = list(dropped_signals or [])
         meta["total_candidates"] = int(meta["selection_summary"].get("candidate_count", len(legacy_signals)))
         meta["v2_selected_count"] = int(meta["selection_summary"].get("selected_count", len(selected_signals)))
+        state["rollout_v2_selected"] = int(state.get("rollout_v2_selected", 0) or 0) + int(
+            meta["v2_selected_count"]
+        )
         meta["shadow_selected_ids"] = {id(s) for s in (selected_signals or [])}
+        meta["rollout_cycles"] = int(state.get("rollout_cycles", 0) or 0)
+        meta["rollout_v2_selected"] = int(state.get("rollout_v2_selected", 0) or 0)
+        meta["rollout_fallback_count"] = int(state.get("rollout_fallback_count", 0) or 0)
 
-        if shadow_mode:
+        if effective_shadow_mode:
             # Compute-only mode: do not affect execution path.
             return legacy_signals, meta
         return list(selected_signals or []), meta
     except Exception as exc:
         state["error_count"] = int(state.get("error_count", 0) or 0) + 1
+        state["rollout_fallback_count"] = int(state.get("rollout_fallback_count", 0) or 0) + 1
         err_count = int(state["error_count"])
         meta["v2_error_count"] = err_count
         meta["fallback_triggered"] = True
@@ -947,6 +1010,9 @@ def safe_process_scoring_v2(
         )
 
         meta["production_enabled_effective"] = bool(state.get("production_enabled_effective", False))
+        meta["rollout_cycles"] = int(state.get("rollout_cycles", 0) or 0)
+        meta["rollout_v2_selected"] = int(state.get("rollout_v2_selected", 0) or 0)
+        meta["rollout_fallback_count"] = int(state.get("rollout_fallback_count", 0) or 0)
         if bool(prod_cfg["fallback_on_error"]):
             return legacy_signals, meta
         return [], meta

@@ -48,6 +48,12 @@ class RiskConfig(BaseModel):
     swap_per_lot_per_day_sell: float = 0.0
     swap_per_lot_per_day_buy_by_symbol: Dict[str, float] = Field(default_factory=dict)
     swap_per_lot_per_day_sell_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    # Runtime auto-brake (opt-in): pause new executions on daily/weekly loss breach.
+    daily_weekly_brake_enabled: bool = False
+    daily_loss_brake_pct: float = 0.0
+    weekly_loss_brake_pct: float = 0.0
+    risk_brake_mode: str = "SHADOW_ONLY"  # SHADOW_ONLY | BLOCK_NEW
+    risk_brake_cooldown_hours: int = 24
 
 
 class StrategyConfig(BaseModel):
@@ -67,11 +73,35 @@ class StrategyConfig(BaseModel):
     sl_liquidity_anchor_max_atr_distance: float = 0.0
     # Optional minimum SL distance floor in ATR units (0 disables).
     sl_min_distance_atr_mult: float = 0.0
+    # Stage toggles for signal pipeline modules (defaults preserve current behavior).
+    time_filter_enabled: bool = True
+    volume_confirmation_scoring_enabled: bool = True
+    displacement_scoring_enabled: bool = True
+    divergence_scoring_enabled: bool = True
+    inducement_scoring_enabled: bool = True
+    fvg_confluence_enabled: bool = True
+    context_scoring_enabled: bool = True
+    sweep_freshness_enforced: bool = True
+    # Symbol-specific trading-session profile (opt-in).
+    symbol_session_profile_enabled: bool = False
+    # Example: {"XAUUSD": ["london","ny"], "USDJPY": ["asia","london"]}
+    symbol_session_profiles: Dict[str, List[str]] = Field(default_factory=dict)
     # Optional RR-quality guard (0/false keeps legacy behavior).
     rr_quality_guard_enabled: bool = False
     min_rr_quality_floor: float = 0.0
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
+    # Runtime override from adaptive strictness controller (None keeps base threshold).
+    score_threshold_runtime_override: Optional[int] = None
+    # Adaptive strictness regulator (opt-in).
+    adaptive_strictness_enabled: bool = False
+    adaptive_strictness_window_cycles: int = 100
+    adaptive_strictness_low_accept_rate: float = 0.02
+    adaptive_strictness_high_accept_rate: float = 0.12
+    adaptive_strictness_relax_step: int = 2
+    adaptive_strictness_tighten_step: int = 2
+    adaptive_strictness_min_score_threshold: int = 45
+    adaptive_strictness_max_score_threshold: int = 85
     # Optional regime gate (opt-in): block or direction-limit entries by volatility regime.
     regime_gate_enabled: bool = False
     # Optional global direction override: BOTH | BUY_ONLY | SELL_ONLY | NONE.
@@ -117,6 +147,12 @@ class StrategyConfig(BaseModel):
     scoring_v2_kill_switch_enabled: bool = True
     scoring_v2_kill_switch_error_limit: int = 3
     scoring_v2_monitoring_enabled: bool = True
+    # Safer rollout guard for promoting V2 selection into production mode.
+    scoring_v2_rollout_guard_enabled: bool = False
+    scoring_v2_rollout_shadow_min_cycles: int = 200
+    scoring_v2_rollout_min_v2_selected: int = 20
+    scoring_v2_rollout_max_fallback_rate: float = 0.05
+    scoring_v2_rollout_require_zero_kill_switch: bool = True
     # Explicit SELL gate (must not depend on mtf_enabled).
     sell_signals_enabled: bool = False
     # Local structure pre-gate before candidate scoring (legacy behavior).
@@ -211,6 +247,22 @@ class ExecutionConfig(BaseModel):
     tick_feed_enabled: bool = False
     tick_poll_interval_sec: float = 0.5
     dry_run_orders: bool = False
+    # Live-vs-backtest execution-physics drift monitor (opt-in).
+    execution_drift_monitor_enabled: bool = False
+    execution_drift_window_trades: int = 50
+    execution_drift_max_fill_slippage_points: float = 30.0
+    execution_drift_max_wrong_side_rate: float = 0.0
+    execution_drift_force_shadow_on_breach: bool = False
+    # Daily reject root-cause report (opt-in).
+    reject_report_enabled: bool = False
+    reject_report_flush_minutes: int = 60
+    reject_report_top_n: int = 20
+    reject_report_output_dir: str = "runtime/reports"
+    # Mandatory promotion gate before live mode (opt-in).
+    enforce_promotion_gate_for_live: bool = False
+    promotion_gate_artifact_path: str = ""
+    promotion_gate_require_go: bool = True
+    promotion_gate_fail_mode: str = "FORCE_SHADOW"  # FORCE_SHADOW | DISABLE_BOT
 
 
 class LoggingConfig(BaseModel):
@@ -235,6 +287,10 @@ class BacktestConfig(BaseModel):
     # Deterministic spread calibration for backtest execution.
     spread_points_default: float = 0.0
     spread_points_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    # Optional multi-window evaluator profile (used by helper tooling).
+    multi_window_eval_enabled: bool = False
+    multi_window_eval_days: List[int] = Field(default_factory=lambda: [7, 14, 30])
+    multi_window_eval_months: List[int] = Field(default_factory=lambda: [1, 2, 3])
 
 
 class _ConfigModel(BaseModel):

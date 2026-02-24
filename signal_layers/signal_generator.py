@@ -393,6 +393,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         'fallback_triggered': False,
         'v2_error_count': 0,
         'monitoring_enabled': True,
+        'rollout_guard_enabled': False,
+        'rollout_guard_forced_shadow': False,
+        'rollout_guard_reason': 'OFF',
+        'rollout_cycles': 0,
+        'rollout_v2_selected': 0,
+        'rollout_fallback_count': 0,
         'candidate_count': 0,
         'post_min_filter_count': 0,
         'selected_count': 0,
@@ -407,6 +413,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             'production_enabled_effective': False,
             'fallback_triggered': False,
             'v2_error_count': 0,
+            'rollout_guard_enabled': False,
+            'rollout_guard_forced_shadow': False,
+            'rollout_guard_reason': 'OFF',
+            'rollout_cycles': 0,
+            'rollout_v2_selected': 0,
+            'rollout_fallback_count': 0,
         },
         'rows': [],
     }
@@ -526,6 +538,14 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     )
     LAST_STRATEGY_GATE_DIAGNOSTICS = {
         'symbol': symbol,
+        'time_filter_enabled': bool(strategy_cfg.get('time_filter_enabled', True)),
+        'sweep_freshness_enforced': bool(strategy_cfg.get('sweep_freshness_enforced', True)),
+        'volume_confirmation_scoring_enabled': bool(strategy_cfg.get('volume_confirmation_scoring_enabled', True)),
+        'displacement_scoring_enabled': bool(strategy_cfg.get('displacement_scoring_enabled', True)),
+        'divergence_scoring_enabled': bool(strategy_cfg.get('divergence_scoring_enabled', True)),
+        'inducement_scoring_enabled': bool(strategy_cfg.get('inducement_scoring_enabled', True)),
+        'fvg_confluence_enabled': bool(strategy_cfg.get('fvg_confluence_enabled', True)),
+        'context_scoring_enabled': bool(strategy_cfg.get('context_scoring_enabled', True)),
         'local_structure_gate_enabled': bool(local_structure_gate_enabled),
         'local_structure_gate_skip_when_mtf_enabled': bool(local_structure_gate_skip_when_mtf_enabled),
         'local_structure_gate_applied': bool(local_structure_gate_applied),
@@ -722,10 +742,21 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     sweep_anchor_lookback = max(20, _safe_int(strategy_cfg.get('sweep_anchor_lookback_bars', 60), 60))
     sweep_max_candidates = max(1, _safe_int(strategy_cfg.get('sweep_max_candidates', 8), 8))
     sweep_signal_max_age = max(1, _safe_int(strategy_cfg.get('sweep_signal_max_age_bars', 3), 3))
+    time_filter_enabled = bool(strategy_cfg.get('time_filter_enabled', True))
+    volume_scoring_enabled = bool(strategy_cfg.get('volume_confirmation_scoring_enabled', True))
+    displacement_scoring_enabled = bool(strategy_cfg.get('displacement_scoring_enabled', True))
+    divergence_scoring_enabled = bool(strategy_cfg.get('divergence_scoring_enabled', True))
+    inducement_scoring_enabled = bool(strategy_cfg.get('inducement_scoring_enabled', True))
+    fvg_confluence_enabled = bool(strategy_cfg.get('fvg_confluence_enabled', True))
+    context_scoring_enabled = bool(strategy_cfg.get('context_scoring_enabled', True))
+    sweep_freshness_enforced = bool(strategy_cfg.get('sweep_freshness_enforced', True))
     liquidity_fallback_mode = str(strategy_cfg.get('liquidity_fallback_mode', 'CONSERVATIVE')).strip().upper()
     if liquidity_fallback_mode not in ('LEGACY', 'OFF', 'CONSERVATIVE'):
         liquidity_fallback_mode = 'CONSERVATIVE'
-    score_threshold_base = _safe_int(strategy_cfg.get('score_threshold', 70), 70)
+    score_threshold_source = strategy_cfg.get('score_threshold_runtime_override', None)
+    if score_threshold_source is None:
+        score_threshold_source = strategy_cfg.get('score_threshold', 70)
+    score_threshold_base = _safe_int(score_threshold_source, 70)
     score_threshold_base = max(0, min(100, score_threshold_base))
     score_threshold_effective = int(score_threshold_base)
     news_filter_enabled = bool(strategy_cfg.get('news_filter_enabled', True))
@@ -786,11 +817,14 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         target_state = 'bullish' if side_norm == 'BUY' else 'bearish'
         if str(struct.get('state', '')).lower() != target_state:
             return False
-        has_inducement = bool(inducements)
-        if side_norm == 'BUY':
-            has_directional_fvg = any(str(f.get('type', '')).lower() == 'bullish' for f in fvg)
+        has_inducement = bool(inducements) if bool(inducement_scoring_enabled) else True
+        if bool(fvg_confluence_enabled):
+            if side_norm == 'BUY':
+                has_directional_fvg = any(str(f.get('type', '')).lower() == 'bullish' for f in fvg)
+            else:
+                has_directional_fvg = any(str(f.get('type', '')).lower() == 'bearish' for f in fvg)
         else:
-            has_directional_fvg = any(str(f.get('type', '')).lower() == 'bearish' for f in fvg)
+            has_directional_fvg = True
         return bool(has_inducement and has_directional_fvg)
 
     def _compute_context(
@@ -801,6 +835,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         *,
         op_name: str,
     ) -> Tuple[Optional[dict], float]:
+        if not bool(context_scoring_enabled):
+            return None, 1.0
         sl_buffer_multiplier = 1.0
         try:
             ctx = apply_contextual_scoring(
@@ -916,25 +952,35 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         return signals
 
     # time filter (can be overridden by trading_sessions.ignore_time_filters)
-    decision_now = _row_timestamp(df, len(df) - 1)
-    try:
-        allowed_now = is_trading_allowed(now=(decision_now.to_pydatetime() if decision_now is not None else None))
-    except TypeError:
-        # Backward-compatible fallback for tests/patches that monkeypatch without kwargs.
-        allowed_now = is_trading_allowed()
-    except Exception as exc:
-        record_exception(
-            "signal_layers.signal_generator.generate_signals",
-            operation="time_filter_check",
-            logger=logging.getLogger(__name__),
-            symbol=str(symbol or ""),
-            recoverable=True,
-            exc=exc,
-        )
-        return signals
-    if not allowed_now:
-        logging.info('[%s] Outside trading sessions; skipping signal generation', symbol)
-        return signals
+    if bool(time_filter_enabled):
+        decision_now = _row_timestamp(df, len(df) - 1)
+        try:
+            allowed_now = is_trading_allowed(
+                now=(decision_now.to_pydatetime() if decision_now is not None else None),
+                symbol=symbol,
+                cfg=cfg,
+            )
+        except TypeError:
+            # Backward-compatible fallback for tests/patches that monkeypatch without kwargs.
+            try:
+                allowed_now = is_trading_allowed(now=(decision_now.to_pydatetime() if decision_now is not None else None))
+            except TypeError:
+                allowed_now = is_trading_allowed()
+        except Exception as exc:
+            record_exception(
+                "signal_layers.signal_generator.generate_signals",
+                operation="time_filter_check",
+                logger=logging.getLogger(__name__),
+                symbol=str(symbol or ""),
+                recoverable=True,
+                exc=exc,
+            )
+            return signals
+        if not allowed_now:
+            logging.info('[%s] Outside trading sessions; skipping signal generation', symbol)
+            return signals
+    else:
+        logging.info('[%s] Time filter disabled by config; continuing signal scan', symbol)
 
     trend_state_available = bool('trend_state' in df.columns)
     latest_trend_state = _row_state(df, len(df) - 1, 'trend_state', default='NEUTRAL')
@@ -1074,20 +1120,23 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     logging.info('[%s] [SCAN] Found %d EQH, %d EQL, %d Inducements', symbol, len(eqhs), len(eqls), len(inducements))
 
     # detect FVGs once for confluence checks
-    try:
-        liq_prices = [g.get('price') for g in (eqhs + eqls) if g.get('price') is not None]
-        fvg = gap_engine.rank_fvgs(gap_engine.detect_fvg(df), liquidity_levels=liq_prices)
-    except Exception as exc:
-        record_exception(
-            "signal_layers.signal_generator.generate_signals",
-            operation="fvg_detection_and_ranking",
-            logger=logging.getLogger(__name__),
-            symbol=str(symbol or ""),
-            recoverable=True,
-            exc=exc,
-        )
+    if bool(fvg_confluence_enabled):
+        try:
+            liq_prices = [g.get('price') for g in (eqhs + eqls) if g.get('price') is not None]
+            fvg = gap_engine.rank_fvgs(gap_engine.detect_fvg(df), liquidity_levels=liq_prices)
+        except Exception as exc:
+            record_exception(
+                "signal_layers.signal_generator.generate_signals",
+                operation="fvg_detection_and_ranking",
+                logger=logging.getLogger(__name__),
+                symbol=str(symbol or ""),
+                recoverable=True,
+                exc=exc,
+            )
+            fvg = []
+    else:
         fvg = []
-    logging.info('[%s] [SCAN] Detected %d FVGs', symbol, len(fvg))
+    logging.info('[%s] [SCAN] Detected %d FVGs (enabled=%s)', symbol, len(fvg), str(bool(fvg_confluence_enabled)))
 
     # Collect sweep candidates from EQL pools + recent swing lows.
     buy_level_candidates = list(eqls) if buy_state_ok else []
@@ -1138,7 +1187,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             tolerance=sweep_tol,
             lookback_bars=sweep_anchor_lookback,
             max_candidates=sweep_max_candidates,
-            decision_min_idx=max(0, len(df) - int(sweep_signal_max_age)),
+            decision_min_idx=(max(0, len(df) - int(sweep_signal_max_age)) if bool(sweep_freshness_enforced) else None),
             sweep_func=check_liquidity_sweep,
         )
     else:
@@ -1162,7 +1211,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         sweep_idx = int(cand.get('sweep_idx'))
         return_idx = int(cand.get('return_idx')) if cand.get('return_idx') is not None else None
         decision_idx = return_idx if return_idx is not None else sweep_idx
-        if decision_idx < (len(df) - int(sweep_signal_max_age)):
+        if bool(sweep_freshness_enforced) and decision_idx < (len(df) - int(sweep_signal_max_age)):
             _emit_signal_log(
                 'SIGNAL_DETECTED',
                 'BUY',
@@ -1228,18 +1277,18 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         score = 40  # base sweep
         logging.info('[%s] [SCORE] Base sweep: 40pt', symbol)
         volume_confirmed = bool(sweep_check['volume_confirmed'])
-        if volume_confirmed:
+        if bool(volume_scoring_enabled) and volume_confirmed:
             score += 20
             logging.info('[%s] [SCORE] Volume confirmed: +20pt (total: %d)', symbol, score)
 
         vel = calculate_displacement_velocity(df, sweep_idx, return_idx=sweep_check.get('return_idx', None))
         displacement_detected = bool(vel.get('displacement'))
         displacement_ratio = _safe_float(vel.get('ratio', 0.0), 0.0)
-        if displacement_detected:
+        if bool(displacement_scoring_enabled) and displacement_detected:
             score += 25
             logging.info('[%s] [SCORE] Displacement velocity detected: +25pt (total: %d)', symbol, score)
 
-        fvg_overlap = any(
+        fvg_overlap = bool(fvg_confluence_enabled) and any(
             f.get('type') == 'bullish'
             and (f.get('from_idx') is not None and f.get('to_idx') is not None and f.get('from_idx') < anchor_idx < f.get('to_idx'))
             for f in fvg
@@ -1249,33 +1298,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             logging.info('[%s] [SCORE] FVG overlap: +15pt (total: %d)', symbol, score)
         divergence = bool(sweep_check.get('divergence'))
         divergence_score = float(sweep_check.get('divergence_score', 0.0) or 0.0)
-        if divergence:
+        if bool(divergence_scoring_enabled) and divergence:
             score += 5
             logging.info('[%s] [SCORE] Volume-Price divergence: +5pt (total: %d)', symbol, score)
 
         inducement_swept = False
-        try:
-            for ind in inducements:
-                try:
-                    if ind.get('poi_price') is None:
-                        continue
-                    if abs(ind.get('poi_price') - level_price) <= sweep_tol:
-                        ind_price = ind.get('inducement_price')
-                        ind_idx = ind.get('inducement_idx')
-                        if ind_price is None:
+        if bool(inducement_scoring_enabled):
+            try:
+                for ind in inducements:
+                    try:
+                        if ind.get('poi_price') is None:
                             continue
-                        if ind_idx is None:
-                            ind_idx = max(0, int(anchor_idx) - 1)
-                        ind_sweep = check_liquidity_sweep(df, ind_price, 'bearish', int(ind_idx), tolerance=sweep_tol)
-                        if ind_sweep.get('swept') and ind_sweep.get('return_idx') is not None and int(ind_sweep.get('return_idx')) < int(sweep_idx):
-                            score += 10
-                            inducement_swept = True
-                            logging.info('[%s] [SCORE] Inducement swept: +10pt (total: %d)', symbol, score)
-                            break
-                except Exception:
-                    continue
-        except Exception:
-            pass
+                        if abs(ind.get('poi_price') - level_price) <= sweep_tol:
+                            ind_price = ind.get('inducement_price')
+                            ind_idx = ind.get('inducement_idx')
+                            if ind_price is None:
+                                continue
+                            if ind_idx is None:
+                                ind_idx = max(0, int(anchor_idx) - 1)
+                            ind_sweep = check_liquidity_sweep(df, ind_price, 'bearish', int(ind_idx), tolerance=sweep_tol)
+                            if ind_sweep.get('swept') and ind_sweep.get('return_idx') is not None and int(ind_sweep.get('return_idx')) < int(sweep_idx):
+                                score += 10
+                                inducement_swept = True
+                                logging.info('[%s] [SCORE] Inducement swept: +10pt (total: %d)', symbol, score)
+                                break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
 
         entry_for_log = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
         entry = float(entry_for_log)
@@ -1291,7 +1341,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         local_score_gate_bypass = False
         soft_gap_blocked = False
         soft_context_blocked = False
-        if score_below_threshold and local_score_gate_skip_when_context_available:
+        if score_below_threshold and local_score_gate_skip_when_context_available and bool(context_scoring_enabled):
             if score_gap > float(local_score_soft_pass_max_gap):
                 soft_gap_blocked = True
             else:
@@ -1381,7 +1431,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             elif buy_rehab_min_displacement_ratio > 0 and float(displacement_ratio) < float(buy_rehab_min_displacement_ratio):
                 buy_rehab_reason = 'BUY_REHAB_DISPLACEMENT_RATIO_TOO_LOW'
 
-            if buy_rehab_reason is None and buy_rehab_min_context_score > 0:
+            if buy_rehab_reason is None and buy_rehab_min_context_score > 0 and bool(context_scoring_enabled):
                 if ctx is None:
                     ctx, sl_buffer_multiplier = _compute_context(
                         'buy',
@@ -1408,7 +1458,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 )
                 continue
 
-        if ctx is None:
+        if ctx is None and bool(context_scoring_enabled):
             ctx, sl_buffer_multiplier = _compute_context(
                 'buy',
                 float(score),
@@ -1607,7 +1657,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 tolerance=sweep_tol,
                 lookback_bars=sweep_anchor_lookback,
                 max_candidates=sweep_max_candidates,
-                decision_min_idx=max(0, len(df) - int(sweep_signal_max_age)),
+                decision_min_idx=(max(0, len(df) - int(sweep_signal_max_age)) if bool(sweep_freshness_enforced) else None),
                 sweep_func=check_liquidity_sweep,
             )
             sweep_diag['sell'] = {
@@ -1621,7 +1671,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 sweep_idx = int(cand.get('sweep_idx'))
                 return_idx = int(cand.get('return_idx')) if cand.get('return_idx') is not None else None
                 decision_idx = return_idx if return_idx is not None else sweep_idx
-                if decision_idx < (len(df) - int(sweep_signal_max_age)):
+                if bool(sweep_freshness_enforced) and decision_idx < (len(df) - int(sweep_signal_max_age)):
                     _emit_signal_log(
                         'SIGNAL_DETECTED',
                         'SELL',
@@ -1688,17 +1738,17 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 score = 40
                 logging.info('[%s] [SCORE] Base sweep: 40pt', symbol)
                 volume_confirmed = bool(sweep_check['volume_confirmed'])
-                if volume_confirmed:
+                if bool(volume_scoring_enabled) and volume_confirmed:
                     score += 20
                     logging.info('[%s] [SCORE] Volume confirmed: +20pt (total: %d)', symbol, score)
 
                 vel = calculate_displacement_velocity(df, sweep_idx, return_idx=sweep_check.get('return_idx', None))
                 displacement_detected = bool(vel.get('displacement'))
-                if displacement_detected:
+                if bool(displacement_scoring_enabled) and displacement_detected:
                     score += 25
                     logging.info('[%s] [SCORE] Displacement velocity detected: +25pt (total: %d)', symbol, score)
 
-                fvg_overlap = any(
+                fvg_overlap = bool(fvg_confluence_enabled) and any(
                     f.get('type') == 'bearish'
                     and (f.get('from_idx') is not None and f.get('to_idx') is not None and f.get('from_idx') < anchor_idx < f.get('to_idx'))
                     for f in fvg
@@ -1708,33 +1758,34 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     logging.info('[%s] [SCORE] FVG overlap: +15pt (total: %d)', symbol, score)
                 divergence = bool(sweep_check.get('divergence'))
                 divergence_score = float(sweep_check.get('divergence_score', 0.0) or 0.0)
-                if divergence:
+                if bool(divergence_scoring_enabled) and divergence:
                     score += 5
                     logging.info('[%s] [SCORE] Volume-Price divergence: +5pt (total: %d)', symbol, score)
 
                 inducement_swept = False
-                try:
-                    for ind in inducements:
-                        try:
-                            if ind.get('poi_price') is None:
-                                continue
-                            if abs(ind.get('poi_price') - level_price) <= sweep_tol:
-                                ind_price = ind.get('inducement_price')
-                                ind_idx = ind.get('inducement_idx')
-                                if ind_price is None:
+                if bool(inducement_scoring_enabled):
+                    try:
+                        for ind in inducements:
+                            try:
+                                if ind.get('poi_price') is None:
                                     continue
-                                if ind_idx is None:
-                                    ind_idx = max(0, int(anchor_idx) - 1)
-                                ind_sweep = check_liquidity_sweep(df, ind_price, 'bullish', int(ind_idx), tolerance=sweep_tol)
-                                if ind_sweep.get('swept') and ind_sweep.get('return_idx') is not None and int(ind_sweep.get('return_idx')) < int(sweep_idx):
-                                    score += 10
-                                    inducement_swept = True
-                                    logging.info('[%s] [SCORE] Inducement swept: +10pt (total: %d)', symbol, score)
-                                    break
-                        except Exception:
-                            continue
-                except Exception:
-                    pass
+                                if abs(ind.get('poi_price') - level_price) <= sweep_tol:
+                                    ind_price = ind.get('inducement_price')
+                                    ind_idx = ind.get('inducement_idx')
+                                    if ind_price is None:
+                                        continue
+                                    if ind_idx is None:
+                                        ind_idx = max(0, int(anchor_idx) - 1)
+                                    ind_sweep = check_liquidity_sweep(df, ind_price, 'bullish', int(ind_idx), tolerance=sweep_tol)
+                                    if ind_sweep.get('swept') and ind_sweep.get('return_idx') is not None and int(ind_sweep.get('return_idx')) < int(sweep_idx):
+                                        score += 10
+                                        inducement_swept = True
+                                        logging.info('[%s] [SCORE] Inducement swept: +10pt (total: %d)', symbol, score)
+                                        break
+                            except Exception:
+                                continue
+                    except Exception:
+                        pass
 
                 entry_for_log = float(df['close'].iat[sweep_check['return_idx']]) if sweep_check['return_idx'] is not None else float(df['close'].iat[-1])
                 entry = float(entry_for_log)
@@ -1750,7 +1801,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 local_score_gate_bypass = False
                 soft_gap_blocked = False
                 soft_context_blocked = False
-                if score_below_threshold and local_score_gate_skip_when_context_available:
+                if score_below_threshold and local_score_gate_skip_when_context_available and bool(context_scoring_enabled):
                     if score_gap > float(local_score_soft_pass_max_gap):
                         soft_gap_blocked = True
                     else:
@@ -1829,7 +1880,7 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 else:
                     logging.info('[%s] [SCORE] PASSED threshold %d: %d/100', symbol, score_threshold_effective, score)
 
-                if ctx is None:
+                if ctx is None and bool(context_scoring_enabled):
                     ctx, sl_buffer_multiplier = _compute_context(
                         'sell',
                         float(score),
@@ -2012,6 +2063,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     fallback_triggered = bool(v2_meta.get("fallback_triggered", False))
     v2_error_count = int(v2_meta.get("v2_error_count", 0) or 0)
     monitoring_enabled = bool(v2_meta.get("monitoring_enabled", True))
+    rollout_guard_enabled = bool(v2_meta.get("rollout_guard_enabled", False))
+    rollout_guard_forced_shadow = bool(v2_meta.get("rollout_guard_forced_shadow", False))
+    rollout_guard_reason = str(v2_meta.get("rollout_guard_reason", "OFF"))
+    rollout_cycles = int(v2_meta.get("rollout_cycles", 0) or 0)
+    rollout_v2_selected = int(v2_meta.get("rollout_v2_selected", 0) or 0)
+    rollout_fallback_count = int(v2_meta.get("rollout_fallback_count", 0) or 0)
     sel_scope = str(selection_summary.get("scope", "PER_SYMBOL"))
     sel_top_n = int(selection_summary.get("top_n", 1))
     execution_selected_ids = {id(s) for s in signals_for_execution}
@@ -2076,6 +2133,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
         "fallback_triggered": fallback_triggered,
         "v2_error_count": v2_error_count,
         "monitoring_enabled": monitoring_enabled,
+        "rollout_guard_enabled": rollout_guard_enabled,
+        "rollout_guard_forced_shadow": rollout_guard_forced_shadow,
+        "rollout_guard_reason": rollout_guard_reason,
+        "rollout_cycles": rollout_cycles,
+        "rollout_v2_selected": rollout_v2_selected,
+        "rollout_fallback_count": rollout_fallback_count,
         "window_mode": str(selection_summary.get("window_mode", "NONE")),
         "window_bars": int(selection_summary.get("window_bars", 1)),
         "window_key": selection_summary.get("window_key"),
@@ -2096,6 +2159,12 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
             "production_enabled_effective": bool(production_effective),
             "fallback_triggered": bool(fallback_triggered),
             "v2_error_count": int(v2_error_count),
+            "rollout_guard_enabled": bool(rollout_guard_enabled),
+            "rollout_guard_forced_shadow": bool(rollout_guard_forced_shadow),
+            "rollout_guard_reason": str(rollout_guard_reason),
+            "rollout_cycles": int(rollout_cycles),
+            "rollout_v2_selected": int(rollout_v2_selected),
+            "rollout_fallback_count": int(rollout_fallback_count),
         },
         "rows": sel_rows,
     }
@@ -2165,6 +2234,14 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
     }
     LAST_STRATEGY_GATE_DIAGNOSTICS = {
         'symbol': symbol,
+        'time_filter_enabled': bool(time_filter_enabled),
+        'sweep_freshness_enforced': bool(sweep_freshness_enforced),
+        'volume_confirmation_scoring_enabled': bool(volume_scoring_enabled),
+        'displacement_scoring_enabled': bool(displacement_scoring_enabled),
+        'divergence_scoring_enabled': bool(divergence_scoring_enabled),
+        'inducement_scoring_enabled': bool(inducement_scoring_enabled),
+        'fvg_confluence_enabled': bool(fvg_confluence_enabled),
+        'context_scoring_enabled': bool(context_scoring_enabled),
         'local_structure_gate_enabled': bool(local_structure_gate_enabled),
         'local_structure_gate_skip_when_mtf_enabled': bool(local_structure_gate_skip_when_mtf_enabled),
         'local_structure_gate_applied': bool(local_structure_gate_applied),

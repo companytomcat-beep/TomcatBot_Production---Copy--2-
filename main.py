@@ -45,11 +45,16 @@ from core.regime_gate import (
     bump_regime_gate_reject_stats,
     evaluate_regime_gate,
 )
+from core.adaptive_strictness import update_adaptive_strictness
+from core.risk_brake import evaluate_risk_brake
+from core.execution_drift import update_execution_drift
+from core.reject_report import update_reject_report
+from core.live_promotion_guard import evaluate_live_promotion_guard
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception, snapshot_exception_counters
-from core.runtime_control import read_control_state
+from core.runtime_control import read_control_state, write_control_state
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
 from ai_engine.volatility_analyzer import analyze_volatility
@@ -106,6 +111,42 @@ _rr_quality_stats: Dict[str, Any] = {
     'rr_quality_blocks': 0,
     'rr_quality_reasons': {},
     'rr_quality_blocks_by_symbol': {},
+}
+_adaptive_strictness_state: Dict[str, Any] = {}
+_adaptive_strictness_stats: Dict[str, Any] = {
+    'cycles': 0,
+    'changed_count': 0,
+    'last_threshold_before': None,
+    'last_threshold_after': None,
+    'last_accept_rate': None,
+    'last_reason': 'NOT_RUN',
+}
+_risk_brake_state: Dict[str, Any] = {}
+_risk_brake_stats: Dict[str, Any] = {
+    'evaluations': 0,
+    'active_count': 0,
+    'forced_shadow_count': 0,
+    'blocked_new_orders_count': 0,
+    'last_reason': 'NOT_RUN',
+    'last_daily_drawdown_pct': 0.0,
+    'last_weekly_drawdown_pct': 0.0,
+}
+_execution_drift_state: Dict[str, Any] = {}
+_execution_drift_stats: Dict[str, Any] = {
+    'samples': 0,
+    'breach_count': 0,
+    'forced_shadow_count': 0,
+    'last_reason': 'NOT_RUN',
+    'last_slippage_mean_points': 0.0,
+    'last_wrong_side_rate': 0.0,
+    'last_reanchor_rate': 0.0,
+}
+_reject_report_state: Dict[str, Any] = {}
+_reject_report_stats: Dict[str, Any] = {
+    'updates': 0,
+    'flush_count': 0,
+    'last_path': None,
+    'last_reason': 'NOT_RUN',
 }
 
 
@@ -564,6 +605,42 @@ def _cleanup_process_resources(pidfile: Optional[str] = None) -> None:
             _rr_quality_stats.get('rr_quality_reasons', {}),
             _rr_quality_stats.get('rr_quality_blocks_by_symbol', {}),
         )
+        logging.info(
+            '[ADAPTIVE-STRICTNESS] cycles=%d changed=%d before=%s after=%s accept_rate=%s reason=%s',
+            int(_adaptive_strictness_stats.get('cycles', 0) or 0),
+            int(_adaptive_strictness_stats.get('changed_count', 0) or 0),
+            _adaptive_strictness_stats.get('last_threshold_before'),
+            _adaptive_strictness_stats.get('last_threshold_after'),
+            _adaptive_strictness_stats.get('last_accept_rate'),
+            _adaptive_strictness_stats.get('last_reason'),
+        )
+        logging.info(
+            '[RISK-BRAKE] evaluations=%d active=%d forced_shadow=%d blocked_new_orders=%d last_reason=%s daily_dd=%.3f weekly_dd=%.3f',
+            int(_risk_brake_stats.get('evaluations', 0) or 0),
+            int(_risk_brake_stats.get('active_count', 0) or 0),
+            int(_risk_brake_stats.get('forced_shadow_count', 0) or 0),
+            int(_risk_brake_stats.get('blocked_new_orders_count', 0) or 0),
+            _risk_brake_stats.get('last_reason'),
+            float(_risk_brake_stats.get('last_daily_drawdown_pct', 0.0) or 0.0),
+            float(_risk_brake_stats.get('last_weekly_drawdown_pct', 0.0) or 0.0),
+        )
+        logging.info(
+            '[EXEC-DRIFT] samples=%d breaches=%d forced_shadow=%d reason=%s mean_slip_pts=%.3f wrong_side_rate=%.3f reanchor_rate=%.3f',
+            int(_execution_drift_stats.get('samples', 0) or 0),
+            int(_execution_drift_stats.get('breach_count', 0) or 0),
+            int(_execution_drift_stats.get('forced_shadow_count', 0) or 0),
+            _execution_drift_stats.get('last_reason'),
+            float(_execution_drift_stats.get('last_slippage_mean_points', 0.0) or 0.0),
+            float(_execution_drift_stats.get('last_wrong_side_rate', 0.0) or 0.0),
+            float(_execution_drift_stats.get('last_reanchor_rate', 0.0) or 0.0),
+        )
+        logging.info(
+            '[REJECT-REPORT] updates=%d flushes=%d last_reason=%s last_path=%s',
+            int(_reject_report_stats.get('updates', 0) or 0),
+            int(_reject_report_stats.get('flush_count', 0) or 0),
+            _reject_report_stats.get('last_reason'),
+            _reject_report_stats.get('last_path'),
+        )
     except Exception:
         record_exception(
             "main._cleanup_process_resources",
@@ -654,6 +731,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             print(f'[SCAN START] {len(symbols)} symbols to analyze')
         
         from signal_layers.signal_generator import generate_signals
+        import signal_layers.signal_generator as signal_generator_mod
         # execution mode read from config (main module-level config_loader)
         try:
             cfg_local = config_loader.config.load() or {}
@@ -699,6 +777,59 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             if not dry_mode:
                 logging.info("[CONTROL] Shadow mode active -> forcing dry_run_orders=True for this cycle")
             dry_mode = True
+
+        block_new_orders_due_to_brake = False
+        try:
+            acct_balance_now = None
+            if engine_obj is not None and hasattr(engine_obj, "get_account_balance"):
+                try:
+                    acct_balance_now = float(engine_obj.get_account_balance())
+                except Exception:
+                    acct_balance_now = None
+            risk_brake_summary = evaluate_risk_brake(
+                cfg_local if isinstance(cfg_local, dict) else {},
+                account_balance=acct_balance_now,
+                state=_risk_brake_state,
+            )
+            _risk_brake_stats["evaluations"] = int(_risk_brake_stats.get("evaluations", 0) or 0) + 1
+            _risk_brake_stats["last_reason"] = str(risk_brake_summary.get("reason", "UNKNOWN"))
+            _risk_brake_stats["last_daily_drawdown_pct"] = float(
+                risk_brake_summary.get("daily_drawdown_pct", 0.0) or 0.0
+            )
+            _risk_brake_stats["last_weekly_drawdown_pct"] = float(
+                risk_brake_summary.get("weekly_drawdown_pct", 0.0) or 0.0
+            )
+            if bool(risk_brake_summary.get("active", False)):
+                _risk_brake_stats["active_count"] = int(_risk_brake_stats.get("active_count", 0) or 0) + 1
+                if bool(risk_brake_summary.get("force_shadow", False)):
+                    if not dry_mode:
+                        logging.warning(
+                            "[RISK-BRAKE] active reason=%s mode=SHADOW_ONLY -> forcing dry_run_orders=True",
+                            risk_brake_summary.get("reason"),
+                        )
+                    dry_mode = True
+                    _risk_brake_stats["forced_shadow_count"] = int(
+                        _risk_brake_stats.get("forced_shadow_count", 0) or 0
+                    ) + 1
+                if not bool(risk_brake_summary.get("allow_new_orders", True)):
+                    block_new_orders_due_to_brake = True
+                    _risk_brake_stats["blocked_new_orders_count"] = int(
+                        _risk_brake_stats.get("blocked_new_orders_count", 0) or 0
+                    ) + 1
+                    logging.warning(
+                        "[RISK-BRAKE] active reason=%s mode=BLOCK_NEW -> new orders blocked in this cycle",
+                        risk_brake_summary.get("reason"),
+                    )
+        except Exception:
+            record_exception(
+                "main.run_cycle",
+                operation="evaluate_risk_brake",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+
+        cycle_detected_signals = 0
+        cycle_accepted_signals = 0
 
         if not dry_mode and engine_obj is not None and hasattr(engine_obj, 'get_open_positions'):
             try:
@@ -796,6 +927,37 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                         _last_scanned_bar_marker_by_symbol_tf[marker_key] = bar_marker
 
                     candidate_signals = generate_signals(symbol, df)
+                    try:
+                        sdiag = getattr(signal_generator_mod, "LAST_SIGNAL_LOG_DIAGNOSTICS", {}) or {}
+                        cycle_detected_signals += int(sdiag.get("detected_count", 0) or 0)
+                        cycle_accepted_signals += int(sdiag.get("accepted_count", 0) or 0)
+                        rr_summary = update_reject_report(
+                            cfg_local if isinstance(cfg_local, dict) else {},
+                            state=_reject_report_state,
+                            symbol=symbol,
+                            signal_log_diag=sdiag,
+                        )
+                        _reject_report_stats["updates"] = int(_reject_report_stats.get("updates", 0) or 0) + 1
+                        _reject_report_stats["last_reason"] = str(rr_summary.get("reason", "UNKNOWN"))
+                        if bool(rr_summary.get("flushed", False)):
+                            _reject_report_stats["flush_count"] = int(
+                                _reject_report_stats.get("flush_count", 0) or 0
+                            ) + 1
+                            _reject_report_stats["last_path"] = rr_summary.get("path")
+                            logging.info(
+                                "[REJECT-REPORT] flushed path=%s symbol=%s",
+                                rr_summary.get("path"),
+                                symbol,
+                            )
+                    except Exception:
+                        record_exception(
+                            "main.run_cycle",
+                            operation="collect_signal_log_diagnostics",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=primary_tf,
+                            recoverable=True,
+                        )
                     candidate_signals = filter_signals_by_trend(candidate_signals, df, mtf_enabled=mtf_enabled)
                     atr_for_dedup = atr_from_frame(df, period=int((cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}).get('atr_window', 14)))
                     dedup_state = _signal_dedup_state_by_symbol.setdefault(symbol, {})
@@ -821,6 +983,32 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             regime_now = 'NORMAL'
                         signals_count += len(candidate_signals)
                         for sig in candidate_signals:
+                            if block_new_orders_due_to_brake:
+                                logging.info(
+                                    '[EXEC] Risk brake blocked new order for %s %s (reason=%s)',
+                                    symbol,
+                                    str(getattr(sig, 'direction', '')).upper(),
+                                    _risk_brake_stats.get('last_reason'),
+                                )
+                                if signal_log_enabled:
+                                    action_tmp = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
+                                    brake_reason = str(_risk_brake_stats.get('last_reason'))
+                                    emit_signal_event(
+                                        logging.getLogger(__name__),
+                                        level=signal_log_level,
+                                        event='SIGNAL_REJECTED',
+                                        symbol=symbol,
+                                        direction=action_tmp,
+                                        message=(
+                                            f'event=SIGNAL_REJECTED | symbol={symbol} | direction={action_tmp} | '
+                                            f'tf={primary_tf} | reason=RISK_BRAKE_{brake_reason}'
+                                        ),
+                                        extra={
+                                            'signal_reason': f'RISK_BRAKE_{brake_reason}',
+                                            'signal_tf': str(primary_tf),
+                                        },
+                                    )
+                                continue
                             logging.info('[SIGNAL DETECTED] %s | Direction=%s | Entry=%.5f | Score=%.2f', 
                                        symbol, sig.direction, sig.entry_price, sig.confidence_score)
                             if verbose:
@@ -1586,6 +1774,82 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                                     if exec_res.get('success'):
                                         try:
+                                            drift_summary = update_execution_drift(
+                                                cfg_local if isinstance(cfg_local, dict) else {},
+                                                state=_execution_drift_state,
+                                                symbol=symbol,
+                                                direction=action,
+                                                signal_entry=signal_entry,
+                                                fill_price=canonical_entry,
+                                                sl=final_sl,
+                                                tp=final_tp,
+                                                point=point,
+                                                tick_size=tick_size,
+                                            )
+                                            if bool(drift_summary.get("enabled", False)):
+                                                _execution_drift_stats["samples"] = int(
+                                                    _execution_drift_stats.get("samples", 0) or 0
+                                                ) + 1
+                                                _execution_drift_stats["last_reason"] = str(
+                                                    drift_summary.get("reason", "UNKNOWN")
+                                                )
+                                                _execution_drift_stats["last_slippage_mean_points"] = float(
+                                                    drift_summary.get("slippage_mean_points", 0.0) or 0.0
+                                                )
+                                                _execution_drift_stats["last_wrong_side_rate"] = float(
+                                                    drift_summary.get("wrong_side_rate", 0.0) or 0.0
+                                                )
+                                                _execution_drift_stats["last_reanchor_rate"] = float(
+                                                    drift_summary.get("reanchor_rate", 0.0) or 0.0
+                                                )
+                                                if bool(drift_summary.get("breach", False)):
+                                                    _execution_drift_stats["breach_count"] = int(
+                                                        _execution_drift_stats.get("breach_count", 0) or 0
+                                                    ) + 1
+                                                    logging.warning(
+                                                        "[EXEC-DRIFT] breach symbol=%s reason=%s mean_slip_pts=%.3f wrong_side_rate=%.3f reanchor_rate=%.3f",
+                                                        symbol,
+                                                        drift_summary.get("reason"),
+                                                        float(drift_summary.get("slippage_mean_points", 0.0) or 0.0),
+                                                        float(drift_summary.get("wrong_side_rate", 0.0) or 0.0),
+                                                        float(drift_summary.get("reanchor_rate", 0.0) or 0.0),
+                                                    )
+                                                if bool(drift_summary.get("force_shadow", False)):
+                                                    if not bool(_execution_drift_state.get("shadow_forced", False)):
+                                                        try:
+                                                            write_control_state(
+                                                                True,
+                                                                updated_by="execution_drift_guard",
+                                                                reason=f"execution_drift_breach:{drift_summary.get('reason')}",
+                                                                mode="shadow",
+                                                            )
+                                                            _execution_drift_state["shadow_forced"] = True
+                                                            _execution_drift_stats["forced_shadow_count"] = int(
+                                                                _execution_drift_stats.get("forced_shadow_count", 0)
+                                                                or 0
+                                                            ) + 1
+                                                            logging.warning(
+                                                                "[EXEC-DRIFT] forcing runtime mode to SHADOW due to drift breach"
+                                                            )
+                                                        except Exception:
+                                                            record_exception(
+                                                                "main.run_cycle",
+                                                                operation="execution_drift_force_shadow_write_control_state",
+                                                                logger=logging.getLogger(__name__),
+                                                                symbol=symbol,
+                                                                timeframe=primary_tf,
+                                                                recoverable=True,
+                                                            )
+                                        except Exception:
+                                            record_exception(
+                                                "main.run_cycle",
+                                                operation="update_execution_drift",
+                                                logger=logging.getLogger(__name__),
+                                                symbol=symbol,
+                                                timeframe=primary_tf,
+                                                recoverable=True,
+                                            )
+                                        try:
                                             if live_ticket is not None:
                                                 appended = _append_active_trade_if_absent({
                                                     'symbol': symbol,
@@ -1644,7 +1908,53 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 )
                 continue
         
-        logging.info('[HEARTBEAT] Scan complete: %d signals generated', signals_count)
+        try:
+            adapt_summary = update_adaptive_strictness(
+                cfg_local if isinstance(cfg_local, dict) else {},
+                cycle_detected=cycle_detected_signals,
+                cycle_accepted=cycle_accepted_signals,
+                state=_adaptive_strictness_state,
+            )
+            _adaptive_strictness_stats["cycles"] = int(_adaptive_strictness_stats.get("cycles", 0) or 0) + 1
+            _adaptive_strictness_stats["last_threshold_before"] = adapt_summary.get("threshold_before")
+            _adaptive_strictness_stats["last_threshold_after"] = adapt_summary.get("threshold_after")
+            _adaptive_strictness_stats["last_accept_rate"] = adapt_summary.get("accept_rate")
+            _adaptive_strictness_stats["last_reason"] = adapt_summary.get("reason")
+            if bool(adapt_summary.get("changed", False)):
+                _adaptive_strictness_stats["changed_count"] = int(
+                    _adaptive_strictness_stats.get("changed_count", 0) or 0
+                ) + 1
+                logging.info(
+                    "[ADAPTIVE-STRICTNESS] threshold adjusted %s -> %s (accept_rate=%s reason=%s)",
+                    adapt_summary.get("threshold_before"),
+                    adapt_summary.get("threshold_after"),
+                    adapt_summary.get("accept_rate"),
+                    adapt_summary.get("reason"),
+                )
+            if isinstance(cfg_local, dict):
+                try:
+                    config_loader.config._data = cfg_local
+                except Exception:
+                    record_exception(
+                        "main.run_cycle",
+                        operation="publish_adaptive_threshold_to_config_cache",
+                        logger=logging.getLogger(__name__),
+                        recoverable=True,
+                    )
+        except Exception:
+            record_exception(
+                "main.run_cycle",
+                operation="adaptive_strictness_update",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+
+        logging.info(
+            '[HEARTBEAT] Scan complete: %d signals generated (detected=%d accepted=%d)',
+            signals_count,
+            int(cycle_detected_signals),
+            int(cycle_accepted_signals),
+        )
     
     except Exception:
         record_exception(
@@ -2070,6 +2380,41 @@ def main() -> None:
             record_exception(
                 "main.main",
                 operation="apply_cli_dry_run_override",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+        try:
+            pg_summary = evaluate_live_promotion_guard(cfg if isinstance(cfg, dict) else {})
+            if bool(pg_summary.get("enabled", False)) and not bool(pg_summary.get("allow_live", True)):
+                fail_mode = str(pg_summary.get("fail_mode", "FORCE_SHADOW")).upper()
+                reason = f"promotion_gate:{pg_summary.get('reason')} decision={pg_summary.get('decision')} source={pg_summary.get('source')}"
+                if fail_mode == "DISABLE_BOT":
+                    write_control_state(
+                        False,
+                        updated_by="promotion_gate_guard",
+                        reason=reason,
+                        mode="shadow",
+                    )
+                    logging.error("[PROMOTION-GATE] live blocked -> bot disabled (%s)", reason)
+                else:
+                    write_control_state(
+                        True,
+                        updated_by="promotion_gate_guard",
+                        reason=reason,
+                        mode="shadow",
+                    )
+                    logging.warning("[PROMOTION-GATE] live blocked -> forcing SHADOW mode (%s)", reason)
+            elif bool(pg_summary.get("enabled", False)):
+                logging.info(
+                    "[PROMOTION-GATE] allow_live=%s decision=%s source=%s",
+                    bool(pg_summary.get("allow_live", True)),
+                    pg_summary.get("decision"),
+                    pg_summary.get("source"),
+                )
+        except Exception:
+            record_exception(
+                "main.main",
+                operation="evaluate_live_promotion_guard",
                 logger=logging.getLogger(__name__),
                 recoverable=True,
             )

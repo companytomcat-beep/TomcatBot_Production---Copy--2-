@@ -1,0 +1,215 @@
+{
+  "generated_at_utc": "2026-02-24T11:53:16.224938+00:00",
+  "total": 25,
+  "passed": 25,
+  "failed": 0,
+  "results": [
+    {
+      "task_id": "I100-A001",
+      "status": "PASS",
+      "evidence": [
+        "exists=True docs/feature_activation_report.md"
+      ]
+    },
+    {
+      "task_id": "I100-A002",
+      "status": "PASS",
+      "evidence": [
+        "switches=time_filter_enabled,volume_confirmation_scoring_enabled,displacement_scoring_enabled,divergence_scoring_enabled,inducement_scoring_enabled,fvg_confluence_enabled,context_scoring_enabled,sweep_freshness_enforced in core/config_loader.py"
+      ]
+    },
+    {
+      "task_id": "I100-A003",
+      "status": "PASS",
+      "evidence": [
+        "safe defaults=true for new switches in core/config_loader.py"
+      ]
+    },
+    {
+      "task_id": "I100-A004",
+      "status": "PASS",
+      "evidence": [
+        "tool_exists=True",
+        "report_exists=True"
+      ]
+    },
+    {
+      "task_id": "I100-A005",
+      "status": "PASS",
+      "evidence": [
+        "smoke_ok=True",
+        "config_path_meta_ok=True",
+        "smoke_metrics={\"strict\": {\"run_id\": \"VALID_STRICT_20260224_115254\", \"run_dir\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\backtest\\\\output\\\\VALID_STRICT_20260224_115254\", \"report_path\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\backtest\\\\output\\\\VALID_STRICT_20260224_115254\\\\backtest_report.json\", \"trades\": 0, \"net_profit\": 0.0, \"profit_factor\": null, \"config_path_meta\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\config\\\\profiles\\\\institutional\\\\institutional_strict.yaml\"}, \"balanced\": {\"run_id\": \"VALID_BALANCED_20260224_115254\", \"run_dir\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\backtest\\\\output\\\\VALID_BALANCED_20260224_115254\", \"report_path\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\backtest\\\\output\\\\VALID_BALANCED_20260224_115254\\\\backtest_report.json\", \"trades\": 2, \"net_profit\": -0.13000000000018547, \"profit_factor\": 0.7291666666663005, \"config_path_meta\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\config\\\\profiles\\\\institutional\\\\institutional_balanced.yaml\"}, \"aggressive\": {\"run_id\": \"VALID_AGGRESSIVE_20260224_115254\", \"run_dir\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\backtest\\\\output\\\\VALID_AGGRESSIVE_20260224_115254\", \"report_path\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\backtest\\\\output\\\\VALID_AGGRESSIVE_20260224_115254\\\\backtest_report.json\", \"trades\": 1, \"net_profit\": 0.3349999999999742, \"profit_factor\": null, \"config_path_meta\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\config\\\\profiles\\\\institutional\\\\institutional_aggressive.yaml\"}}"
+      ]
+    },
+    {
+      "task_id": "I100-B001",
+      "status": "PASS",
+      "evidence": [
+        "docs/feature_catalog_detailed.md has workflow section"
+      ]
+    },
+    {
+      "task_id": "I100-B002",
+      "status": "PASS",
+      "evidence": [
+        "signal_layers/signal_generator.py SELL path + tests/test_sell_signal_generation.py"
+      ]
+    },
+    {
+      "task_id": "I100-B003",
+      "status": "PASS",
+      "evidence": [
+        "MTF causal/incremental tests exist"
+      ]
+    },
+    {
+      "task_id": "I100-B004",
+      "status": "PASS",
+      "evidence": [
+        "post-fill anchoring verification tests exist"
+      ]
+    },
+    {
+      "task_id": "I100-B005",
+      "status": "PASS",
+      "evidence": [
+        "backtest realism/collision tests exist"
+      ]
+    },
+    {
+      "task_id": "I100-C001",
+      "status": "PASS",
+      "evidence": [
+        "feature activation report exists"
+      ]
+    },
+    {
+      "task_id": "I100-C002",
+      "status": "PASS",
+      "evidence": [
+        "activation report generator exists"
+      ]
+    },
+    {
+      "task_id": "I100-C003",
+      "status": "PASS",
+      "evidence": [
+        "profile_files={\"strict\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\config\\\\profiles\\\\institutional\\\\institutional_strict.yaml\", \"balanced\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\config\\\\profiles\\\\institutional\\\\institutional_balanced.yaml\", \"aggressive\": \"C:\\\\Users\\\\Administrator\\\\Desktop\\\\vs code projects\\\\TomcatBot_Production - Copy (2)\\\\config\\\\profiles\\\\institutional\\\\institutional_aggressive.yaml\"}"
+      ]
+    },
+    {
+      "task_id": "I100-C004",
+      "status": "PASS",
+      "evidence": [
+        "docs/institutional_profile_migration.md exists"
+      ]
+    },
+    {
+      "task_id": "I100-D001",
+      "status": "PASS",
+      "evidence": [
+        "feature catalog exists (switch feasibility documented)"
+      ]
+    },
+    {
+      "task_id": "I100-D002",
+      "status": "PASS",
+      "evidence": [
+        "time_filter_enabled in config_loader"
+      ]
+    },
+    {
+      "task_id": "I100-D003",
+      "status": "PASS",
+      "evidence": [
+        "volume/displacement/divergence scoring switches in config_loader"
+      ]
+    },
+    {
+      "task_id": "I100-D004",
+      "status": "PASS",
+      "evidence": [
+        "inducement/fvg/context switches in config_loader"
+      ]
+    },
+    {
+      "task_id": "I100-D005",
+      "status": "PASS",
+      "evidence": [
+        "sweep_freshness_enforced in config_loader"
+      ]
+    },
+    {
+      "task_id": "I100-D006",
+      "status": "PASS",
+      "evidence": [
+        "signal diagnostics expose new switch states"
+      ]
+    },
+    {
+      "task_id": "I100-E001",
+      "status": "PASS",
+      "evidence": [
+        "local-score soft-pass gated by context_scoring_enabled switch"
+      ]
+    },
+    {
+      "task_id": "I100-E002",
+      "status": "PASS",
+      "evidence": [
+        "sweep freshness gating is switchable"
+      ]
+    },
+    {
+      "task_id": "I100-E003",
+      "status": "PASS",
+      "evidence": [
+        "context scoring decoupled by explicit switch"
+      ]
+    },
+    {
+      "task_id": "I100-E004",
+      "status": "PASS",
+      "evidence": [
+        "backtest accepts config-path for systematic tuning runs"
+      ]
+    },
+    {
+      "task_id": "I100-E005",
+      "status": "PASS",
+      "evidence": [
+        "layered regression checklist exists"
+      ]
+    }
+  ],
+  "smoke_metrics": {
+    "strict": {
+      "run_id": "VALID_STRICT_20260224_115254",
+      "run_dir": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\VALID_STRICT_20260224_115254",
+      "report_path": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\VALID_STRICT_20260224_115254\\backtest_report.json",
+      "trades": 0,
+      "net_profit": 0.0,
+      "profit_factor": null,
+      "config_path_meta": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\config\\profiles\\institutional\\institutional_strict.yaml"
+    },
+    "balanced": {
+      "run_id": "VALID_BALANCED_20260224_115254",
+      "run_dir": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\VALID_BALANCED_20260224_115254",
+      "report_path": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\VALID_BALANCED_20260224_115254\\backtest_report.json",
+      "trades": 2,
+      "net_profit": -0.13000000000018547,
+      "profit_factor": 0.7291666666663005,
+      "config_path_meta": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\config\\profiles\\institutional\\institutional_balanced.yaml"
+    },
+    "aggressive": {
+      "run_id": "VALID_AGGRESSIVE_20260224_115254",
+      "run_dir": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\VALID_AGGRESSIVE_20260224_115254",
+      "report_path": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\backtest\\output\\VALID_AGGRESSIVE_20260224_115254\\backtest_report.json",
+      "trades": 1,
+      "net_profit": 0.3349999999999742,
+      "profit_factor": null,
+      "config_path_meta": "C:\\Users\\Administrator\\Desktop\\vs code projects\\TomcatBot_Production - Copy (2)\\config\\profiles\\institutional\\institutional_aggressive.yaml"
+    }
+  }
+}

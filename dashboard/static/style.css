@@ -846,6 +846,23 @@ tbody tr:hover {
   background: rgba(19, 185, 183, 0.14);
 }
 
+.bt-subtitle {
+  margin: 14px 0 8px;
+  font-size: 0.95rem;
+  color: var(--ink-1);
+  font-weight: 700;
+}
+
+.bt-rehab-wrap {
+  margin-bottom: 12px;
+}
+
+#backtestRehabTable th:nth-child(2),
+#backtestRehabTable td:nth-child(2) {
+  width: 110px;
+  text-align: center;
+}
+
 .config-form-head {
   margin-bottom: 8px;
 }

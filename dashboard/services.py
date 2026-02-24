@@ -614,6 +614,32 @@ def _backtest_summary_from_report(run_dir: Path, report: Dict[str, Any]) -> Dict
     meta = report.get("run_metadata", {}) if isinstance(report, dict) else {}
     summary = report.get("summary", {}) if isinstance(report, dict) else {}
     drawdown = report.get("drawdown", {}) if isinstance(report, dict) else {}
+
+    def _to_float_or_none(value: Any) -> Optional[float]:
+        try:
+            out = float(value)
+        except Exception:
+            return None
+        if pd.isna(out):
+            return None
+        return out
+
+    def _summary_float(*keys: str, default: float = 0.0) -> float:
+        for key in keys:
+            if key in summary:
+                parsed = _to_float_or_none(summary.get(key))
+                if parsed is not None:
+                    return float(parsed)
+        return float(default)
+
+    pf_value = _to_float_or_none(summary.get("profit_factor"))
+    pf_infinite = bool(summary.get("profit_factor_infinite", False))
+    if pf_value is None:
+        gross_profit_v = _summary_float("gross_profit", default=0.0)
+        gross_loss_abs_v = abs(_summary_float("gross_loss", default=0.0))
+        if gross_profit_v > 0 and gross_loss_abs_v <= 0:
+            pf_infinite = True
+
     generated_utc_raw = meta.get("generated_at_utc")
     generated_utc_dt = _parse_iso_utc(generated_utc_raw)
     if generated_utc_dt is None:
@@ -639,15 +665,16 @@ def _backtest_summary_from_report(run_dir: Path, report: Dict[str, Any]) -> Dict
         "symbols_count": len(meta.get("symbols_with_data") or []),
         "symbols_with_data": list(meta.get("symbols_with_data") or []),
         "total_trades": int(summary.get("total_trades", 0) or 0),
-        "net_profit": float(summary.get("net_profit", 0.0) or 0.0),
-        "net_profit_pct": float(summary.get("net_profit_pct", 0.0) or 0.0),
-        "profit_factor": summary.get("profit_factor"),
-        "win_rate_pct": float(summary.get("win_rate_pct", 0.0) or 0.0),
-        "expectancy_per_trade": float(summary.get("expectancy_per_trade", 0.0) or 0.0),
+        "net_profit": _summary_float("net_profit", default=0.0),
+        "net_profit_pct": _summary_float("net_profit_pct", default=0.0),
+        "profit_factor": pf_value,
+        "profit_factor_infinite": bool(pf_infinite),
+        "win_rate_pct": _summary_float("win_rate_pct", "win_rate_percent", "win_rate", default=0.0),
+        "expectancy_per_trade": _summary_float("expectancy_per_trade", "expectancy", "avg_trade_pnl", default=0.0),
         "max_drawdown_pct": float(drawdown.get("max_drawdown_pct", 0.0) or 0.0),
-        "avg_rr_realized": float(summary.get("avg_rr_realized", 0.0) or 0.0),
-        "initial_balance": float(summary.get("initial_balance", 0.0) or 0.0),
-        "final_balance": float(summary.get("final_balance", 0.0) or 0.0),
+        "avg_rr_realized": _summary_float("avg_rr_realized", default=0.0),
+        "initial_balance": _summary_float("initial_balance", default=0.0),
+        "final_balance": _summary_float("final_balance", default=0.0),
     }
 
 
@@ -686,6 +713,7 @@ def list_backtest_runs(limit: int = 40) -> Dict[str, Any]:
                         "net_profit": 0.0,
                         "net_profit_pct": 0.0,
                         "profit_factor": None,
+                        "profit_factor_infinite": False,
                         "win_rate_pct": 0.0,
                         "expectancy_per_trade": 0.0,
                         "max_drawdown_pct": 0.0,
@@ -1462,6 +1490,9 @@ def get_broker_trade_history(range_key: str = "daily", limit: int = 300, *, forc
                 "net_profit": 0.0,
                 "profit_factor": None,
                 "win_rate_percent": 0.0,
+                "avg_win": 0.0,
+                "avg_loss": 0.0,
+                "expectancy_per_trade": 0.0,
             },
             "error": f"MetaTrader5 import failed: {exc}",
         }
@@ -1573,6 +1604,9 @@ def get_broker_trade_history(range_key: str = "daily", limit: int = 300, *, forc
         profit_factor_infinite = False
     total_closed = len(net_values)
     win_rate = (len(wins) / total_closed * 100.0) if total_closed > 0 else 0.0
+    avg_win = (gross_profit / len(wins)) if len(wins) > 0 else 0.0
+    avg_loss = (abs(sum(losses)) / len(losses)) if len(losses) > 0 else 0.0
+    expectancy_per_trade = (float(sum(net_values)) / total_closed) if total_closed > 0 else 0.0
 
     payload = {
         "ok": bool(connected and error_msg is None),
@@ -1591,6 +1625,9 @@ def get_broker_trade_history(range_key: str = "daily", limit: int = 300, *, forc
             "profit_factor": profit_factor,
             "profit_factor_infinite": profit_factor_infinite,
             "win_rate_percent": win_rate,
+            "avg_win": float(avg_win),
+            "avg_loss": float(avg_loss),
+            "expectancy_per_trade": float(expectancy_per_trade),
         },
         "error": error_msg,
     }

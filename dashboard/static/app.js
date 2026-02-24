@@ -179,6 +179,9 @@ const I18N = {
     hist_net_profit: "سود خالص",
     hist_pf: "پرافیت فکتور",
     hist_win_rate: "نرخ برد %",
+    hist_expectancy: "امید ریاضی هر معامله",
+    hist_avg_win: "میانگین برد",
+    hist_avg_loss: "میانگین باخت",
     chart_no_data: "برای این بازه داده‌ای وجود ندارد",
     chart_empty_hint: "نمودار برای بازه انتخابی خالی است",
     chart_title: "روند سود خالص تجمعی",
@@ -262,6 +265,17 @@ const I18N = {
     bt_sym_avg_rr: "میانگین R",
     bt_sym_avg_duration: "میانگین زمان (ساعت)",
     bt_sym_volume: "حجم کل",
+    bt_rehab_title: "وضعیت فیلتر بازتوانی خرید",
+    bt_rehab_rejects: "ردهای بازتوانی خرید",
+    bt_rehab_distinct: "تعداد دلیل یکتا",
+    bt_rehab_reason: "دلیل رد",
+    bt_rehab_count: "تعداد",
+    bt_rehab_no_rows: "برای این اجرا دلیل رد بازتوانی خرید ثبت نشده",
+    bt_rehab_reason_local_state_not_bullish: "ساختار محلی صعودی نبود",
+    bt_rehab_reason_volume_required: "تایید حجم اجباری پاس نشد",
+    bt_rehab_reason_displacement_required: "جابجایی قیمت اجباری پاس نشد",
+    bt_rehab_reason_displacement_ratio_too_low: "نسبت جابجایی کمتر از حداقل بود",
+    bt_rehab_reason_context_score_too_low: "امتیاز زمینه کمتر از حداقل بود",
     bt_no_symbol_rows: "داده عملکرد نماد برای این اجرا موجود نیست",
     bt_no_runs: "هنوز بک‌تستی ثبت نشده",
     bt_select_run_hint: "برای مشاهده جزئیات، یک اجرا را انتخاب کن",
@@ -428,6 +442,9 @@ const I18N = {
     hist_net_profit: "Net profit",
     hist_pf: "Profit factor",
     hist_win_rate: "Win rate %",
+    hist_expectancy: "Expectancy per trade",
+    hist_avg_win: "Average win",
+    hist_avg_loss: "Average loss",
     chart_no_data: "No data available for this range",
     chart_empty_hint: "Chart is empty for selected range",
     chart_title: "Cumulative Net Profit Trend",
@@ -511,6 +528,17 @@ const I18N = {
     bt_sym_avg_rr: "Avg R",
     bt_sym_avg_duration: "Avg Duration (h)",
     bt_sym_volume: "Total Volume",
+    bt_rehab_title: "BUY Rehab Filter Status",
+    bt_rehab_rejects: "BUY rehab rejects",
+    bt_rehab_distinct: "Distinct reason count",
+    bt_rehab_reason: "Reject reason",
+    bt_rehab_count: "Count",
+    bt_rehab_no_rows: "No BUY rehab reject reasons were recorded for this run",
+    bt_rehab_reason_local_state_not_bullish: "Local structure was not bullish",
+    bt_rehab_reason_volume_required: "Required volume confirmation failed",
+    bt_rehab_reason_displacement_required: "Required displacement failed",
+    bt_rehab_reason_displacement_ratio_too_low: "Displacement ratio was below minimum",
+    bt_rehab_reason_context_score_too_low: "Context score was below minimum",
     bt_no_symbol_rows: "No symbol performance rows available for this run",
     bt_no_runs: "No backtest run yet",
     bt_select_run_hint: "Select a run to view details",
@@ -594,6 +622,44 @@ function fmtNum(v, digits = 2) {
   return Number(v).toFixed(digits);
 }
 
+function fmtProfitFactor(valueRaw, infiniteRaw = false) {
+  if (infiniteRaw) return "∞";
+  const num = Number(valueRaw);
+  if (Number.isFinite(num)) return fmtNum(num, 2);
+  return "-";
+}
+
+function finiteNumOrNull(valueRaw) {
+  const num = Number(valueRaw);
+  return Number.isFinite(num) ? num : null;
+}
+
+function resolveBacktestExpectancy(row) {
+  const direct = finiteNumOrNull(row?.expectancy_per_trade);
+  if (direct !== null) return direct;
+  const fallback = finiteNumOrNull(row?.expectancy ?? row?.avg_trade_pnl);
+  if (fallback !== null) return fallback;
+  return 0;
+}
+
+function resolveBacktestFinalBalance(row) {
+  const direct = finiteNumOrNull(row?.final_balance);
+  if (direct !== null) return direct;
+  const initial = finiteNumOrNull(row?.initial_balance);
+  const net = finiteNumOrNull(row?.net_profit);
+  if (initial !== null && net !== null) return initial + net;
+  if (net !== null) return net;
+  return 0;
+}
+
+function resolveBacktestDrawdownPct(row) {
+  const direct = finiteNumOrNull(row?.max_drawdown_pct);
+  if (direct !== null) return direct;
+  const fallback = finiteNumOrNull(row?.drawdown_pct ?? row?.max_dd_pct ?? row?.max_drawdown);
+  if (fallback !== null) return fallback;
+  return 0;
+}
+
 function fmtDate(v) {
   if (!v) return "-";
   try {
@@ -672,6 +738,16 @@ function mapDirectionLabel(directionRaw) {
   if (side.startsWith("B")) return tr("dir_buy");
   if (side.startsWith("S")) return tr("dir_sell");
   return side || tr("status_unknown");
+}
+
+function mapBuyRehabReasonLabel(reasonRaw) {
+  const code = String(reasonRaw || "").trim().toUpperCase();
+  if (code === "BUY_REHAB_LOCAL_STATE_NOT_BULLISH") return tr("bt_rehab_reason_local_state_not_bullish");
+  if (code === "BUY_REHAB_VOLUME_REQUIRED") return tr("bt_rehab_reason_volume_required");
+  if (code === "BUY_REHAB_DISPLACEMENT_REQUIRED") return tr("bt_rehab_reason_displacement_required");
+  if (code === "BUY_REHAB_DISPLACEMENT_RATIO_TOO_LOW") return tr("bt_rehab_reason_displacement_ratio_too_low");
+  if (code === "BUY_REHAB_CONTEXT_SCORE_TOO_LOW") return tr("bt_rehab_reason_context_score_too_low");
+  return code || tr("status_unknown");
 }
 
 function mapSessionName(nameRaw) {
@@ -800,6 +876,9 @@ function renderStaticTexts() {
   setText("thBtSymAvgRr", tr("bt_sym_avg_rr"));
   setText("thBtSymAvgDuration", tr("bt_sym_avg_duration"));
   setText("thBtSymVolume", tr("bt_sym_volume"));
+  setText("backtestRehabTitle", tr("bt_rehab_title"));
+  setText("thBtRehabReason", tr("bt_rehab_reason"));
+  setText("thBtRehabCount", tr("bt_rehab_count"));
   setText("backtestProgressLabel", `${tr("bt_progress")}: 0%`);
   setText("backtestProgressStage", `${tr("bt_stage")}: ${tr("bt_stage_idle")}`);
   const btSymMeta = el("backtestSymbolsMeta");
@@ -1272,15 +1351,7 @@ function renderHistorySummary(payload) {
   const status = el("historyStatus");
   const chips = el("historySummaryChips");
   const summary = payload?.summary || {};
-  const pfRaw = summary.profit_factor;
-  const pf =
-    summary.profit_factor_infinite
-      ? "∞"
-      : pfRaw === null || pfRaw === undefined
-      ? "-"
-      : Number.isFinite(Number(pfRaw))
-      ? fmtNum(pfRaw, 2)
-      : "∞";
+  const pf = fmtProfitFactor(summary?.profit_factor, summary?.profit_factor_infinite);
 
   if (status) {
     const label = rangeLabel(payload?.range);
@@ -1302,6 +1373,9 @@ function renderHistorySummary(payload) {
       [tr("hist_net_profit")]: fmtNum(summary.net_profit ?? 0, 2),
       [tr("hist_pf")]: pf,
       [tr("hist_win_rate")]: fmtNum(summary.win_rate_percent ?? 0, 1),
+      [tr("hist_expectancy")]: fmtNum(summary.expectancy_per_trade ?? 0, 2),
+      [tr("hist_avg_win")]: fmtNum(summary.avg_win ?? 0, 2),
+      [tr("hist_avg_loss")]: fmtNum(summary.avg_loss ?? 0, 2),
     },
     (k, v) => `${k}: ${v}`
   );
@@ -1623,14 +1697,324 @@ function normalizePageTab(raw) {
   return "home";
 }
 
-function humanizeConfigPath(pathRaw) {
-  const path = String(pathRaw || "");
-  const parts = path.split(".");
-  const leaf = String(parts[parts.length - 1] || path);
-  return leaf
-    .replaceAll("_", " ")
-    .replace(/\s+/g, " ")
+const CONFIG_SECTION_FA = {
+  mt5: "متاتریدر",
+  risk: "مدیریت ریسک",
+  strategy: "استراتژی",
+  execution: "اجرا",
+  ai: "هوش مصنوعی",
+  backtest: "بک‌تست",
+  logging: "لاگ‌گیری",
+  symbols: "نمادها",
+  secrets: "کلیدهای محرمانه",
+  trading_sessions: "سشن‌های معاملاتی",
+  state_db: "پایگاه‌داده وضعیت",
+};
+
+const CONFIG_TOKEN_FA = {
+  mt5: "متاتریدر",
+  path: "مسیر",
+  login: "ورود",
+  password: "رمز",
+  server: "سرور",
+  risk: "ریسک",
+  percent: "درصد",
+  max: "حداکثر",
+  min: "حداقل",
+  open: "باز",
+  trades: "معامله",
+  trade: "معامله",
+  total: "کل",
+  symbol: "نماد",
+  symbols: "نمادها",
+  currency: "ارز",
+  exposure: "اکسپوژر",
+  allowlist: "فهرست مجاز",
+  portfolio: "پرتفوی",
+  assume: "فرض",
+  missing: "ناموجود",
+  correlation: "همبستگی",
+  guard: "محافظ",
+  enabled: "فعال",
+  groups: "گروه‌ها",
+  group: "گروه",
+  policy: "سیاست",
+  lot: "لات",
+  cap: "سقف",
+  spread: "اسپرد",
+  points: "پوینت",
+  pips: "پیپ",
+  by: "بر اساس",
+  sl: "حدضرر",
+  tp: "حدسود",
+  ratio: "نسبت",
+  stop: "حد توقف",
+  auto: "خودکار",
+  adjust: "تنظیم",
+  volume: "حجم",
+  rounding: "گردکردن",
+  multiplier: "ضریب",
+  commission: "کمیسیون",
+  per: "برای هر",
+  side: "سمت",
+  slippage: "لغزش",
+  swap: "سواپ",
+  buy: "خرید",
+  sell: "فروش",
+  strategy: "استراتژی",
+  atr: "ای‌تی‌آر",
+  window: "پنجره",
+  swing: "سوئینگ",
+  rr: "آرآر",
+  target: "هدف",
+  buffer: "بافر",
+  mult: "ضریب",
+  sweep: "سویپ",
+  anchor: "لنگر",
+  lookback: "نگاه‌به‌عقب",
+  bars: "کندل",
+  age: "سن",
+  liquidity: "نقدینگی",
+  cluster: "خوشه",
+  distance: "فاصله",
+  floor: "کف",
+  session: "سشن",
+  times: "زمان‌ها",
+  score: "امتیاز",
+  threshold: "آستانه",
+  regime: "رژیم",
+  gate: "گیت",
+  direction: "جهت",
+  mode: "حالت",
+  allowed: "مجاز",
+  directions: "جهت‌ها",
+  scoring: "امتیازدهی",
+  v2: "نسخه ۲",
+  quality: "کیفیت",
+  weights: "وزن‌ها",
+  selection: "انتخاب",
+  top: "برتر",
+  n: "تعداد",
+  cycle: "چرخه",
+  confidence: "اطمینان",
+  rank: "رتبه",
+  tiebreaker: "شکستن تساوی",
+  scope: "دامنه",
+  fixed: "ثابت",
+  sticky: "چسبنده",
+  winner: "برنده",
+  margin: "مارجین",
+  production: "محصول",
+  shadow: "سایه",
+  fallback: "بازگشت",
+  error: "خطا",
+  kill: "خاموش",
+  switch: "سوئیچ",
+  monitoring: "پایش",
+  local: "محلی",
+  structure: "ساختار",
+  skip: "ردکردن",
+  context: "زمینه",
+  soft: "نرم",
+  pass: "عبور",
+  require: "الزام",
+  quiet: "کم‌نوسان",
+  normal: "نرمال",
+  volatile: "پرنوسان",
+  extreme: "حدی",
+  mtf: "چندتایم‌فریم",
+  trend: "روند",
+  tf: "تایم‌فریم",
+  confirm: "تایید",
+  entry: "ورود",
+  rehab: "بازتوانی",
+  displacement: "جابجایی",
+  state: "وضعیت",
+  signal: "سیگنال",
+  dedup: "حذف‌تکراری",
+  cooldown: "وقفه",
+  bucket: "باکت",
+  setup: "ستاپ",
+  invalidation: "ابطال",
+  move: "حرکت",
+  news: "خبر",
+  fail: "خرابی",
+  calendar: "تقویم",
+  ai: "هوش‌مصنوعی",
+  dxy: "شاخص دلار",
+  bias: "سوگیری",
+  technical: "تکنیکال",
+  blend: "ترکیبی",
+  alpha: "آلفا",
+  penalty: "جریمه",
+  execution: "اجرا",
+  dry: "خشک",
+  run: "اجرا",
+  partial: "جزئی",
+  trail: "دنبال‌کننده",
+  be: "سر‌به‌سر",
+  trailing: "تریلینگ",
+  start: "شروع",
+  step: "گام",
+  time: "زمان",
+  mgmt: "مدیریت",
+  grace: "فرجه",
+  protection: "حفاظت",
+  hard: "سخت",
+  loss: "ضرر",
+  progress: "پیشرفت",
+  incremental: "افزایشی",
+  data: "داده",
+  probe: "پروب",
+  closed: "بسته",
+  persist: "ذخیره",
+  history: "تاریخچه",
+  cache: "کش",
+  rows: "سطر",
+  tick: "تیک",
+  feed: "فید",
+  poll: "پولینگ",
+  interval: "بازه",
+  sec: "ثانیه",
+  backtest: "بک‌تست",
+  oos: "خارج‌نمونه",
+  walk: "گام",
+  forward: "روبه‌جلو",
+  folds: "فولد",
+  collision: "برخورد",
+  resolution: "حل‌وفصل",
+  simulate: "شبیه‌سازی",
+  bid: "بید",
+  ask: "اسک",
+  fills: "پرشدن",
+  aware: "حساس",
+  gap: "گپ",
+  exit: "خروج",
+  logging: "لاگ‌گیری",
+  detect: "تشخیص",
+  log: "لاگ",
+  include: "شامل",
+  features: "ویژگی‌ها",
+  even: "حتی",
+  rejected: "ردشده",
+  trading: "معاملاتی",
+  sessions: "سشن‌ها",
+  london: "لندن",
+  york: "نیویورک",
+  asia: "آسیا",
+  ignore: "نادیده‌گرفتن",
+  filters: "فیلترها",
+  secrets: "محرمانه",
+  state_db: "پایگاه‌داده وضعیت",
+};
+
+const CONFIG_ENUM_FA = {
+  ALLOW: "اجازه",
+  BLOCK: "مسدود",
+  LEGACY: "قدیمی",
+  OFF: "خاموش",
+  CONSERVATIVE: "محافظه‌کار",
+  QUALITY: "کیفیت",
+  CONFIDENCE: "اطمینان",
+  PER_SYMBOL: "هر نماد",
+  GLOBAL: "سراسری",
+  NONE: "بدون",
+  FIXED: "ثابت",
+  REJECT: "رد",
+  ROUND_UP_WITH_CAP: "گرد به حداقل با سقف",
+  SL_FIRST: "حدضرر اول",
+  TP_FIRST: "حدسود اول",
+  OPEN_DISTANCE: "فاصله تا قیمت باز",
+  DEBUG: "دیباگ",
+  INFO: "اطلاعات",
+  WARNING: "هشدار",
+  ERROR: "خطا",
+  BLEND: "ترکیبی",
+  LOCAL_ONLY: "فقط محلی",
+  CONTEXT_ONLY: "فقط زمینه",
+  BOTH: "هر دو جهت",
+  BUY_ONLY: "فقط خرید",
+  SELL_ONLY: "فقط فروش",
+  M1: "۱ دقیقه",
+  M5: "۵ دقیقه",
+  M15: "۱۵ دقیقه",
+  H1: "۱ ساعت",
+  H4: "۴ ساعت",
+  D1: "روزانه",
+  TRUE: "فعال",
+  FALSE: "غیرفعال",
+};
+
+const CONFIG_PATH_FA = {
+  "state_db": "فایل پایگاه‌داده وضعیت",
+  "symbols": "فهرست نمادها",
+};
+
+function _configTokenFa(rawToken) {
+  const token = String(rawToken || "").trim();
+  if (!token) return "";
+  const lowered = token.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(CONFIG_TOKEN_FA, lowered)) {
+    return CONFIG_TOKEN_FA[lowered];
+  }
+  const upper = token.toUpperCase();
+  if (Object.prototype.hasOwnProperty.call(CONFIG_ENUM_FA, upper)) {
+    return CONFIG_ENUM_FA[upper];
+  }
+  return token;
+}
+
+function localizeConfigSection(sectionRaw) {
+  const section = String(sectionRaw || "").trim();
+  if (uiLang === "en") return section || "other";
+  const key = section.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(CONFIG_SECTION_FA, key)) {
+    return CONFIG_SECTION_FA[key];
+  }
+  return section
+    .split("_")
+    .map((part) => _configTokenFa(part))
+    .join(" ")
     .trim();
+}
+
+function localizeConfigPath(pathRaw, { fullPath = false } = {}) {
+  const path = String(pathRaw || "").trim();
+  if (!path) return "";
+  if (uiLang === "en") {
+    if (fullPath) return path;
+    const parts = path.split(".");
+    return String(parts[parts.length - 1] || path).replaceAll("_", " ").replace(/\s+/g, " ").trim();
+  }
+  const exact = CONFIG_PATH_FA[path];
+  if (exact) return exact;
+  const source = fullPath ? path : String(path.split(".").slice(-1)[0] || path);
+  const localized = source
+    .split(".")
+    .map((segment) =>
+      String(segment || "")
+        .split("_")
+        .map((part) => _configTokenFa(part))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .join(" / ");
+  return localized || source;
+}
+
+function localizeConfigOption(pathRaw, optionRaw) {
+  const opt = String(optionRaw ?? "").trim();
+  if (!opt) return opt;
+  if (uiLang === "en") return opt;
+  const mapped = CONFIG_ENUM_FA[String(opt).toUpperCase()];
+  if (mapped) return mapped;
+  // fallback for free-form option values
+  return localizeConfigPath(`${pathRaw || ""}.${opt}`, { fullPath: false }) || opt;
+}
+
+function humanizeConfigPath(pathRaw) {
+  return localizeConfigPath(pathRaw, { fullPath: false });
 }
 
 function boolStateText(v) {
@@ -1706,7 +2090,7 @@ function renderConfigForm(payload) {
       sectionBox.className = "cfg-section";
       const title = document.createElement("h4");
       title.className = "cfg-section-title";
-      title.textContent = tr("config_form_section", { name: sec });
+      title.textContent = tr("config_form_section", { name: localizeConfigSection(sec) });
       sectionBox.appendChild(title);
 
       const items = document.createElement("div");
@@ -1725,7 +2109,7 @@ function renderConfigForm(payload) {
           nameNode.textContent = humanizeConfigPath(field.path);
           const pathNode = document.createElement("span");
           pathNode.className = "cfg-path";
-          pathNode.textContent = String(field.path || "");
+          pathNode.textContent = localizeConfigPath(field.path, { fullPath: true });
           lbl.appendChild(nameNode);
           lbl.appendChild(pathNode);
           item.appendChild(lbl);
@@ -1763,14 +2147,14 @@ function renderConfigForm(payload) {
             options.forEach((opt) => {
               const op = document.createElement("option");
               op.value = String(opt);
-              op.textContent = String(opt);
+              op.textContent = localizeConfigOption(field.path, opt);
               if (String(field.value) === String(opt)) op.selected = true;
               select.appendChild(op);
             });
             if (!options.some((opt) => String(opt) === String(field.value))) {
               const current = document.createElement("option");
               current.value = String(field.value ?? "");
-              current.textContent = String(field.value ?? "");
+              current.textContent = localizeConfigOption(field.path, field.value ?? "");
               current.selected = true;
               select.appendChild(current);
             }
@@ -2037,6 +2421,9 @@ function renderBacktestRuns(rows) {
     return;
   }
   backtestRunsCache.forEach((r) => {
+    const ddPct = resolveBacktestDrawdownPct(r);
+    const expectancy = resolveBacktestExpectancy(r);
+    const finalBalance = resolveBacktestFinalBalance(r);
     const trEl = document.createElement("tr");
     const runId = String(r?.run_id || "");
     if (selectedBacktestRunId && runId === selectedBacktestRunId) trEl.classList.add("active");
@@ -2049,11 +2436,11 @@ function renderBacktestRuns(rows) {
       <td>${fmtNum(r?.total_trades, 0)}</td>
       <td class="${Number(r?.net_profit || 0) > 0 ? "tag-buy" : Number(r?.net_profit || 0) < 0 ? "tag-sell" : ""}">${fmtNum(r?.net_profit, 2)}</td>
       <td>${fmtNum(r?.net_profit_pct, 2)}%</td>
-      <td>${r?.profit_factor == null ? "-" : fmtNum(r?.profit_factor, 2)}</td>
+      <td>${fmtProfitFactor(r?.profit_factor, r?.profit_factor_infinite)}</td>
       <td>${fmtNum(r?.win_rate_pct, 1)}%</td>
-      <td>${fmtNum(r?.max_drawdown_pct, 2)}%</td>
-      <td>${fmtNum(r?.expectancy_per_trade, 2)}</td>
-      <td>${fmtNum(r?.final_balance, 2)}</td>
+      <td>${fmtNum(ddPct, 2)}%</td>
+      <td>${fmtNum(expectancy, 2)}</td>
+      <td>${fmtNum(finalBalance, 2)}</td>
     `;
     trEl.addEventListener("click", () => {
       loadBacktestRunDetails(runId).catch((err) => {
@@ -2065,12 +2452,58 @@ function renderBacktestRuns(rows) {
   });
 }
 
+function renderBacktestBuyRehab(report) {
+  const summaryBox = el("backtestRehabSummary");
+  const tbody = el("backtestRehabReasonsBody");
+  if (summaryBox) summaryBox.innerHTML = "";
+  if (tbody) tbody.innerHTML = "";
+
+  const reportObj = report && typeof report === "object" ? report : {};
+  const rejectsRaw = Number(reportObj?.buy_rehab_reject_count ?? 0);
+  const rejects = Number.isFinite(rejectsRaw) ? Math.max(0, Math.floor(rejectsRaw)) : 0;
+  const reasonsObj = reportObj?.buy_rehab_reasons && typeof reportObj.buy_rehab_reasons === "object"
+    ? reportObj.buy_rehab_reasons
+    : {};
+  const reasons = Object.entries(reasonsObj)
+    .map(([k, v]) => [String(k || ""), Number(v || 0)])
+    .filter(([k, v]) => !!k && Number.isFinite(v) && v > 0)
+    .sort((a, b) => b[1] - a[1]);
+
+  if (summaryBox) {
+    renderLayerChips(
+      summaryBox,
+      {
+        [tr("bt_rehab_rejects")]: fmtNum(rejects, 0),
+        [tr("bt_rehab_distinct")]: fmtNum(reasons.length, 0),
+      },
+      (k, v) => `${k}: ${v}`
+    );
+  }
+
+  if (!tbody) return;
+  if (!reasons.length) {
+    const trEl = document.createElement("tr");
+    trEl.innerHTML = `<td colspan="2">${esc(tr("bt_rehab_no_rows"))}</td>`;
+    tbody.appendChild(trEl);
+    return;
+  }
+  reasons.slice(0, 20).forEach(([reasonCode, count]) => {
+    const trEl = document.createElement("tr");
+    trEl.innerHTML = `
+      <td>${esc(mapBuyRehabReasonLabel(reasonCode))}</td>
+      <td>${fmtNum(count, 0)}</td>
+    `;
+    tbody.appendChild(trEl);
+  });
+}
+
 function renderBacktestRunDetails(payload) {
   const summaryBox = el("backtestResultSummary");
   const symbolTable = el("backtestSymbolPerfTable");
   const symbolBody = symbolTable?.querySelector("tbody");
   if (summaryBox) summaryBox.innerHTML = "";
   if (symbolBody) symbolBody.innerHTML = "";
+  renderBacktestBuyRehab({});
 
   if (!payload?.ok) {
     if (summaryBox) {
@@ -2079,6 +2512,10 @@ function renderBacktestRunDetails(payload) {
     return;
   }
   const row = payload?.summary_row || {};
+  const rowDdPct = resolveBacktestDrawdownPct(row);
+  const rowExpectancy = resolveBacktestExpectancy(row);
+  const rowFinalBalance = resolveBacktestFinalBalance(row);
+  renderBacktestBuyRehab(payload?.report || {});
   selectedBacktestRunId = String(row?.run_id || payload?.run_id || selectedBacktestRunId || "");
   if (summaryBox) {
     renderLayerChips(
@@ -2092,11 +2529,11 @@ function renderBacktestRunDetails(payload) {
         [tr("bt_trades")]: fmtNum(row?.total_trades, 0),
         [tr("bt_net")]: fmtNum(row?.net_profit, 2),
         [tr("bt_net_pct")]: `${fmtNum(row?.net_profit_pct, 2)}%`,
-        [tr("bt_pf")]: row?.profit_factor == null ? "-" : fmtNum(row?.profit_factor, 2),
+        [tr("bt_pf")]: fmtProfitFactor(row?.profit_factor, row?.profit_factor_infinite),
         [tr("bt_winrate")]: `${fmtNum(row?.win_rate_pct, 1)}%`,
-        [tr("bt_dd")]: `${fmtNum(row?.max_drawdown_pct, 2)}%`,
-        [tr("bt_expectancy")]: fmtNum(row?.expectancy_per_trade, 2),
-        [tr("bt_final_balance")]: fmtNum(row?.final_balance, 2),
+        [tr("bt_dd")]: `${fmtNum(rowDdPct, 2)}%`,
+        [tr("bt_expectancy")]: fmtNum(rowExpectancy, 2),
+        [tr("bt_final_balance")]: fmtNum(rowFinalBalance, 2),
       },
       (k, v) => `${k}: ${v}`
     );
@@ -2110,6 +2547,13 @@ function renderBacktestRunDetails(payload) {
       symbolBody.appendChild(trEl);
     } else {
       rows.forEach((r) => {
+        const grossProfit = Number(r?.gross_profit ?? 0);
+        const grossLossAbs = Math.abs(Number(r?.gross_loss ?? 0));
+        const symPfRaw = Number(r?.profit_factor);
+        const symPfInfinite = !Number.isFinite(symPfRaw) && grossProfit > 0 && grossLossAbs <= 0;
+        const avgDuration = r?.avg_duration_hours ?? r?.avg_duration ?? r?.duration_avg_hours;
+        const avgRr = r?.avg_rr_realized ?? r?.avg_rr ?? r?.rr_avg;
+        const totalVolume = r?.total_volume_closed ?? r?.total_volume ?? r?.volume_closed_total;
         const trEl = document.createElement("tr");
         trEl.innerHTML = `
           <td>${esc(r?.symbol)}</td>
@@ -2120,11 +2564,11 @@ function renderBacktestRunDetails(payload) {
           <td class="${Number(r?.net_pnl || 0) > 0 ? "tag-buy" : Number(r?.net_pnl || 0) < 0 ? "tag-sell" : ""}">${fmtNum(r?.net_pnl, 2)}</td>
           <td>${fmtNum(r?.gross_profit, 2)}</td>
           <td>${fmtNum(r?.gross_loss, 2)}</td>
-          <td>${r?.profit_factor === "" || r?.profit_factor == null ? "-" : fmtNum(r?.profit_factor, 2)}</td>
+          <td>${fmtProfitFactor(r?.profit_factor, symPfInfinite)}</td>
           <td>${fmtNum(r?.avg_pnl, 2)}</td>
-          <td>${fmtNum(r?.avg_rr_realized, 2)}</td>
-          <td>${fmtNum(r?.avg_duration_hours, 2)}</td>
-          <td>${fmtNum(r?.total_volume_closed, 2)}</td>
+          <td>${fmtNum(avgRr, 2)}</td>
+          <td>${fmtNum(avgDuration, 2)}</td>
+          <td>${fmtNum(totalVolume, 2)}</td>
         `;
         symbolBody.appendChild(trEl);
       });

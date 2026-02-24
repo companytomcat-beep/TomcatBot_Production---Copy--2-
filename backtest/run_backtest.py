@@ -1991,7 +1991,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
     reset_exception_counters()
     reset_collision_events()
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    cfg = config_loader.config.load() or {}
+    cfg_path_raw = str(getattr(args, "config_path", "") or "").strip()
+    cfg_path = os.path.abspath(os.path.expanduser(cfg_path_raw)) if cfg_path_raw else None
+    cfg = config_loader.config.load(cfg_path) or {}
     tf_cfg = config_loader.resolve_timeframes(cfg)
     if not bool(tf_cfg.get("mtf_enabled", False)):
         if not args.timeframe:
@@ -3056,6 +3058,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             ),
                             "fallback_triggered": bool(monitoring_row.get("fallback_triggered", False)),
                             "v2_error_count": int(monitoring_row.get("v2_error_count", 0) or 0),
+                            "rollout_guard_enabled": bool(monitoring_row.get("rollout_guard_enabled", False)),
+                            "rollout_guard_forced_shadow": bool(
+                                monitoring_row.get("rollout_guard_forced_shadow", False)
+                            ),
+                            "rollout_guard_reason": str(monitoring_row.get("rollout_guard_reason", "OFF")),
+                            "rollout_cycles": int(monitoring_row.get("rollout_cycles", 0) or 0),
+                            "rollout_v2_selected": int(monitoring_row.get("rollout_v2_selected", 0) or 0),
+                            "rollout_fallback_count": int(monitoring_row.get("rollout_fallback_count", 0) or 0),
                         }
                     )
                 try:
@@ -3523,6 +3533,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         run_meta = {
             "run_id": run_id,
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "config_path": cfg_path or os.path.abspath(os.path.join(base_dir, "config", "config.yaml")),
             "months": int(args.months),
             "days": int(days_effective) if days_effective is not None else None,
             "range_unit": str(range_unit_effective),
@@ -3711,6 +3722,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "out_of_sample_summary_path": oos_summary_path,
             "walk_forward_path": walk_forward_path,
             "summary": report.get("summary", {}),
+            "run_metadata": report.get("run_metadata", {}),
+            "config_path": run_meta.get("config_path"),
             "runtime_flow_stats": report.get("runtime_flow_stats", {}),
             "run_dir": run_dir,
         }
@@ -3745,6 +3758,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeframe", type=str, default=None, choices=sorted(TIMEFRAME_MAP.keys()), help="Backtest timeframe")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols override (default: config symbols)")
     parser.add_argument("--initial-balance", type=float, default=None, help="Optional initial balance override")
+    parser.add_argument("--config-path", type=str, default="", help="Optional config file path for A/B profile runs")
     parser.add_argument("--output-dir", type=str, default="", help="Output directory root (default: backtest/output)")
     parser.add_argument("--run-id", type=str, default="", help="Optional explicit run id (folder name)")
     parser.add_argument("--progress-file", type=str, default="", help="Optional progress JSON file path")
@@ -3770,6 +3784,7 @@ def main() -> None:
     print("Backtest completed.")
     print(f"Run directory: {result.get('run_dir')}")
     print(f"Report: {result.get('report_path')}")
+    print(f"Config path: {result.get('config_path')}")
     print(f"Trades: {result.get('trades_path')}")
     print(f"Total trades: {summary.get('total_trades')}")
     runtime_stats = result.get("runtime_flow_stats", {}) or {}
