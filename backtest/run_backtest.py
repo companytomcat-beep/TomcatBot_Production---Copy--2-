@@ -75,6 +75,14 @@ from core.exception_hygiene import (
     record_exception,
     reset_exception_counters,
 )
+from core.itee.integration import is_enabled as is_itee_enabled
+from core.itee.integration import run_itee_observer
+from core.avandra_v9.integration import is_enabled as is_avandra_enabled
+from core.avandra_v9.integration import run_avandra_observer
+from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
+from core.sl_finder_ghost.integration import run_ghost_observer
+from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
+from core.wall_hunter.integration import run_wall_hunter_observer
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.regime_gate import bump_regime_gate_reject_stats, evaluate_regime_gate
 from backtest.collision_logger import (
@@ -2166,6 +2174,18 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "time_mgmt_min_progress_r": float(execution_cfg.get("time_mgmt_min_progress_r", 0.2)),
         }
         strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+        itee_cfg = cfg.get("itee", {}) if isinstance(cfg, dict) else {}
+        itee_enabled = bool(is_itee_enabled(cfg))
+        itee_recommended_candles = max(30, int((itee_cfg or {}).get("recommended_candles", 500)))
+        avandra_cfg = cfg.get("avandra", {}) if isinstance(cfg, dict) else {}
+        avandra_enabled = bool(is_avandra_enabled(cfg))
+        avandra_recommended_candles = max(40, int((avandra_cfg or {}).get("recommended_candles", 500)))
+        ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg, dict) else {}
+        ghost_enabled = bool(is_ghost_enabled(cfg))
+        ghost_recommended_candles = max(20, int((ghost_cfg or {}).get("recommended_candles", 120)))
+        wall_hunter_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}
+        wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg))
+        wall_hunter_recommended_candles = max(300, int((wall_hunter_cfg or {}).get("recommended_candles", 320)))
         backtest_disable_news_filter = bool(strategy_cfg.get("backtest_disable_news_filter", True))
         if backtest_disable_news_filter:
             strategy_cfg["news_filter_enabled"] = False
@@ -2221,6 +2241,124 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             spread_points_default=spread_points_default_cfg,
             spread_points_by_symbol=spread_points_by_symbol_cfg,
         )
+
+        if itee_enabled:
+            try:
+                itee_tf_maps: Dict[str, Dict[str, pd.DataFrame]] = {}
+                for tf in ("D1", "H4", "H1"):
+                    tf_prefetch_start = _prefetch_start(start_utc, tf, itee_recommended_candles)
+                    tf_map, _ = _fetch_historical_data(
+                        symbols=symbols,
+                        timeframe=tf,
+                        start_utc=tf_prefetch_start,
+                        end_utc=end_utc,
+                        output_data_dir=raw_data_dir,
+                    )
+                    itee_tf_maps[tf] = tf_map
+                for symbol in symbols:
+                    run_itee_observer(
+                        symbol=symbol,
+                        d1_df=itee_tf_maps.get("D1", {}).get(symbol),
+                        h4_df=itee_tf_maps.get("H4", {}).get(symbol),
+                        h1_df=itee_tf_maps.get("H1", {}).get(symbol),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+            except Exception as exc:
+                record_exception(
+                    "backtest.run_backtest.run_backtest",
+                    operation="itee_observer",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                    exc=exc,
+                )
+
+        if avandra_enabled:
+            try:
+                av_tf_maps: Dict[str, Dict[str, pd.DataFrame]] = {}
+                for tf in ("H4", "H1", "M15"):
+                    tf_prefetch_start = _prefetch_start(start_utc, tf, avandra_recommended_candles)
+                    tf_map, _ = _fetch_historical_data(
+                        symbols=symbols,
+                        timeframe=tf,
+                        start_utc=tf_prefetch_start,
+                        end_utc=end_utc,
+                        output_data_dir=raw_data_dir,
+                    )
+                    av_tf_maps[tf] = tf_map
+                for symbol in symbols:
+                    run_avandra_observer(
+                        symbol=symbol,
+                        h4_df=av_tf_maps.get("H4", {}).get(symbol),
+                        h1_df=av_tf_maps.get("H1", {}).get(symbol),
+                        m15_df=av_tf_maps.get("M15", {}).get(symbol),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+            except Exception as exc:
+                record_exception(
+                    "backtest.run_backtest.run_backtest",
+                    operation="avandra_observer",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                    exc=exc,
+                )
+
+        if ghost_enabled:
+            try:
+                ghost_tf_maps: Dict[str, Dict[str, pd.DataFrame]] = {}
+                for tf in ("H4", "H1", "M15"):
+                    tf_prefetch_start = _prefetch_start(start_utc, tf, ghost_recommended_candles)
+                    tf_map, _ = _fetch_historical_data(
+                        symbols=symbols,
+                        timeframe=tf,
+                        start_utc=tf_prefetch_start,
+                        end_utc=end_utc,
+                        output_data_dir=raw_data_dir,
+                    )
+                    ghost_tf_maps[tf] = tf_map
+                for symbol in symbols:
+                    run_ghost_observer(
+                        symbol=symbol,
+                        h4_df=ghost_tf_maps.get("H4", {}).get(symbol),
+                        h1_df=ghost_tf_maps.get("H1", {}).get(symbol),
+                        m15_df=ghost_tf_maps.get("M15", {}).get(symbol),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+            except Exception as exc:
+                record_exception(
+                    "backtest.run_backtest.run_backtest",
+                    operation="ghost_observer",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                    exc=exc,
+                )
+        if wall_hunter_enabled:
+            try:
+                tf_prefetch_start = _prefetch_start(start_utc, "H4", wall_hunter_recommended_candles)
+                h4_map, _ = _fetch_historical_data(
+                    symbols=symbols,
+                    timeframe="H4",
+                    start_utc=tf_prefetch_start,
+                    end_utc=end_utc,
+                    output_data_dir=raw_data_dir,
+                )
+                for symbol in symbols:
+                    run_wall_hunter_observer(
+                        symbol=symbol,
+                        h4_df=h4_map.get(symbol),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+            except Exception as exc:
+                record_exception(
+                    "backtest.run_backtest.run_backtest",
+                    operation="wall_hunter_observer",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                    exc=exc,
+                )
 
         time_index: Dict[datetime, List[Tuple[str, int]]] = {}
         for symbol in symbols:

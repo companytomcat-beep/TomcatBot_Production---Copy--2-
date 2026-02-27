@@ -25,6 +25,14 @@ def test_backtest_collision_policy_default():
     assert cfg.collision_resolution_policy == "SL_FIRST"
 
 
+def test_itee_defaults_safe_off():
+    cfg = config_loader.ITEEConfig()
+    assert cfg.enabled is False
+    assert cfg.min_candles == 200
+    assert cfg.recommended_candles == 500
+    assert cfg.exclude_last_candle is True
+
+
 def test_strategy_local_score_gate_skip_default():
     cfg = config_loader.StrategyConfig()
     assert cfg.local_score_gate_skip_when_context_available is False

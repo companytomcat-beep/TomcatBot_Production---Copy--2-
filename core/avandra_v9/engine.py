@@ -1,0 +1,459 @@
+"""Top-level deterministic AVANDRA v9.1 orchestrator."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Sequence
+
+from .asia_core import compute_asia_liquidity_core
+from .indicators import compute_indicator_frame
+from .models import (
+    AvandraDataError,
+    AvandraResult,
+    Candle,
+    Execution,
+    Flags,
+    Levels,
+    Metrics,
+    TrapInfo,
+)
+from .poi import resolve_poi
+from .pivots import classify_h4_zone, detect_swings_n5, infer_trend_label
+from .sessions import classify_killzone
+from .timezones import TEHRAN_OFFSET_MINUTES, tehran_iso
+from .trap_engine import detect_delta_flip, detect_displacement, detect_sweep
+
+
+TF_SECONDS: Dict[str, int] = {
+    "H4": 14400,
+    "H1": 3600,
+    "M15": 900,
+}
+
+
+def _coerce_candles(raw: Sequence[Any]) -> List[Candle]:
+    out = [Candle.from_obj(r) for r in raw]
+    out = sorted(out, key=lambda c: int(c.timestamp))
+    dedup: List[Candle] = []
+    seen = set()
+    for c in out:
+        ts = int(c.timestamp)
+        if ts in seen:
+            continue
+        seen.add(ts)
+        dedup.append(c)
+    return dedup
+
+
+def _drop_last(candles: List[Candle], *, exclude_last_candle: bool) -> List[Candle]:
+    if not exclude_last_candle:
+        return list(candles)
+    if len(candles) <= 1:
+        return []
+    return list(candles[:-1])
+
+
+def _validate_recent_gap(
+    candles: Sequence[Candle],
+    *,
+    tf: str,
+    window_seconds: int = 86400,
+    max_gap_intervals: int = 1,
+) -> None:
+    if len(candles) < 2:
+        return
+    step = int(TF_SECONDS[str(tf).upper()])
+    allowed_dt = max(step, int(step * max(1, int(max_gap_intervals))))
+    last_ts = int(candles[-1].timestamp)
+    window_start = int(last_ts - int(window_seconds))
+    for i in range(1, len(candles)):
+        cur_ts = int(candles[i].timestamp)
+        prev_ts = int(candles[i - 1].timestamp)
+        dt = cur_ts - prev_ts
+        if dt <= 0:
+            raise AvandraDataError(f"{tf} non-monotonic timestamps")
+        # Enforce strict-gap checks only when the full jump occurs inside the analysis window.
+        if cur_ts >= window_start and prev_ts >= window_start and dt > allowed_dt:
+            raise AvandraDataError(
+                f"{tf} gap>{allowed_dt}s detected inside analysis-day window (dt={dt})"
+            )
+
+
+def _observation_result(
+    *,
+    asset: str,
+    ts_utc: int,
+    offset_minutes: int,
+    bias: str,
+    killzone: str,
+    reason: str,
+    levels: Levels,
+    metrics: Metrics,
+    data_error: bool = False,
+) -> AvandraResult:
+    return AvandraResult(
+        asset=str(asset),
+        timestamp_tehran=tehran_iso(ts_utc, offset_minutes=offset_minutes),
+        bias=str(bias),
+        killzone=str(killzone),
+        trap_info=TrapInfo(type="NONE", confidence_score=0, probability_pct=0.0),
+        levels=levels,
+        execution=Execution(
+            status="NO-TRADE" if data_error else "OBSERVATION",
+            side="NONE",
+            entry=None,
+            sl=None,
+            tp=[None, None, None],
+            rr=None,
+            risk_mode="FULL",
+            size_factor=1.0,
+        ),
+        metrics=metrics,
+        flags=Flags(data_error=bool(data_error), reason=str(reason)),
+    )
+
+
+def score_components(
+    *,
+    killzone: str,
+    h4_zone: str,
+    side: str,
+    displacement_valid: bool,
+    displacement_vol_mult: float,
+    sweep_points: float,
+    delta_flip: str,
+    mtf_confluence_points: float,
+) -> Dict[str, float | int]:
+    killzone_points = 15.0 if str(killzone) == "PRE_NY" else 0.0
+    if str(h4_zone) == "PREMIUM" and str(side) == "SELL":
+        bias_points = 20.0
+    elif str(h4_zone) == "DISCOUNT" and str(side) == "BUY":
+        bias_points = 20.0
+    elif str(h4_zone) == "EQUILIBRIUM" and str(side) in {"BUY", "SELL"} and displacement_valid and displacement_vol_mult >= 2.0:
+        bias_points = 20.0
+    else:
+        bias_points = 0.0
+    displacement_points = 25.0 if displacement_valid else 0.0
+    delta_points = 10.0 if str(delta_flip) == "CONFIRMED" else 0.0
+    mtf_points = max(0.0, float(mtf_confluence_points))
+    raw = killzone_points + bias_points + float(sweep_points) + displacement_points + delta_points + mtf_points
+    score = max(0.0, min(100.0, float(raw)))
+    confidence = int(round(score))
+    return {
+        "killzone_points": float(killzone_points),
+        "bias_points": float(bias_points),
+        "sweep_points": float(sweep_points),
+        "displacement_points": float(displacement_points),
+        "delta_points": float(delta_points),
+        "mtf_points": float(mtf_points),
+        "score_raw": float(raw),
+        "score": float(score),
+        "confidence": int(confidence),
+    }
+
+
+def analyze_avandra(
+    asset: str,
+    h4: Sequence[Any],
+    h1: Sequence[Any],
+    m15: Sequence[Any],
+    *,
+    tehran_offset_minutes: int = TEHRAN_OFFSET_MINUTES,
+    require_delta: bool = False,
+    exclude_last_candle: bool = True,
+    max_gap_intervals_h4: int = 1,
+    max_gap_intervals_h1: int = 1,
+    max_gap_intervals_m15: int = 1,
+) -> AvandraResult:
+    try:
+        h4_c = _drop_last(_coerce_candles(h4), exclude_last_candle=exclude_last_candle)
+        h1_c = _drop_last(_coerce_candles(h1), exclude_last_candle=exclude_last_candle)
+        m15_c = _drop_last(_coerce_candles(m15), exclude_last_candle=exclude_last_candle)
+    except Exception as exc:
+        raise AvandraDataError(f"INVALID_INPUT_PAYLOAD: {exc}") from exc
+
+    ts_last = int(m15_c[-1].timestamp) if m15_c else 0
+    base_levels = Levels()
+    base_metrics = Metrics()
+    if len(h4_c) < 20 or len(h1_c) < 30 or len(m15_c) < 40:
+        return _observation_result(
+            asset=asset,
+            ts_utc=ts_last,
+            offset_minutes=tehran_offset_minutes,
+            bias="NEUTRAL",
+            killzone="NONE",
+            reason="INSUFFICIENT_CANDLES",
+            levels=base_levels,
+            metrics=base_metrics,
+            data_error=True,
+        )
+
+    try:
+        _validate_recent_gap(h4_c, tf="H4", max_gap_intervals=max_gap_intervals_h4)
+        _validate_recent_gap(h1_c, tf="H1", max_gap_intervals=max_gap_intervals_h1)
+        _validate_recent_gap(m15_c, tf="M15", max_gap_intervals=max_gap_intervals_m15)
+    except AvandraDataError as exc:
+        return _observation_result(
+            asset=asset,
+            ts_utc=ts_last,
+            offset_minutes=tehran_offset_minutes,
+            bias="NEUTRAL",
+            killzone="NONE",
+            reason=str(exc),
+            levels=base_levels,
+            metrics=base_metrics,
+            data_error=True,
+        )
+
+    ind_m15 = compute_indicator_frame(m15_c)
+    atr14 = float(ind_m15["atr14"].iloc[-1]) if not ind_m15.empty else 0.0
+    if atr14 <= 0:
+        return _observation_result(
+            asset=asset,
+            ts_utc=ts_last,
+            offset_minutes=tehran_offset_minutes,
+            bias="NEUTRAL",
+            killzone="NONE",
+            reason="ATR14_ZERO",
+            levels=base_levels,
+            metrics=base_metrics,
+            data_error=True,
+        )
+
+    if bool(require_delta):
+        if ind_m15["delta"].isna().any():
+            return _observation_result(
+                asset=asset,
+                ts_utc=ts_last,
+                offset_minutes=tehran_offset_minutes,
+                bias="NEUTRAL",
+                killzone="NONE",
+                reason="DELTA_REQUIRED_BUT_MISSING",
+                levels=base_levels,
+                metrics=Metrics(atr14=atr14),
+                data_error=True,
+            )
+
+    asia = compute_asia_liquidity_core(m15_c, offset_minutes=tehran_offset_minutes)
+    h4_zone_info = classify_h4_zone(h4_c)
+    h4_zone = str(h4_zone_info.get("zone", "EQUILIBRIUM"))
+    h4_bias = str(h4_zone_info.get("bias", "NEUTRAL"))
+    h4_midpoint = float(h4_zone_info.get("midpoint", m15_c[-1].close))
+    h4_range_high = float(h4_zone_info.get("range_high", m15_c[-1].high))
+    h4_range_low = float(h4_zone_info.get("range_low", m15_c[-1].low))
+    h4_trend_label = str(h4_zone_info.get("trend_label", "NEUTRAL"))
+    h1_trend_label = infer_trend_label(detect_swings_n5(h1_c))
+
+    if not bool(asia.get("ok")):
+        return _observation_result(
+            asset=asset,
+            ts_utc=ts_last,
+            offset_minutes=tehran_offset_minutes,
+            bias=h4_bias,
+            killzone="NONE",
+            reason=str(asia.get("reason", "ASIA_CORE_UNAVAILABLE")),
+            levels=base_levels,
+            metrics=Metrics(atr14=atr14, h4_zone=h4_zone),
+            data_error=False,
+        )
+
+    core_high = float(asia.get("core_high"))
+    core_low = float(asia.get("core_low"))
+    core_mid = float(asia.get("core_mid"))
+    asia_high = float(asia.get("asia_high"))
+    asia_low = float(asia.get("asia_low"))
+
+    ref_high = max(asia_high, core_high)
+    ref_low = min(asia_low, core_low)
+    sweep = detect_sweep(m15_c, ref_high=ref_high, ref_low=ref_low, atr14=atr14)
+
+    if not sweep.valid:
+        levels = Levels(
+            asia_core={"low": core_low, "mid": core_mid, "high": core_high},
+            asia_high=asia_high,
+            asia_low=asia_low,
+            liquidity_swept=None,
+            choch_level=None,
+            poi_zone=None,
+        )
+        return _observation_result(
+            asset=asset,
+            ts_utc=ts_last,
+            offset_minutes=tehran_offset_minutes,
+            bias=h4_bias,
+            killzone="NONE",
+            reason=sweep.reason,
+            levels=levels,
+            metrics=Metrics(atr14=atr14, sweep_eps=sweep.epsilon, h4_zone=h4_zone),
+            data_error=False,
+        )
+
+    displacement = detect_displacement(ind_m15, start_index=int(sweep.sweep_index or 0), atr14=atr14)
+    trigger_idx = displacement.trigger_index if displacement.valid else sweep.sweep_index
+    trigger_idx = int(trigger_idx if trigger_idx is not None else len(m15_c) - 1)
+    trigger_ts = int(m15_c[trigger_idx].timestamp)
+    killzone = classify_killzone(trigger_ts, offset_minutes=tehran_offset_minutes)
+    delta_flip = detect_delta_flip(ind_m15, index=displacement.trigger_index if displacement.valid else None)
+
+    side = "NONE"
+    if h4_zone == "PREMIUM":
+        side = "SELL"
+    elif h4_zone == "DISCOUNT":
+        side = "BUY"
+    else:
+        side = str(sweep.side or "NONE")
+
+    equilibrium_allowed = True
+    if h4_zone == "EQUILIBRIUM":
+        if not displacement.valid or float(displacement.vol_mult) < 2.0:
+            equilibrium_allowed = False
+
+    sweep_side_conflict = side in {"BUY", "SELL"} and side != str(sweep.side or "NONE")
+    if sweep_side_conflict:
+        side = "NONE"
+
+    poi_info = resolve_poi(h1_c, m15_c, direction=side if side in {"BUY", "SELL"} else "BUY", atr14_m15=atr14)
+    poi_zone = poi_info.get("selected")
+
+    score_ctx = score_components(
+        killzone=killzone,
+        h4_zone=h4_zone,
+        side=side,
+        displacement_valid=bool(displacement.valid),
+        displacement_vol_mult=float(displacement.vol_mult),
+        sweep_points=float(sweep.component_points) if sweep.valid else 0.0,
+        delta_flip=delta_flip,
+        mtf_confluence_points=float(poi_info.get("confluence_points", 0.0) or 0.0),
+    )
+    confidence_score = int(score_ctx["confidence"])
+    probability_pct = float(confidence_score)
+
+    status = "OBSERVATION"
+    risk_mode = "FULL"
+    if side in {"BUY", "SELL"} and sweep.valid and displacement.valid and equilibrium_allowed:
+        if confidence_score >= 90:
+            status = "SET-READY"
+            risk_mode = "FULL"
+        elif confidence_score >= 70:
+            status = "SET-READY"
+            risk_mode = "50%"
+        else:
+            status = "OBSERVATION"
+    elif not equilibrium_allowed:
+        status = "OBSERVATION"
+    else:
+        status = "OBSERVATION"
+
+    size_factor = 1.0
+    if h4_trend_label == "BULLISH" and h1_trend_label == "BEARISH" and side in {"BUY", "SELL"}:
+        status = "CONDITIONAL"
+        size_factor = 0.5
+
+    entry = None
+    if side in {"BUY", "SELL"}:
+        if poi_zone is not None:
+            entry = float(poi_zone.midpoint())
+        else:
+            entry = float(m15_c[trigger_idx].close)
+    sweep_eps = float(sweep.epsilon)
+    tick_buffer = max(1e-9, sweep_eps * 0.05)
+    sl = None
+    if side == "BUY" and sweep.sweep_low is not None:
+        sl = float(sweep.sweep_low) - sweep_eps - tick_buffer
+    elif side == "SELL" and sweep.sweep_high is not None:
+        sl = float(sweep.sweep_high) + sweep_eps + tick_buffer
+
+    tp1 = None
+    tp2 = float(h4_midpoint)
+    tp3 = None
+    if side == "BUY":
+        tp1 = float(core_high)
+        tp3 = float(h4_range_high)
+        if entry is not None and tp1 <= entry:
+            tp1 = tp2 if tp2 > entry else None
+        if entry is not None and tp2 <= entry:
+            tp2 = None
+        if entry is not None and tp3 <= entry:
+            tp3 = None
+    elif side == "SELL":
+        tp1 = float(core_low)
+        tp3 = float(h4_range_low)
+        if entry is not None and tp1 >= entry:
+            tp1 = tp2 if tp2 < entry else None
+        if entry is not None and tp2 >= entry:
+            tp2 = None
+        if entry is not None and tp3 >= entry:
+            tp3 = None
+    else:
+        tp2 = None
+
+    rr = None
+    if side == "BUY" and entry is not None and sl is not None and tp1 is not None:
+        den = float(entry - sl)
+        num = float(tp1 - entry)
+        if den > 0 and num > 0:
+            rr = num / den
+    if side == "SELL" and entry is not None and sl is not None and tp1 is not None:
+        den = float(sl - entry)
+        num = float(entry - tp1)
+        if den > 0 and num > 0:
+            rr = num / den
+
+    trap_type = f"{side}_TRAP" if side in {"BUY", "SELL"} else "NONE"
+    if status in {"OBSERVATION", "NO-TRADE"}:
+        trap_type = "NONE"
+
+    levels = Levels(
+        asia_core={"low": core_low, "mid": core_mid, "high": core_high},
+        asia_high=asia_high,
+        asia_low=asia_low,
+        liquidity_swept=sweep.liquidity_swept,
+        choch_level=float(ref_low if side == "BUY" else ref_high),
+        poi_zone=poi_zone if hasattr(poi_zone, "to_dict") else None,
+    )
+    metrics = Metrics(
+        body_ratio=float(displacement.body_ratio),
+        body_size=float(displacement.body_size),
+        atr14=float(atr14),
+        vol_mult=float(displacement.vol_mult),
+        delta_flip=str(delta_flip),
+        sweep_eps=float(sweep_eps),
+        eqh_bonus_applied=bool(sweep.eqh_bonus_applied),
+        h4_zone=h4_zone,
+    )
+
+    reason = "OK"
+    if not equilibrium_allowed:
+        reason = "EQUILIBRIUM_REQUIRES_2X_VOLUME"
+    elif not displacement.valid:
+        reason = displacement.reason
+    elif sweep_side_conflict:
+        reason = "SWEEP_DIRECTION_CONFLICT_WITH_H4_ZONE"
+    elif status == "CONDITIONAL":
+        reason = "MTF_CONFLICT_H4_BULLISH_H1_BEARISH"
+    elif status == "OBSERVATION":
+        reason = "SCORE_BELOW_SET_READY_THRESHOLD"
+
+    return AvandraResult(
+        asset=str(asset),
+        timestamp_tehran=tehran_iso(trigger_ts, offset_minutes=tehran_offset_minutes),
+        bias=h4_bias,
+        killzone=killzone,
+        trap_info=TrapInfo(
+            type=trap_type,
+            confidence_score=int(confidence_score),
+            probability_pct=float(probability_pct),
+        ),
+        levels=levels,
+        execution=Execution(
+            status=status,
+            side=side if side in {"BUY", "SELL"} else "NONE",
+            entry=entry,
+            sl=sl,
+            tp=[tp1, tp2, tp3],
+            rr=rr,
+            risk_mode=risk_mode,
+            size_factor=float(size_factor),
+        ),
+        metrics=metrics,
+        flags=Flags(data_error=False, reason=reason),
+    )

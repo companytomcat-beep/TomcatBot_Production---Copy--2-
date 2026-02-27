@@ -1,4 +1,5 @@
 import os
+import threading
 from typing import Any, Dict, List, Optional
 import yaml
 from dotenv import load_dotenv
@@ -240,6 +241,10 @@ class ExecutionConfig(BaseModel):
     # Incremental market-data mode (closed bars + rolling cache/history persistence).
     incremental_data_enabled: bool = False
     incremental_probe_bars: int = 6
+    # Max bars fetched in one incremental refresh when cache is stale.
+    incremental_backfill_max_bars: int = 80
+    # Extra safety bars added on top of detected cache gap.
+    incremental_gap_buffer_bars: int = 2
     signal_use_closed_bars_only: bool = False
     incremental_persist_history: bool = True
     incremental_cache_rows: int = 500
@@ -293,6 +298,57 @@ class BacktestConfig(BaseModel):
     multi_window_eval_months: List[int] = Field(default_factory=lambda: [1, 2, 3])
 
 
+class ITEEConfig(BaseModel):
+    enabled: bool = False
+    min_candles: int = 200
+    recommended_candles: int = 500
+    dump_json: bool = False
+    dump_path: str = "backtest/output"
+    exclude_last_candle: bool = True
+    analysis_window: int = 200
+
+
+class AvandraConfig(BaseModel):
+    enabled: bool = False
+    tehran_offset_minutes: int = 210
+    dump_json: bool = False
+    dump_path: str = "backtest/output"
+    require_delta: bool = False
+    exclude_last_candle: bool = True
+    recommended_candles: int = 500
+    max_gap_intervals_h4: int = 1
+    max_gap_intervals_h1: int = 1
+    max_gap_intervals_m15: int = 1
+
+
+class GhostSLConfig(BaseModel):
+    enabled: bool = False
+    tick_size: Optional[float] = None
+    dump_json: bool = False
+    dump_path: str = "backtest/output"
+    exclude_last_candle: bool = True
+    recommended_candles: int = 120
+
+
+class WallHunterConfig(BaseModel):
+    enabled: bool = False
+    pip_size: Optional[float] = None
+    pip_size_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    atr_mode: str = "TR"
+    top_k_liquidity: int = 10
+    pivot_range_min: float = 0.5
+    bos_buffer: float = 0.1
+    fvg_merge_gap: float = 0.2
+    displacement_body_sum_lookahead: int = 3
+    displacement_body_sum_min: float = 2.0
+    ob_body_ratio_min: float = 0.25
+    volume_gate_mult: float = 1.5
+    allow_equal_sweep: bool = False
+    dump_json: bool = False
+    dump_path: str = "backtest/output"
+    recommended_candles: int = 320
+
+
 class _ConfigModel(BaseModel):
     model_config = ConfigDict(extra='allow')  # Allow extra fields like trading_sessions, secrets
     
@@ -303,6 +359,10 @@ class _ConfigModel(BaseModel):
     execution: ExecutionConfig = ExecutionConfig()
     logging: LoggingConfig = LoggingConfig()
     backtest: BacktestConfig = BacktestConfig()
+    itee: ITEEConfig = ITEEConfig()
+    avandra: AvandraConfig = AvandraConfig()
+    ghost_sl: GhostSLConfig = GhostSLConfig()
+    wall_hunter: WallHunterConfig = WallHunterConfig()
     secrets: Dict[str, Any] = Field(default_factory=dict)  # Optional: secrets from config.yaml (MT5, Telegram, etc.)
     trading_sessions: Dict[str, Any] = Field(default_factory=dict)  # Optional: trading session overrides
 
@@ -316,7 +376,17 @@ class ConfigLoader:
             cls._instance._loaded = False
             cls._instance._data = {}
             cls._instance._path = path
+            cls._instance._resolved_path = None
+            cls._instance._mtime_ns = None
+            cls._instance._lock = threading.RLock()
         return cls._instance
+
+    @staticmethod
+    def _safe_mtime_ns(path: str) -> Optional[int]:
+        try:
+            return int(os.stat(path).st_mtime_ns)
+        except OSError:
+            return None
 
     @staticmethod
     def _merge_env_secrets(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -355,33 +425,48 @@ class ConfigLoader:
 
         return out
 
-    def load(self, path: str = None):
-        if self._loaded:
-            return self._data
-
-        p = path or self._path or os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'config.yaml')
-        try:
-            with open(p, 'r', encoding='utf-8') as f:
-                raw = yaml.safe_load(f) or {}
-
-            if not isinstance(raw, dict):
-                raise ValueError(f'Config root must be a mapping, got: {type(raw).__name__}')
-
-            raw = self._merge_env_secrets(raw)
-            cfg = _ConfigModel(**raw)
-
-            # use model_dump to be compatible with pydantic v2
+    def load(self, path: str = None, *, force_reload: bool = False):
+        if path is None and self._loaded and self._resolved_path:
+            p_raw = self._resolved_path
+        else:
+            p_raw = path or self._path or os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'config.yaml')
+        p = os.path.abspath(p_raw)
+        with self._lock:
+            if self._loaded and self._resolved_path is None and path is None and not force_reload:
+                # test/manual injection mode: keep in-memory payload when no file path was bound.
+                return self._data
+            current_mtime_ns = self._safe_mtime_ns(p)
+            same_path = bool(self._resolved_path == p)
+            if self._loaded and same_path and not force_reload:
+                # Keep cached config only when file timestamp is unchanged.
+                if current_mtime_ns is None or self._mtime_ns == current_mtime_ns:
+                    return self._data
             try:
-                self._data = cfg.model_dump()
-            except Exception:
-                self._data = cfg.dict()
-            self._loaded = True
-            return self._data
-        except (OSError, yaml.YAMLError, ValidationError, ValueError) as exc:
-            # Fail-fast: invalid config must stop runtime rather than silently degrading.
-            self._loaded = False
-            self._data = {}
-            raise RuntimeError(f'Failed to load config from {p}: {exc}') from exc
+                with open(p, 'r', encoding='utf-8') as f:
+                    raw = yaml.safe_load(f) or {}
+
+                if not isinstance(raw, dict):
+                    raise ValueError(f'Config root must be a mapping, got: {type(raw).__name__}')
+
+                raw = self._merge_env_secrets(raw)
+                cfg = _ConfigModel(**raw)
+
+                # use model_dump to be compatible with pydantic v2
+                try:
+                    self._data = cfg.model_dump()
+                except AttributeError:
+                    self._data = cfg.dict()
+                self._loaded = True
+                self._resolved_path = p
+                self._mtime_ns = current_mtime_ns
+                return self._data
+            except (OSError, yaml.YAMLError, ValidationError, ValueError) as exc:
+                # Fail-fast: invalid config must stop runtime rather than silently degrading.
+                self._loaded = False
+                self._data = {}
+                self._resolved_path = p
+                self._mtime_ns = None
+                raise RuntimeError(f'Failed to load config from {p}: {exc}') from exc
 
 
 config = ConfigLoader()
@@ -411,5 +496,9 @@ __all__ = [
     "StrategyConfig",
     "LoggingConfig",
     "BacktestConfig",
+    "ITEEConfig",
+    "AvandraConfig",
+    "GhostSLConfig",
+    "WallHunterConfig",
     "resolve_timeframes",
 ]

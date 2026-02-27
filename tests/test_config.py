@@ -1,5 +1,6 @@
 import yaml
 import pytest
+import time
 from pydantic import ValidationError
 import core.config_loader as config_loader
 
@@ -83,3 +84,30 @@ def test_risk_max_open_trades_default(tmp_path):
     loader._loaded = False
     data = loader.load(path=str(p))
     assert int(data['risk']['max_open_trades']) == 5
+
+
+def test_loader_hot_reloads_when_file_changes(tmp_path):
+    p = tmp_path / "cfg_reload.yaml"
+    raw = {
+        'mt5': {'host': '127.0.0.1'},
+        'risk': {'max_lot_cap': 1.0, 'min_stop_points': 10, 'risk_percent': 1.0},
+        'symbols': ['EURUSD'],
+        'strategy': {'atr_window': 14, 'swing_window': 5, 'session_times': {}, 'score_threshold': 70},
+    }
+    write_yaml(str(p), raw)
+
+    loader = config_loader.ConfigLoader()
+    loader._loaded = False
+    loader._resolved_path = None
+    loader._mtime_ns = None
+
+    first = loader.load(path=str(p))
+    assert int(first['strategy']['score_threshold']) == 70
+
+    # Ensure filesystem timestamp and content change.
+    time.sleep(0.02)
+    raw['strategy']['score_threshold'] = 55
+    write_yaml(str(p), raw)
+
+    second = loader.load(path=str(p))
+    assert int(second['strategy']['score_threshold']) == 55

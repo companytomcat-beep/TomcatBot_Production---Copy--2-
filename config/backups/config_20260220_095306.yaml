@@ -116,6 +116,30 @@ strategy:
   news_filter_fail_mode: ALLOW
   news_filter_window_minutes: 30
   backtest_disable_news_filter: true
+strategy_blueprint:
+  enabled: false
+  shadow_mode: true
+  dump_json: true
+  dump_path: backtest/output
+  min_size_factor: 0.25
+  mode: conservative
+modules:
+  itee:
+    enabled: false
+  avandra:
+    enabled: false
+  ghost_sl:
+    enabled: false
+  wall_hunter:
+    enabled: false
+itee:
+  enabled: false
+  min_candles: 200
+  recommended_candles: 500
+  dump_json: false
+  dump_path: backtest/output
+  exclude_last_candle: true
+  analysis_window: 200
 ai:
   dxy_bias_enabled: false
   dxy_bias_strength: 5.0

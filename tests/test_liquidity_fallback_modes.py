@@ -145,13 +145,14 @@ def test_liquidity_fallback_mode_conservative_blocks_without_confirmation(monkey
     assert sigs == []
     assert int(diag.get("liquidity_fallback_used_count", 0)) == 0
     reasons = diag.get("liquidity_fallback_reasons", {}) or {}
-    assert int(reasons.get("CONSERVATIVE_BLOCKED_NO_CONFIRMATION_BUY", 0)) >= 1
+    assert int(reasons.get("CONSERVATIVE_NO_FABRICATED_LEVELS_BUY", 0)) >= 1
 
 
-def test_liquidity_fallback_mode_conservative_allows_with_confirmation(monkeypatch):
+def test_liquidity_fallback_mode_conservative_never_fabricates_levels(monkeypatch):
     _patch_common(monkeypatch, conservative_confirm=True)
     sigs, diag = _run("CONSERVATIVE")
-    assert sigs, "CONSERVATIVE should allow fallback when confirmations exist"
-    assert int(diag.get("liquidity_fallback_used_count", 0)) > 0
+    assert sigs == []
+    assert int(diag.get("liquidity_fallback_used_count", 0)) == 0
+    assert int(diag.get("liquidity_fallback_blocked_count", 0)) >= 1
     reasons = diag.get("liquidity_fallback_reasons", {}) or {}
-    assert int(reasons.get("CONSERVATIVE_BUY_APPLIED", 0)) >= 1
+    assert int(reasons.get("CONSERVATIVE_NO_FABRICATED_LEVELS_BUY", 0)) >= 1

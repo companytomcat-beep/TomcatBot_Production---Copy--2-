@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from core.avandra_v9.engine import analyze_avandra
+from core.avandra_v9.models import POIZone
+from core.avandra_v9.trap_engine import SweepResult
+
+
+TEHRAN = timezone(timedelta(minutes=210))
+
+
+def _ts_tehran(y: int, m: int, d: int, hh: int, mm: int) -> int:
+    local = datetime(y, m, d, hh, mm, tzinfo=TEHRAN)
+    return int(local.astimezone(timezone.utc).timestamp())
+
+
+def _build_h4_fixture() -> list[dict]:
+    # Monotonic range: low=1.0700, high=1.0900 => midpoint=1.0800
+    out = []
+    base_ts = _ts_tehran(2026, 2, 22, 0, 0)
+    for i in range(20):
+        low = 1.0700 + (0.0005 * i)
+        high = low + 0.0020
+        close = low + 0.0012
+        if i == 19:
+            close = 1.0860
+            high = 1.0900
+            low = 1.0700
+        out.append(
+            {
+                "timestamp": base_ts + i * 14400,
+                "open": low + 0.0006,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": 100 + i,
+                "delta": None,
+            }
+        )
+    return out
+
+
+def _build_h1_fixture() -> list[dict]:
+    out = []
+    base_ts = _ts_tehran(2026, 2, 25, 0, 0)
+    for i in range(30):
+        o = 1.0830 + (0.00003 * i)
+        out.append(
+            {
+                "timestamp": base_ts + i * 3600,
+                "open": o,
+                "high": o + 0.0005,
+                "low": o - 0.0004,
+                "close": o + 0.0001,
+                "volume": 80 + i,
+                "delta": None,
+            }
+        )
+    return out
+
+
+def _build_m15_fixture() -> list[dict]:
+    out = []
+    base_ts = _ts_tehran(2026, 2, 26, 3, 30)
+
+    asia_closes = [
+        1.08450,
+        1.08458,
+        1.08498,
+        1.08505,
+        1.08512,
+        1.08520,
+        1.085410526,
+        1.08560,
+    ]
+
+    for i in range(60):
+        ts = base_ts + i * 900
+        if i < len(asia_closes):
+            c = asia_closes[i]
+            o = c - 0.00004
+            h = c + 0.00009 + (i * 0.00001)
+            l = c - 0.00009 - (i * 0.00001)
+            v = 100 + i
+            d = 100.0 + i
+        else:
+            c = 1.08510 + ((i % 5) * 0.00003)
+            o = c - 0.00002
+            h = c + 0.00022 + ((i % 3) * 0.00001)
+            l = c - 0.00022 - ((i % 4) * 0.00001)
+            v = 105 + (i % 7)
+            d = 120.0 + (i % 15)
+
+        # Sweep candle at 16:30 Tehran (index 52)
+        if i == 52:
+            o = 1.08570
+            h = 1.08650
+            l = 1.08490
+            c = 1.08520
+            v = 130.0
+            d = 800.0
+        # Trigger candle at 16:45 Tehran (index 53)
+        if i == 53:
+            o = 1.08520
+            h = 1.08540
+            l = 1.08390
+            c = 1.08400
+            v = 300.0
+            d = -1200.0
+
+        out.append(
+            {
+                "timestamp": ts,
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": v,
+                "delta": d,
+            }
+        )
+    return out
+
+
+def test_avandra_golden_fixture_score_and_levels(monkeypatch):
+    h4 = _build_h4_fixture()
+    h1 = _build_h1_fixture()
+    m15 = _build_m15_fixture()
+
+    # Keep fixture deterministic for SCORING target=95.
+    def _stub_resolve_poi(*_args, **_kwargs):
+        zone = POIZone(top=1.0850, bottom=1.0846, tf="M15", kind="OB_FVG", direction="SELL")
+        return {
+            "selected": zone,
+            "h1_zone": zone,
+            "m15_zone": zone,
+            "confluence": True,
+            "confluence_points": 5.0,
+        }
+
+    def _stub_asia_core(*_args, **_kwargs):
+        return {
+            "ok": True,
+            "day_tehran": "2026-02-26",
+            "count": 22,
+            "core_high": 1.0854,
+            "core_low": 1.0846,
+            "core_mid": 1.0850,
+            "asia_high": 1.0858,
+            "asia_low": 1.0842,
+        }
+
+    def _stub_sweep(*_args, **_kwargs):
+        return SweepResult(
+            valid=True,
+            side="SELL",
+            sweep_index=52,
+            liquidity_swept=1.0865,
+            sweep_high=1.0865,
+            sweep_low=1.0849,
+            reference_high=1.0858,
+            reference_low=1.0842,
+            epsilon=0.00007,
+            eqh_bonus_applied=False,
+            component_points=20.0,
+            reason="SWEEP_ABOVE_RECLAIM_FAIL",
+        )
+
+    monkeypatch.setattr("core.avandra_v9.engine.resolve_poi", _stub_resolve_poi)
+    monkeypatch.setattr("core.avandra_v9.engine.compute_asia_liquidity_core", _stub_asia_core)
+    monkeypatch.setattr("core.avandra_v9.engine.detect_sweep", _stub_sweep)
+
+    res = analyze_avandra("EURUSD", h4, h1, m15, exclude_last_candle=False)
+    data = res.to_dict()
+
+    assert data["trap_info"]["confidence_score"] == 95
+    assert data["execution"]["status"] == "SET-READY"
+    assert data["execution"]["side"] == "SELL"
+    assert abs(float(data["levels"]["asia_core"]["high"]) - 1.0854) < 1e-9
+    assert abs(float(data["levels"]["asia_core"]["low"]) - 1.0846) < 1e-9
+    # TP2 must be H4 midpoint.
+    assert abs(float(data["execution"]["tp"][1]) - 1.0800) < 1e-9
+    # For SELL: SL must stay above sweep high + epsilon.
+    sweep_high = 1.08650
+    eps = float(data["metrics"]["sweep_eps"])
+    assert float(data["execution"]["sl"]) > (sweep_high + eps)

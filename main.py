@@ -55,6 +55,18 @@ from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception, snapshot_exception_counters
 from core.runtime_control import read_control_state, write_control_state
+from core.itee.integration import fetch_engine_frames as fetch_itee_engine_frames
+from core.itee.integration import is_enabled as is_itee_enabled
+from core.itee.integration import run_itee_observer
+from core.avandra_v9.integration import fetch_engine_frames as fetch_avandra_engine_frames
+from core.avandra_v9.integration import is_enabled as is_avandra_enabled
+from core.avandra_v9.integration import run_avandra_observer
+from core.sl_finder_ghost.integration import fetch_engine_frames as fetch_ghost_engine_frames
+from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
+from core.sl_finder_ghost.integration import run_ghost_observer
+from core.wall_hunter.integration import fetch_engine_frames as fetch_wall_hunter_engine_frames
+from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
+from core.wall_hunter.integration import run_wall_hunter_observer
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
 from ai_engine.volatility_analyzer import analyze_volatility
@@ -81,6 +93,8 @@ _last_management_tf_logged: Optional[str] = None
 _last_control_enabled: Optional[bool] = None
 _last_control_mode: Optional[str] = None
 _last_control_log_at: Optional[datetime] = None
+_last_trade_mgr_log_at: Optional[datetime] = None
+_last_trade_mgr_count: Optional[int] = None
 _stop_event = threading.Event()
 _active_trades_lock = threading.RLock()
 _active_trades_stats: Dict[str, int] = {
@@ -752,6 +766,23 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             signal_log_level = level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG)
             if signal_log_enabled:
                 install_signal_console_coloring()
+            itee_enabled = bool(is_itee_enabled(cfg_local))
+            itee_recommended_candles = max(30, int((cfg_local.get("itee", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 500)))
+            avandra_enabled = bool(is_avandra_enabled(cfg_local))
+            avandra_recommended_candles = max(
+                40,
+                int((cfg_local.get("avandra", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 500)),
+            )
+            ghost_enabled = bool(is_ghost_enabled(cfg_local))
+            ghost_recommended_candles = max(
+                20,
+                int((cfg_local.get("ghost_sl", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 120)),
+            )
+            wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg_local))
+            wall_hunter_recommended_candles = max(
+                300,
+                int((cfg_local.get("wall_hunter", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 320)),
+            )
         except Exception:
             record_exception(
                 "main.run_cycle",
@@ -772,6 +803,14 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dedup_bucket_atr_mult = 0.25
             signal_log_enabled = False
             signal_log_level = logging.DEBUG
+            itee_enabled = False
+            itee_recommended_candles = 500
+            avandra_enabled = False
+            avandra_recommended_candles = 500
+            ghost_enabled = False
+            ghost_recommended_candles = 120
+            wall_hunter_enabled = False
+            wall_hunter_recommended_candles = 320
 
         if control_mode == "shadow":
             if not dry_mode:
@@ -874,6 +913,102 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     'df_confirm': df_confirm,
                 }
                 _ = pipeline_frames
+                if itee_enabled:
+                    try:
+                        itee_frames = fetch_itee_engine_frames(
+                            engine_obj,
+                            symbol,
+                            count=itee_recommended_candles,
+                        )
+                        run_itee_observer(
+                            symbol=symbol,
+                            d1_df=itee_frames.get("D1"),
+                            h4_df=itee_frames.get("H4"),
+                            h1_df=itee_frames.get("H1"),
+                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            logger=logging.getLogger(__name__),
+                        )
+                    except Exception:
+                        record_exception(
+                            "main.run_cycle",
+                            operation="itee_observer",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=primary_tf,
+                            recoverable=True,
+                        )
+
+                if avandra_enabled:
+                    try:
+                        av_frames = fetch_avandra_engine_frames(
+                            engine_obj,
+                            symbol,
+                            count=avandra_recommended_candles,
+                        )
+                        run_avandra_observer(
+                            symbol=symbol,
+                            h4_df=av_frames.get("H4"),
+                            h1_df=av_frames.get("H1"),
+                            m15_df=av_frames.get("M15"),
+                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            logger=logging.getLogger(__name__),
+                        )
+                    except Exception:
+                        record_exception(
+                            "main.run_cycle",
+                            operation="avandra_observer",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=primary_tf,
+                            recoverable=True,
+                        )
+
+                if ghost_enabled:
+                    try:
+                        ghost_frames = fetch_ghost_engine_frames(
+                            engine_obj,
+                            symbol,
+                            count=ghost_recommended_candles,
+                        )
+                        run_ghost_observer(
+                            symbol=symbol,
+                            h4_df=ghost_frames.get("H4"),
+                            h1_df=ghost_frames.get("H1"),
+                            m15_df=ghost_frames.get("M15"),
+                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            logger=logging.getLogger(__name__),
+                        )
+                    except Exception:
+                        record_exception(
+                            "main.run_cycle",
+                            operation="ghost_observer",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=primary_tf,
+                            recoverable=True,
+                        )
+                if wall_hunter_enabled:
+                    try:
+                        wall_frames = fetch_wall_hunter_engine_frames(
+                            engine_obj,
+                            symbol,
+                            count=wall_hunter_recommended_candles,
+                        )
+                        run_wall_hunter_observer(
+                            symbol=symbol,
+                            h4_df=wall_frames.get("H4"),
+                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            logger=logging.getLogger(__name__),
+                        )
+                    except Exception:
+                        record_exception(
+                            "main.run_cycle",
+                            operation="wall_hunter_observer",
+                            logger=logging.getLogger(__name__),
+                            symbol=symbol,
+                            timeframe=primary_tf,
+                            recoverable=True,
+                        )
 
                 if df_entry is not None and len(df_entry) > 0:
                     df = df_entry
@@ -1970,14 +2105,29 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
     """Manage active trade positions: check Take Profit, trailing Stop Loss, partial TP."""
     try:
-        global _last_management_tf_logged
+        global _last_management_tf_logged, _last_trade_mgr_log_at, _last_trade_mgr_count
         active_snapshot = _active_trades_snapshot()
         if len(active_snapshot) == 0:
             if verbose:
                 logging.debug('[TRADE_MGR] No active trades')
             return
-        
-        logging.info('[TRADE_MGR] Managing %d active trade(s)', len(active_snapshot))
+
+        now_utc = datetime.now(timezone.utc)
+        current_count = int(len(active_snapshot))
+        should_log_info = False
+        if _last_trade_mgr_count is None or _last_trade_mgr_count != current_count:
+            should_log_info = True
+        elif _last_trade_mgr_log_at is None:
+            should_log_info = True
+        elif (now_utc - _last_trade_mgr_log_at).total_seconds() >= 60.0:
+            should_log_info = True
+
+        if should_log_info:
+            logging.info('[TRADE_MGR] Managing %d active trade(s)', current_count)
+            _last_trade_mgr_log_at = now_utc
+        else:
+            logging.debug('[TRADE_MGR] Managing %d active trade(s)', current_count)
+        _last_trade_mgr_count = current_count
         from execution_layer.trade_guardian import manage_open_positions
         
         cfg = config_loader.config.load() or {}

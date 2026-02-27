@@ -812,21 +812,6 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 fallback_diag.get('liquidity_fallback_blocked_count', 0)
             ) + 1
 
-    def _allow_conservative_fallback(side: str) -> bool:
-        side_norm = str(side or '').strip().upper()
-        target_state = 'bullish' if side_norm == 'BUY' else 'bearish'
-        if str(struct.get('state', '')).lower() != target_state:
-            return False
-        has_inducement = bool(inducements) if bool(inducement_scoring_enabled) else True
-        if bool(fvg_confluence_enabled):
-            if side_norm == 'BUY':
-                has_directional_fvg = any(str(f.get('type', '')).lower() == 'bullish' for f in fvg)
-            else:
-                has_directional_fvg = any(str(f.get('type', '')).lower() == 'bearish' for f in fvg)
-        else:
-            has_directional_fvg = True
-        return bool(has_inducement and has_directional_fvg)
-
     def _compute_context(
         side: str,
         technical_score: float,
@@ -1159,16 +1144,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                 logging.info('[%s] [SCAN] No EQLs found and fallback_mode=OFF; blocking BUY fallback', symbol)
         else:  # CONSERVATIVE
             if not buy_level_candidates:
-                if _allow_conservative_fallback('BUY'):
-                    buy_level_candidates = list(fallback)
-                    _bump_fallback_reason('CONSERVATIVE_BUY_APPLIED', blocked=False)
-                    fallback_diag['liquidity_fallback_used_count'] = int(
-                        fallback_diag.get('liquidity_fallback_used_count', 0)
-                    ) + int(len(fallback))
-                    logging.info('[%s] [SCAN] No EQLs found; conservative fallback accepted for BUY (%d candidates)', symbol, len(fallback))
-                else:
-                    _bump_fallback_reason('CONSERVATIVE_BLOCKED_NO_CONFIRMATION_BUY', blocked=True)
-                    logging.info('[%s] [SCAN] No EQLs found; conservative fallback blocked for BUY (missing confirmations)', symbol)
+                _bump_fallback_reason('CONSERVATIVE_NO_FABRICATED_LEVELS_BUY', blocked=True)
+                logging.info('[%s] [SCAN] No EQLs found; conservative mode blocks fabricated BUY levels', symbol)
 
     sweep_tol = 0.0
     try:
@@ -1638,16 +1615,8 @@ def generate_signals(symbol: str, df: pd.DataFrame) -> List[Signal]:
                     logging.info('[%s] [SCAN] No EQHs found and fallback_mode=OFF; blocking SELL fallback', symbol)
             else:  # CONSERVATIVE
                 if not sell_level_candidates:
-                    if _allow_conservative_fallback('SELL'):
-                        sell_level_candidates = list(sell_fallback_levels)
-                        _bump_fallback_reason('CONSERVATIVE_SELL_APPLIED', blocked=False)
-                        fallback_diag['liquidity_fallback_used_count'] = int(
-                            fallback_diag.get('liquidity_fallback_used_count', 0)
-                        ) + int(len(sell_fallback_levels))
-                        logging.info('[%s] [SCAN] No EQHs found; conservative fallback accepted for SELL (%d candidates)', symbol, len(sell_fallback_levels))
-                    else:
-                        _bump_fallback_reason('CONSERVATIVE_BLOCKED_NO_CONFIRMATION_SELL', blocked=True)
-                        logging.info('[%s] [SCAN] No EQHs found; conservative fallback blocked for SELL (missing confirmations)', symbol)
+                    _bump_fallback_reason('CONSERVATIVE_NO_FABRICATED_LEVELS_SELL', blocked=True)
+                    logging.info('[%s] [SCAN] No EQHs found; conservative mode blocks fabricated SELL levels', symbol)
 
             sell_scan = collect_sweep_candidates(
                 df,

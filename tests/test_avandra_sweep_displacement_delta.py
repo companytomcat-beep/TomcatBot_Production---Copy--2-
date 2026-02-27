@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+import pandas as pd
+
+from core.avandra_v9.models import Candle
+from core.avandra_v9.trap_engine import (
+    detect_delta_flip,
+    detect_displacement,
+    detect_sweep,
+)
+
+
+def test_sweep_displacement_and_delta_flip_rules():
+    candles = [
+        Candle(1, 99.8, 100.50, 99.4, 100.1, 100.0, 10.0),
+        Candle(2, 99.7, 100.53, 99.3, 100.0, 101.0, 11.0),
+        Candle(3, 99.6, 100.20, 99.2, 99.8, 98.0, 9.0),
+        Candle(4, 100.2, 101.20, 99.0, 99.9, 150.0, -15.0),
+    ]
+    sw = detect_sweep(candles, ref_high=100.0, ref_low=98.0, atr14=1.0)
+    assert sw.valid is True
+    assert sw.side == "SELL"
+    assert sw.eqh_bonus_applied is True
+    assert abs(float(sw.component_points) - 24.0) < 1e-12
+
+    frame = pd.DataFrame(
+        {
+            "open": [100.0, 100.0],
+            "high": [101.0, 102.0],
+            "low": [99.0, 99.9],
+            "close": [99.8, 101.5],
+            "vol_mult": [1.0, 1.8],
+        }
+    )
+    disp = detect_displacement(frame, start_index=1, atr14=1.0)
+    assert disp.valid is True
+    assert disp.trigger_index == 1
+    assert disp.body_ratio >= 0.60
+
+    dframe = pd.DataFrame({"delta": [800.0, -1200.0], "std_delta20": [500.0, 500.0]})
+    assert detect_delta_flip(dframe, index=1) == "CONFIRMED"
+

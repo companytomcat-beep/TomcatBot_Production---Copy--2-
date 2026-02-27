@@ -87,6 +87,58 @@ def _verify_position_row_after_fill(
     return len(reasons) == 0, reasons
 
 
+def compute_incremental_fetch_count(
+    *,
+    req_count: int,
+    probe_bars: int,
+    tf_seconds: int,
+    cache_max_time: Optional[pd.Timestamp],
+    now_utc: Optional[pd.Timestamp] = None,
+    backfill_max_bars: int = 80,
+    gap_buffer_bars: int = 2,
+) -> int:
+    """Compute bounded incremental fetch size.
+
+    Behavior:
+    - No cache or invalid cache timestamp -> full warmup fetch (`req_count + 2`)
+    - Healthy cache -> probe-sized fetch
+    - Stale cache -> bounded backfill based on missing bar count
+    """
+    req = max(10, int(req_count or 100))
+    probe = max(3, int(probe_bars or 6))
+    full_fetch = max(req + 2, probe)
+
+    if cache_max_time is None:
+        return full_fetch
+    if int(tf_seconds or 0) <= 0:
+        return full_fetch
+
+    try:
+        cache_t = pd.to_datetime(cache_max_time, utc=True, errors="coerce")
+    except Exception:
+        cache_t = pd.NaT
+    if pd.isna(cache_t):
+        return full_fetch
+
+    now_ts = now_utc if now_utc is not None else pd.Timestamp.now(tz="UTC")
+    try:
+        now_ts = pd.to_datetime(now_ts, utc=True, errors="coerce")
+    except Exception:
+        now_ts = pd.Timestamp.now(tz="UTC")
+    if pd.isna(now_ts) or now_ts <= cache_t:
+        return probe
+
+    stale_seconds = max(0.0, float((now_ts - cache_t).total_seconds()))
+    missed_bars = int(stale_seconds // max(1, int(tf_seconds)))
+    if missed_bars <= 0:
+        return probe
+
+    cap = max(probe, min(int(backfill_max_bars or 80), full_fetch))
+    gap_extra = max(0, int(gap_buffer_bars or 0))
+    wanted = probe + missed_bars + gap_extra
+    return int(min(cap, max(probe, wanted)))
+
+
 class MetaTraderEngine:
     """Engine to fetch and persist market data from MetaTrader 5.
 
@@ -174,6 +226,8 @@ class MetaTraderEngine:
         # Incremental data controls (safe defaults preserve legacy behavior unless enabled).
         self.incremental_data_enabled = False
         self.incremental_probe_bars = 6
+        self.incremental_backfill_max_bars = 80
+        self.incremental_gap_buffer_bars = 2
         self.incremental_closed_bars_only = False
         self.incremental_persist_history = True
         self.incremental_cache_rows = 500
@@ -185,6 +239,8 @@ class MetaTraderEngine:
             execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
             self.incremental_data_enabled = bool(execution_cfg.get("incremental_data_enabled", False))
             self.incremental_probe_bars = max(3, int(execution_cfg.get("incremental_probe_bars", 6)))
+            self.incremental_backfill_max_bars = max(10, int(execution_cfg.get("incremental_backfill_max_bars", 80)))
+            self.incremental_gap_buffer_bars = max(0, int(execution_cfg.get("incremental_gap_buffer_bars", 2)))
             self.incremental_closed_bars_only = bool(execution_cfg.get("signal_use_closed_bars_only", False))
             self.incremental_persist_history = bool(execution_cfg.get("incremental_persist_history", True))
             self.incremental_cache_rows = max(100, int(execution_cfg.get("incremental_cache_rows", 500)))
@@ -193,6 +249,8 @@ class MetaTraderEngine:
         except Exception:
             self.incremental_data_enabled = False
             self.incremental_probe_bars = 6
+            self.incremental_backfill_max_bars = 80
+            self.incremental_gap_buffer_bars = 2
             self.incremental_closed_bars_only = False
             self.incremental_persist_history = True
             self.incremental_cache_rows = 500
@@ -575,7 +633,29 @@ class MetaTraderEngine:
 
         cache_df = self.get_cached(symbol, str(tf_name))
         probe = max(3, int(self.incremental_probe_bars))
-        fetch_count = max(req_count + 2, probe)
+        cache_max_t = None
+        if cache_df is not None and not cache_df.empty and "time" in cache_df.columns:
+            try:
+                cache_max_t = pd.to_datetime(cache_df["time"].max(), utc=True, errors="coerce")
+            except Exception:
+                cache_max_t = None
+        fetch_count = compute_incremental_fetch_count(
+            req_count=req_count,
+            probe_bars=probe,
+            tf_seconds=self._timeframe_seconds(tf_name),
+            cache_max_time=cache_max_t,
+            backfill_max_bars=self.incremental_backfill_max_bars,
+            gap_buffer_bars=self.incremental_gap_buffer_bars,
+        )
+        if fetch_count > probe:
+            logging.debug(
+                "incremental fetch backfill %s %s: probe=%s fetch_count=%s req_count=%s",
+                symbol,
+                str(tf_name),
+                probe,
+                fetch_count,
+                req_count,
+            )
         rates = self._fetch_rates_once(symbol, tf_const, fetch_count, tf_name)
         recent_df = self._normalize_rates_frame(rates)
         if close_only:

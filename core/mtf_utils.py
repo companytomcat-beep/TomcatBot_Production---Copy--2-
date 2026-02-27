@@ -12,6 +12,7 @@ from analytic_layers.liquidity_finder import find_equal_levels
 from analytic_layers.structure_analyzer import identify_swings
 from core import config_loader
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
+from core.exception_hygiene import record_exception
 from signal_layers.sweep_detector import check_liquidity_sweep
 
 
@@ -136,8 +137,17 @@ def _load_symbol_df(
                 if req is not None and len(out_df) > req:
                     out_df = out_df.tail(req).reset_index(drop=True)
                 return out_df
-    except Exception:
-        pass
+    except Exception as exc:
+        record_exception(
+            "core.mtf_utils._load_symbol_df",
+            operation="engine_fetch_symbol_df",
+            logger=logging.getLogger(__name__),
+            symbol=symbol,
+            timeframe=tf,
+            recoverable=True,
+            extra={"count_required": req, "closed_only": bool(closed_only)},
+            exc=exc,
+        )
 
     try:
         csv_path = os.path.join(base_dir, "data_history", f"{symbol}_{tf}.csv")
@@ -147,8 +157,17 @@ def _load_symbol_df(
             if req is not None and len(out_df) > req:
                 out_df = out_df.tail(req).reset_index(drop=True)
             return out_df
-    except Exception:
-        pass
+    except Exception as exc:
+        record_exception(
+            "core.mtf_utils._load_symbol_df",
+            operation="csv_fallback_fetch",
+            logger=logging.getLogger(__name__),
+            symbol=symbol,
+            timeframe=tf,
+            recoverable=True,
+            extra={"base_dir": base_dir},
+            exc=exc,
+        )
     return pd.DataFrame()
 
 

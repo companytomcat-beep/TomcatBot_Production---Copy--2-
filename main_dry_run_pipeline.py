@@ -11,12 +11,29 @@ from datetime import datetime, timezone
 
 from core import config_loader
 from core.mt5_manager import init_engine
-from core.order_validation import validate_levels, validate_rr_floor
+from core.order_validation import (
+    resolve_max_spread_points,
+    spread_price_to_points,
+    validate_levels,
+    validate_rr_floor,
+)
 from core.position_sizing import compute_volume
 from core.signal_dedup import apply_signal_dedup, atr_from_frame
 from core.portfolio_risk import evaluate_portfolio_risk
 from core.regime_gate import evaluate_regime_gate
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
+from core.itee.integration import fetch_engine_frames as fetch_itee_engine_frames
+from core.itee.integration import is_enabled as is_itee_enabled
+from core.itee.integration import run_itee_observer
+from core.avandra_v9.integration import fetch_engine_frames as fetch_avandra_engine_frames
+from core.avandra_v9.integration import is_enabled as is_avandra_enabled
+from core.avandra_v9.integration import run_avandra_observer
+from core.sl_finder_ghost.integration import fetch_engine_frames as fetch_ghost_engine_frames
+from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
+from core.sl_finder_ghost.integration import run_ghost_observer
+from core.wall_hunter.integration import fetch_engine_frames as fetch_wall_hunter_engine_frames
+from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
+from core.wall_hunter.integration import run_wall_hunter_observer
 from execution_layer.dry_order_executor import execute_dry_order
 from signal_layers.signal_generator import generate_signals
 from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
@@ -62,6 +79,23 @@ def main():
     signal_log_level = level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG)
     if signal_log_enabled:
         install_signal_console_coloring()
+    itee_enabled = bool(is_itee_enabled(cfg))
+    itee_recommended_candles = max(30, int((cfg.get("itee", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 500)))
+    avandra_enabled = bool(is_avandra_enabled(cfg))
+    avandra_recommended_candles = max(
+        40,
+        int((cfg.get("avandra", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 500)),
+    )
+    ghost_enabled = bool(is_ghost_enabled(cfg))
+    ghost_recommended_candles = max(
+        20,
+        int((cfg.get("ghost_sl", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 120)),
+    )
+    wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg))
+    wall_hunter_recommended_candles = max(
+        300,
+        int((cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 320)),
+    )
 
     for symbol in symbols:
         try:
@@ -75,6 +109,72 @@ def main():
                 'df_confirm': df_confirm,
             }
             _ = pipeline_frames
+            if itee_enabled:
+                try:
+                    itee_frames = fetch_itee_engine_frames(
+                        engine,
+                        symbol,
+                        count=itee_recommended_candles,
+                    )
+                    run_itee_observer(
+                        symbol=symbol,
+                        d1_df=itee_frames.get("D1"),
+                        h4_df=itee_frames.get("H4"),
+                        h1_df=itee_frames.get("H1"),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+                except Exception:
+                    logging.exception('[ITEE] dry-run observer failed for %s', symbol)
+            if avandra_enabled:
+                try:
+                    av_frames = fetch_avandra_engine_frames(
+                        engine,
+                        symbol,
+                        count=avandra_recommended_candles,
+                    )
+                    run_avandra_observer(
+                        symbol=symbol,
+                        h4_df=av_frames.get("H4"),
+                        h1_df=av_frames.get("H1"),
+                        m15_df=av_frames.get("M15"),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+                except Exception:
+                    logging.exception('[AVANDRA] dry-run observer failed for %s', symbol)
+            if ghost_enabled:
+                try:
+                    ghost_frames = fetch_ghost_engine_frames(
+                        engine,
+                        symbol,
+                        count=ghost_recommended_candles,
+                    )
+                    run_ghost_observer(
+                        symbol=symbol,
+                        h4_df=ghost_frames.get("H4"),
+                        h1_df=ghost_frames.get("H1"),
+                        m15_df=ghost_frames.get("M15"),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+                except Exception:
+                    logging.exception('[GHOST] dry-run observer failed for %s', symbol)
+            if wall_hunter_enabled:
+                try:
+                    wall_frames = fetch_wall_hunter_engine_frames(
+                        engine,
+                        symbol,
+                        count=wall_hunter_recommended_candles,
+                    )
+                    run_wall_hunter_observer(
+                        symbol=symbol,
+                        h4_df=wall_frames.get("H4"),
+                        cfg=cfg if isinstance(cfg, dict) else {},
+                        logger=logging.getLogger(__name__),
+                    )
+                except Exception:
+                    logging.exception('[WALL_HUNTER] dry-run observer failed for %s', symbol)
             if df_entry is None or df_entry.empty:
                 logging.info('No data for %s; skipping', symbol)
                 continue
@@ -148,20 +248,35 @@ def main():
                             info = engine.get_symbol_info(getattr(s, 'symbol')) or {}
                     except Exception:
                         info = {}
+                    risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
                     tick_size = info.get('tick_size') or info.get('point')
                     point = info.get('point')
                     try:
-                        min_stop_points = int((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('min_stop_points', 10))
+                        min_stop_points = int(risk_cfg.get('min_stop_points', 10))
                     except Exception:
                         min_stop_points = 10
                     try:
-                        max_spread_cfg = float((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('max_spread', 0.0))
+                        max_spread_cfg = float(risk_cfg.get('max_spread', 0.0))
                     except Exception:
                         max_spread_cfg = 0.0
                     try:
-                        min_sl_spread_ratio_cfg = float((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('min_sl_spread_ratio', 0.0))
+                        min_sl_spread_ratio_cfg = float(risk_cfg.get('min_sl_spread_ratio', 0.0))
                     except Exception:
                         min_sl_spread_ratio_cfg = 0.0
+                    spread_price = info.get('spread_price')
+                    spread_points = info.get('spread_points')
+                    if spread_points is None:
+                        spread_points = spread_price_to_points(
+                            spread_price,
+                            point=point,
+                            tick_size=tick_size,
+                        )
+                    max_spread_points_cfg = resolve_max_spread_points(
+                        str(getattr(s, 'symbol', symbol)),
+                        risk_cfg,
+                        point=point,
+                        tick_size=tick_size,
+                    )
                     try:
                         cfg_min_stop_price = (float(point) * float(min_stop_points)) if point is not None else None
                     except Exception:
@@ -182,11 +297,13 @@ def main():
                         entry_price=entry_price,
                         sl=sl_val,
                         tp=tp_val,
-                        spread=info.get('spread_price'),
+                        spread=spread_price,
+                        spread_points=spread_points,
                         tick_size=tick_size,
                         min_stop_distance=min_stop_distance,
                         freeze_level=freeze_level_price,
-                        max_spread=max_spread_cfg if max_spread_cfg > 0 else None,
+                        max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                        max_spread_points=max_spread_points_cfg,
                         min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
                     )
                     if not lv_ok:
