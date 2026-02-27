@@ -23,7 +23,12 @@ from datetime import datetime, timezone
 from core.database_manager import DatabaseManager
 from utils import NullEngine, NullDatabase
 from core import config_loader
-from core.mtf_utils import load_symbol_mtf_data, filter_signals_by_trend
+from core.mtf_utils import (
+    compute_unified_timeframe_requirements,
+    filter_signals_by_trend,
+    load_symbol_mtf_data,
+    prefetch_symbol_timeframes,
+)
 from core.order_validation import (
     MODIFY_REJECTED_AFTER_FILL,
     SPREAD_FLOOR_ADJUSTED,
@@ -55,16 +60,12 @@ from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception, snapshot_exception_counters
 from core.runtime_control import read_control_state, write_control_state
-from core.itee.integration import fetch_engine_frames as fetch_itee_engine_frames
 from core.itee.integration import is_enabled as is_itee_enabled
 from core.itee.integration import run_itee_observer
-from core.avandra_v9.integration import fetch_engine_frames as fetch_avandra_engine_frames
 from core.avandra_v9.integration import is_enabled as is_avandra_enabled
 from core.avandra_v9.integration import run_avandra_observer
-from core.sl_finder_ghost.integration import fetch_engine_frames as fetch_ghost_engine_frames
 from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
 from core.sl_finder_ghost.integration import run_ghost_observer
-from core.wall_hunter.integration import fetch_engine_frames as fetch_wall_hunter_engine_frames
 from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
 from core.wall_hunter.integration import run_wall_hunter_observer
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
@@ -753,6 +754,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dry_mode = bool(exec_cfg.get('dry_run_orders', False))
             enforce_data_freshness = bool(exec_cfg.get('enforce_data_freshness', True))
             signal_use_closed_bars_only = bool(exec_cfg.get('signal_use_closed_bars_only', False))
+            incremental_enabled = bool(exec_cfg.get("incremental_data_enabled", False))
             risk_percent_cfg = _resolve_risk_percent(cfg_local)
             max_open_trades = _resolve_max_open_trades(cfg_local)
             scan_tf = _resolve_scan_timeframe(cfg_local)
@@ -783,6 +785,9 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 300,
                 int((cfg_local.get("wall_hunter", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 320)),
             )
+            unified_tf_requirements = compute_unified_timeframe_requirements(
+                cfg_local if isinstance(cfg_local, dict) else {}
+            )
         except Exception:
             record_exception(
                 "main.run_cycle",
@@ -794,6 +799,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dry_mode = False
             enforce_data_freshness = True
             signal_use_closed_bars_only = False
+            incremental_enabled = False
             risk_percent_cfg = 1.0
             max_open_trades = 5
             scan_tf = "H4"
@@ -811,6 +817,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             ghost_recommended_candles = 120
             wall_hunter_enabled = False
             wall_hunter_recommended_candles = 320
+            unified_tf_requirements = {"H4": 300, "H1": 300, "M15": 300, "D1": 300}
 
         if control_mode == "shadow":
             if not dry_mode:
@@ -902,7 +909,32 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 if verbose:
                     logging.info('[SCAN] Analyzing %s', symbol)
 
-                bundle = load_symbol_mtf_data(BASE_DIR, symbol, engine_obj, cfg_local)
+                shared_tf_frames = prefetch_symbol_timeframes(
+                    BASE_DIR,
+                    symbol,
+                    engine_obj,
+                    cfg_local if isinstance(cfg_local, dict) else {},
+                    requirements=unified_tf_requirements,
+                    closed_only=bool(signal_use_closed_bars_only),
+                    incremental=bool(incremental_enabled),
+                )
+
+                def _shared_tf_frame(tf_name: str, req_count: int):
+                    frame = shared_tf_frames.get(str(tf_name).upper())
+                    if frame is None or getattr(frame, "empty", True):
+                        return None
+                    cnt = max(1, int(req_count or 1))
+                    if len(frame) > cnt:
+                        return frame.tail(cnt).reset_index(drop=True).copy()
+                    return frame.copy()
+
+                bundle = load_symbol_mtf_data(
+                    BASE_DIR,
+                    symbol,
+                    engine_obj,
+                    cfg_local,
+                    preloaded_by_tf=shared_tf_frames,
+                )
                 df_entry = bundle.get('df_entry')
                 df_trend = bundle.get('df_trend')
                 df_confirm = bundle.get('df_confirm')
@@ -915,16 +947,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 _ = pipeline_frames
                 if itee_enabled:
                     try:
-                        itee_frames = fetch_itee_engine_frames(
-                            engine_obj,
-                            symbol,
-                            count=itee_recommended_candles,
-                        )
                         run_itee_observer(
                             symbol=symbol,
-                            d1_df=itee_frames.get("D1"),
-                            h4_df=itee_frames.get("H4"),
-                            h1_df=itee_frames.get("H1"),
+                            d1_df=_shared_tf_frame("D1", itee_recommended_candles),
+                            h4_df=_shared_tf_frame("H4", itee_recommended_candles),
+                            h1_df=_shared_tf_frame("H1", itee_recommended_candles),
                             cfg=cfg_local if isinstance(cfg_local, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
@@ -940,16 +967,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                 if avandra_enabled:
                     try:
-                        av_frames = fetch_avandra_engine_frames(
-                            engine_obj,
-                            symbol,
-                            count=avandra_recommended_candles,
-                        )
                         run_avandra_observer(
                             symbol=symbol,
-                            h4_df=av_frames.get("H4"),
-                            h1_df=av_frames.get("H1"),
-                            m15_df=av_frames.get("M15"),
+                            h4_df=_shared_tf_frame("H4", avandra_recommended_candles),
+                            h1_df=_shared_tf_frame("H1", avandra_recommended_candles),
+                            m15_df=_shared_tf_frame("M15", avandra_recommended_candles),
                             cfg=cfg_local if isinstance(cfg_local, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
@@ -965,16 +987,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
 
                 if ghost_enabled:
                     try:
-                        ghost_frames = fetch_ghost_engine_frames(
-                            engine_obj,
-                            symbol,
-                            count=ghost_recommended_candles,
-                        )
                         run_ghost_observer(
                             symbol=symbol,
-                            h4_df=ghost_frames.get("H4"),
-                            h1_df=ghost_frames.get("H1"),
-                            m15_df=ghost_frames.get("M15"),
+                            h4_df=_shared_tf_frame("H4", ghost_recommended_candles),
+                            h1_df=_shared_tf_frame("H1", ghost_recommended_candles),
+                            m15_df=_shared_tf_frame("M15", ghost_recommended_candles),
                             cfg=cfg_local if isinstance(cfg_local, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
@@ -989,14 +1006,9 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                         )
                 if wall_hunter_enabled:
                     try:
-                        wall_frames = fetch_wall_hunter_engine_frames(
-                            engine_obj,
-                            symbol,
-                            count=wall_hunter_recommended_candles,
-                        )
                         run_wall_hunter_observer(
                             symbol=symbol,
-                            h4_df=wall_frames.get("H4"),
+                            h4_df=_shared_tf_frame("H4", wall_hunter_recommended_candles),
                             cfg=cfg_local if isinstance(cfg_local, dict) else {},
                             logger=logging.getLogger(__name__),
                         )

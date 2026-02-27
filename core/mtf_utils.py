@@ -88,6 +88,97 @@ def compute_required_mtf_bar_counts(cfg: Dict[str, Any]) -> Dict[str, int]:
     }
 
 
+def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int]:
+    """Compute unified per-timeframe candle requirements for strategy + observers.
+
+    This allows one incremental fetch pass per symbol/timeframe and reusing the same
+    dataframes across signal pipeline + ITEE/AVANDRA/Ghost/WallHunter observers.
+    """
+    req: Dict[str, int] = {"D1": 0, "H4": 0, "H1": 0, "M15": 0}
+    tf_cfg = config_loader.resolve_timeframes(cfg)
+    mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
+    trend_tf = _normalize_timeframe(tf_cfg.get("trend_tf"), "H4")
+    confirm_tf = _normalize_timeframe(tf_cfg.get("confirm_tf"), "H1")
+    confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
+    entry_tf = _normalize_timeframe(tf_cfg.get("entry_tf"), "M15")
+    bars_required = compute_required_mtf_bar_counts(cfg)
+
+    if mtf_enabled:
+        req[trend_tf] = max(int(req.get(trend_tf, 0)), int(bars_required.get("trend", 0) or 0))
+        req[entry_tf] = max(int(req.get(entry_tf, 0)), int(bars_required.get("entry", 0) or 0))
+        if confirm_enabled:
+            req[confirm_tf] = max(int(req.get(confirm_tf, 0)), int(bars_required.get("confirm", 0) or 0))
+    else:
+        req[trend_tf] = max(int(req.get(trend_tf, 0)), int(bars_required.get("trend", 0) or 0))
+
+    if isinstance(cfg, dict):
+        itee_cfg = cfg.get("itee", {}) if isinstance(cfg.get("itee", {}), dict) else {}
+        av_cfg = cfg.get("avandra", {}) if isinstance(cfg.get("avandra", {}), dict) else {}
+        ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg.get("ghost_sl", {}), dict) else {}
+        wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg.get("wall_hunter", {}), dict) else {}
+
+        if bool(itee_cfg.get("enabled", False)):
+            itee_n = max(
+                30,
+                _safe_int(itee_cfg.get("recommended_candles", 500), 500),
+                _safe_int(itee_cfg.get("min_candles", 200), 200),
+            )
+            req["D1"] = max(int(req.get("D1", 0)), int(itee_n))
+            req["H4"] = max(int(req.get("H4", 0)), int(itee_n))
+            req["H1"] = max(int(req.get("H1", 0)), int(itee_n))
+
+        if bool(av_cfg.get("enabled", False)):
+            av_n = max(40, _safe_int(av_cfg.get("recommended_candles", 500), 500))
+            req["H4"] = max(int(req.get("H4", 0)), int(av_n))
+            req["H1"] = max(int(req.get("H1", 0)), int(av_n))
+            req["M15"] = max(int(req.get("M15", 0)), int(av_n))
+
+        if bool(ghost_cfg.get("enabled", False)):
+            ghost_n = max(20, _safe_int(ghost_cfg.get("recommended_candles", 120), 120))
+            req["H4"] = max(int(req.get("H4", 0)), int(ghost_n))
+            req["H1"] = max(int(req.get("H1", 0)), int(ghost_n))
+            req["M15"] = max(int(req.get("M15", 0)), int(ghost_n))
+
+        if bool(wall_cfg.get("enabled", False)):
+            wall_n = max(300, _safe_int(wall_cfg.get("recommended_candles", 320), 320))
+            req["H4"] = max(int(req.get("H4", 0)), int(wall_n))
+
+    # Keep only strictly positive requirements.
+    return {str(k).upper(): int(v) for k, v in req.items() if int(v) > 0}
+
+
+def prefetch_symbol_timeframes(
+    base_dir: str,
+    symbol: str,
+    engine: Any,
+    cfg: Dict[str, Any],
+    *,
+    requirements: Optional[Dict[str, int]] = None,
+    closed_only: bool = False,
+    incremental: Optional[bool] = None,
+) -> Dict[str, pd.DataFrame]:
+    """Prefetch required symbol timeframes once and reuse across modules/pipeline."""
+    req_map = requirements if isinstance(requirements, dict) else compute_unified_timeframe_requirements(cfg)
+    out: Dict[str, pd.DataFrame] = {}
+    for tf, req in req_map.items():
+        tf_norm = _normalize_timeframe(tf, str(tf))
+        cnt = max(1, _safe_int(req, 0))
+        if cnt <= 0:
+            continue
+        df_tf = _load_symbol_df(
+            base_dir,
+            symbol,
+            tf_norm,
+            engine,
+            count_required=cnt,
+            closed_only=bool(closed_only),
+            incremental=incremental,
+        )
+        if isinstance(df_tf, pd.DataFrame) and not df_tf.empty:
+            out[tf_norm] = df_tf
+    return out
+
+
 def _load_symbol_df(
     base_dir: str,
     symbol: str,
@@ -1001,7 +1092,14 @@ def filter_signals_by_trend(signals: List[Any], df_entry: Optional[pd.DataFrame]
     return out
 
 
-def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str, Any]) -> Dict[str, Any]:
+def load_symbol_mtf_data(
+    base_dir: str,
+    symbol: str,
+    engine: Any,
+    cfg: Dict[str, Any],
+    *,
+    preloaded_by_tf: Optional[Dict[str, pd.DataFrame]] = None,
+) -> Dict[str, Any]:
     """Load per-symbol dataframes for legacy single-TF or MTF modes."""
     tf_cfg = config_loader.resolve_timeframes(cfg)
     mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
@@ -1014,16 +1112,29 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
     incremental_enabled = bool(execution_cfg.get("incremental_data_enabled", False))
     bars_required = compute_required_mtf_bar_counts(cfg)
 
-    if not mtf_enabled:
-        df_primary = _load_symbol_df(
+    preload_map = preloaded_by_tf if isinstance(preloaded_by_tf, dict) else {}
+
+    def _load_or_preloaded(tf_name: str, role_key: str) -> pd.DataFrame:
+        req = bars_required.get(role_key)
+        tf_norm = _normalize_timeframe(tf_name, tf_name)
+        if tf_norm in preload_map:
+            pre = _with_time_column(preload_map.get(tf_norm))
+            if req is not None and int(req) > 0 and len(pre) > int(req):
+                pre = pre.tail(int(req)).reset_index(drop=True)
+            if not pre.empty:
+                return pre
+        return _load_symbol_df(
             base_dir,
             symbol,
-            trend_tf,
+            tf_norm,
             engine,
-            count_required=bars_required.get("trend"),
+            count_required=req,
             closed_only=closed_only,
             incremental=incremental_enabled,
         )
+
+    if not mtf_enabled:
+        df_primary = _load_or_preloaded(trend_tf, "trend")
         if isinstance(df_primary, pd.DataFrame) and not df_primary.empty:
             df_primary = df_primary.copy()
             df_primary["trend_state"] = "NEUTRAL"
@@ -1044,34 +1155,10 @@ def load_symbol_mtf_data(base_dir: str, symbol: str, engine: Any, cfg: Dict[str,
             "bars_required": bars_required,
         }
 
-    df_trend = _load_symbol_df(
-        base_dir,
-        symbol,
-        trend_tf,
-        engine,
-        count_required=bars_required.get("trend"),
-        closed_only=closed_only,
-        incremental=incremental_enabled,
-    )
-    df_entry = _load_symbol_df(
-        base_dir,
-        symbol,
-        entry_tf,
-        engine,
-        count_required=bars_required.get("entry"),
-        closed_only=closed_only,
-        incremental=incremental_enabled,
-    )
+    df_trend = _load_or_preloaded(trend_tf, "trend")
+    df_entry = _load_or_preloaded(entry_tf, "entry")
     df_confirm = (
-        _load_symbol_df(
-            base_dir,
-            symbol,
-            confirm_tf,
-            engine,
-            count_required=bars_required.get("confirm"),
-            closed_only=closed_only,
-            incremental=incremental_enabled,
-        )
+        _load_or_preloaded(confirm_tf, "confirm")
         if confirm_enabled
         else None
     )

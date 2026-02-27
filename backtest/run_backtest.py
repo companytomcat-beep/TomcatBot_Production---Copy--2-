@@ -37,6 +37,7 @@ from core.mtf_utils import (
     attach_trend_state,
     compute_entry_structure_df,
     compute_required_mtf_bar_counts,
+    compute_unified_timeframe_requirements,
     filter_signals_by_trend,
 )
 from core.order_validation import (
@@ -1314,13 +1315,21 @@ def _build_symbol_frames(
     end_utc: datetime,
     output_data_dir: str,
     full_cfg: Optional[Dict[str, Any]] = None,
-) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], str]:
+) -> Tuple[
+    Dict[str, Dict[str, Any]],
+    Dict[str, Dict[str, Any]],
+    str,
+    Dict[str, Dict[str, pd.DataFrame]],
+    Dict[str, int],
+]:
     """Fetch symbol data for legacy single-TF mode or MTF mode.
 
     Returns:
       - symbol_frames: {symbol: {"df_entry","df_trend","df_confirm","entry_tf","trend_tf","confirm_tf","mtf_enabled"}}
       - symbol_info: per-symbol broker metadata
       - primary_timeframe: timeframe used for entry processing/timeline
+      - shared_tf_data: {timeframe: {symbol: dataframe}}
+      - unified_tf_requirements: resolved bars requested per timeframe
     """
     mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
     trend_tf = str(tf_cfg.get("trend_tf") or "H4").upper()
@@ -1328,19 +1337,34 @@ def _build_symbol_frames(
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
     entry_tf = str(tf_cfg.get("entry_tf") or "M15").upper()
     bars_required = compute_required_mtf_bar_counts(full_cfg or {})
+    unified_tf_requirements = compute_unified_timeframe_requirements(full_cfg or {})
 
-    if not mtf_enabled:
-        trend_prefetch_start = _prefetch_start(start_utc, trend_tf, int(bars_required.get("trend", 0) or 0))
+    tf_data: Dict[str, Dict[str, pd.DataFrame]] = {}
+    merged_info: Dict[str, Dict[str, Any]] = {}
+    unique_timeframes: List[str] = list(dict.fromkeys([str(tf).upper() for tf in unified_tf_requirements.keys()]))
+    if not unique_timeframes:
+        unique_timeframes = [trend_tf]
+        unified_tf_requirements = {trend_tf: int(bars_required.get("trend", 0) or 0)}
+
+    for tf in unique_timeframes:
+        required_for_tf = int(unified_tf_requirements.get(tf, 0) or 0)
+        prefetch_start = _prefetch_start(start_utc, tf, required_for_tf)
         data_map, sym_info = _fetch_historical_data(
             symbols=symbols,
-            timeframe=trend_tf,
-            start_utc=trend_prefetch_start,
+            timeframe=tf,
+            start_utc=prefetch_start,
             end_utc=end_utc,
             output_data_dir=output_data_dir,
         )
+        tf_data[tf] = data_map
+        for symbol, info in sym_info.items():
+            if symbol not in merged_info:
+                merged_info[symbol] = info
+
+    if not mtf_enabled:
         symbol_frames: Dict[str, Dict[str, Any]] = {}
         for symbol in symbols:
-            df = data_map.get(symbol)
+            df = tf_data.get(trend_tf, {}).get(symbol)
             if df is None or df.empty:
                 continue
             symbol_frames[symbol] = {
@@ -1354,35 +1378,7 @@ def _build_symbol_frames(
                 "df_entry": df,
                 "bars_required": bars_required,
             }
-        return symbol_frames, sym_info, trend_tf
-
-    timeframes_needed: List[str] = [trend_tf, entry_tf]
-    if confirm_enabled:
-        timeframes_needed.append(confirm_tf)
-    # Preserve order while removing duplicates.
-    unique_timeframes: List[str] = list(dict.fromkeys(timeframes_needed))
-
-    tf_data: Dict[str, Dict[str, pd.DataFrame]] = {}
-    merged_info: Dict[str, Dict[str, Any]] = {}
-    for tf in unique_timeframes:
-        if tf == trend_tf:
-            required_for_tf = int(bars_required.get("trend", 0) or 0)
-        elif confirm_enabled and tf == confirm_tf:
-            required_for_tf = int(bars_required.get("confirm", 0) or 0)
-        else:
-            required_for_tf = int(bars_required.get("entry", 0) or 0)
-        prefetch_start = _prefetch_start(start_utc, tf, required_for_tf)
-        data_map, sym_info = _fetch_historical_data(
-            symbols=symbols,
-            timeframe=tf,
-            start_utc=prefetch_start,
-            end_utc=end_utc,
-            output_data_dir=output_data_dir,
-        )
-        tf_data[tf] = data_map
-        for symbol, info in sym_info.items():
-            if symbol not in merged_info:
-                merged_info[symbol] = info
+        return symbol_frames, merged_info, trend_tf, tf_data, unified_tf_requirements
 
     symbol_frames = {}
     for symbol in symbols:
@@ -1415,7 +1411,7 @@ def _build_symbol_frames(
             "bars_required": bars_required,
         }
 
-    return symbol_frames, merged_info, entry_tf
+    return symbol_frames, merged_info, entry_tf, tf_data, unified_tf_requirements
 
 
 def _build_drawdown_stats(equity_curve: pd.DataFrame) -> Dict[str, Any]:
@@ -2107,7 +2103,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             fetch_tf_cfg["trend_tf"] = args.timeframe
         mtf_enabled = bool(fetch_tf_cfg.get("mtf_enabled", False))
         report_progress(8.0, "fetch", "Fetching historical candles")
-        symbol_frames, sym_info, primary_timeframe = _build_symbol_frames(
+        build_frames_out = _build_symbol_frames(
             symbols=symbols,
             tf_cfg=fetch_tf_cfg,
             start_utc=start_utc,
@@ -2115,6 +2111,18 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             output_data_dir=raw_data_dir,
             full_cfg=cfg,
         )
+        if isinstance(build_frames_out, tuple) and len(build_frames_out) >= 5:
+            (
+                symbol_frames,
+                sym_info,
+                primary_timeframe,
+                shared_tf_data,
+                unified_tf_requirements,
+            ) = build_frames_out[:5]
+        else:
+            symbol_frames, sym_info, primary_timeframe = build_frames_out
+            shared_tf_data = {}
+            unified_tf_requirements = compute_unified_timeframe_requirements(cfg if isinstance(cfg, dict) else {})
         report_progress(16.0, "fetch", "Historical candles fetched")
         if not symbol_frames:
             raise RuntimeError("No historical data fetched. Check symbols/connection.")
@@ -2244,23 +2252,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 
         if itee_enabled:
             try:
-                itee_tf_maps: Dict[str, Dict[str, pd.DataFrame]] = {}
-                for tf in ("D1", "H4", "H1"):
-                    tf_prefetch_start = _prefetch_start(start_utc, tf, itee_recommended_candles)
-                    tf_map, _ = _fetch_historical_data(
-                        symbols=symbols,
-                        timeframe=tf,
-                        start_utc=tf_prefetch_start,
-                        end_utc=end_utc,
-                        output_data_dir=raw_data_dir,
-                    )
-                    itee_tf_maps[tf] = tf_map
                 for symbol in symbols:
                     run_itee_observer(
                         symbol=symbol,
-                        d1_df=itee_tf_maps.get("D1", {}).get(symbol),
-                        h4_df=itee_tf_maps.get("H4", {}).get(symbol),
-                        h1_df=itee_tf_maps.get("H1", {}).get(symbol),
+                        d1_df=shared_tf_data.get("D1", {}).get(symbol),
+                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
+                        h1_df=shared_tf_data.get("H1", {}).get(symbol),
                         cfg=cfg if isinstance(cfg, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
@@ -2275,23 +2272,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 
         if avandra_enabled:
             try:
-                av_tf_maps: Dict[str, Dict[str, pd.DataFrame]] = {}
-                for tf in ("H4", "H1", "M15"):
-                    tf_prefetch_start = _prefetch_start(start_utc, tf, avandra_recommended_candles)
-                    tf_map, _ = _fetch_historical_data(
-                        symbols=symbols,
-                        timeframe=tf,
-                        start_utc=tf_prefetch_start,
-                        end_utc=end_utc,
-                        output_data_dir=raw_data_dir,
-                    )
-                    av_tf_maps[tf] = tf_map
                 for symbol in symbols:
                     run_avandra_observer(
                         symbol=symbol,
-                        h4_df=av_tf_maps.get("H4", {}).get(symbol),
-                        h1_df=av_tf_maps.get("H1", {}).get(symbol),
-                        m15_df=av_tf_maps.get("M15", {}).get(symbol),
+                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
+                        h1_df=shared_tf_data.get("H1", {}).get(symbol),
+                        m15_df=shared_tf_data.get("M15", {}).get(symbol),
                         cfg=cfg if isinstance(cfg, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
@@ -2306,23 +2292,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 
         if ghost_enabled:
             try:
-                ghost_tf_maps: Dict[str, Dict[str, pd.DataFrame]] = {}
-                for tf in ("H4", "H1", "M15"):
-                    tf_prefetch_start = _prefetch_start(start_utc, tf, ghost_recommended_candles)
-                    tf_map, _ = _fetch_historical_data(
-                        symbols=symbols,
-                        timeframe=tf,
-                        start_utc=tf_prefetch_start,
-                        end_utc=end_utc,
-                        output_data_dir=raw_data_dir,
-                    )
-                    ghost_tf_maps[tf] = tf_map
                 for symbol in symbols:
                     run_ghost_observer(
                         symbol=symbol,
-                        h4_df=ghost_tf_maps.get("H4", {}).get(symbol),
-                        h1_df=ghost_tf_maps.get("H1", {}).get(symbol),
-                        m15_df=ghost_tf_maps.get("M15", {}).get(symbol),
+                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
+                        h1_df=shared_tf_data.get("H1", {}).get(symbol),
+                        m15_df=shared_tf_data.get("M15", {}).get(symbol),
                         cfg=cfg if isinstance(cfg, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
@@ -2336,18 +2311,10 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 )
         if wall_hunter_enabled:
             try:
-                tf_prefetch_start = _prefetch_start(start_utc, "H4", wall_hunter_recommended_candles)
-                h4_map, _ = _fetch_historical_data(
-                    symbols=symbols,
-                    timeframe="H4",
-                    start_utc=tf_prefetch_start,
-                    end_utc=end_utc,
-                    output_data_dir=raw_data_dir,
-                )
                 for symbol in symbols:
                     run_wall_hunter_observer(
                         symbol=symbol,
-                        h4_df=h4_map.get(symbol),
+                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
                         cfg=cfg if isinstance(cfg, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
