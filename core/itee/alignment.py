@@ -204,11 +204,11 @@ def build_topdown_mapping(d1: Sequence[Candle], h4: Sequence[Candle], h1: Sequen
         h1_covered = all((ts >= int(h1[0].timestamp) and ts <= int(h1[-1].timestamp)) for ts in h1_ts)
         if h4_covered and h1_covered:
             validated += 1
-            h4_missing_ok = len(missing_h4) == 0 or (
-                len(missing_h4) <= 1 and all(_is_tolerable_bucket_missing(ts, tf="H4") for ts in missing_h4)
+            h4_missing_ok = len(missing_h4) == 0 or all(
+                _is_tolerable_bucket_missing(ts, tf="H4") for ts in missing_h4
             )
-            h1_missing_ok = len(missing_h1) == 0 or (
-                len(missing_h1) <= 1 and all(_is_tolerable_bucket_missing(ts, tf="H1") for ts in missing_h1)
+            h1_missing_ok = len(missing_h1) == 0 or all(
+                _is_tolerable_bucket_missing(ts, tf="H1") for ts in missing_h1
             )
             if not (h4_missing_ok and h1_missing_ok):
                 raise ITEEDataError(

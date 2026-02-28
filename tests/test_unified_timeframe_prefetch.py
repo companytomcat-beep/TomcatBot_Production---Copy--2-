@@ -94,3 +94,27 @@ def test_load_symbol_mtf_data_uses_preloaded_frames_without_engine_fetch():
     assert "trend_state" in out["df_entry"].columns
     assert eng.calls == 0
 
+
+def test_compute_unified_timeframe_requirements_respects_blueprint_module_toggles():
+    cfg = {
+        "strategy": {
+            "mtf_enabled": False,
+            "trend_tf": "H4",
+        },
+        "strategy_blueprint": {"enabled": True},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": True},
+        },
+        "itee": {"enabled": False, "recommended_candles": 500, "min_candles": 200},
+        "avandra": {"enabled": False, "recommended_candles": 500},
+        "ghost_sl": {"enabled": False, "recommended_candles": 120},
+        "wall_hunter": {"enabled": False, "recommended_candles": 320},
+    }
+    req = compute_unified_timeframe_requirements(cfg)
+    assert req["D1"] == 500
+    assert req["H4"] == 500
+    assert req["H1"] == 500
+    assert req["M15"] == 500

@@ -1,0 +1,267 @@
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from core.strategy_blueprint import runtime_bridge as rb
+from core.itee.models import ITEEResult, ITEEFlags, IndicatorSnapshot, MTFBiasResult, TFResult
+from core.avandra_v9.models import AvandraResult, Execution, Flags, Levels, Metrics, TrapInfo
+from core.sl_finder_ghost.models import GhostSLResult, GhostTFResult
+
+
+def _mk_df(rows: int, start: datetime, step_minutes: int, base: float) -> pd.DataFrame:
+    times = [start + timedelta(minutes=step_minutes * i) for i in range(rows)]
+    return pd.DataFrame(
+        {
+            "time": times,
+            "open": [base + (i * 0.0001) for i in range(rows)],
+            "high": [base + 0.0003 + (i * 0.0001) for i in range(rows)],
+            "low": [base - 0.0003 + (i * 0.0001) for i in range(rows)],
+            "close": [base + 0.0001 + (i * 0.0001) for i in range(rows)],
+            "tick_volume": [100 + i for i in range(rows)],
+            "delta": [50 - i for i in range(rows)],
+        }
+    )
+
+
+def _itee_result(*, entry_ready: bool = True) -> ITEEResult:
+    tf = TFResult(
+        label="UP",
+        indicators=IndicatorSnapshot(),
+        swings_major=[],
+        swings_minor=[],
+        structure_events=[],
+        engine_scores={},
+        engine_diagnostics={},
+    )
+    return ITEEResult(
+        per_tf={"D1": tf, "H4": tf, "H1": tf},
+        mtf_bias=MTFBiasResult(
+            D1="UP",
+            H4="UP",
+            H1="UP" if entry_ready else "DOWN",
+            combined_bias="Bullish_Trend" if entry_ready else "Bullish_Pullback",
+            entry_ready=entry_ready,
+            entry_reason="TREND_ALIGNED" if entry_ready else "WAIT_H1_BULLISH_FLIP",
+        ),
+        trend_exhaustion_score=40.0,
+        exhaustion_probability=40.0,
+        trend_phase="Strong",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=False, choppy=False, reason="OK"),
+    )
+
+
+def _avandra_result() -> AvandraResult:
+    return AvandraResult(
+        asset="EURUSD",
+        timestamp_tehran="2026-02-27T12:00:00+03:30",
+        bias="BULLISH",
+        killzone="LONDON",
+        trap_info=TrapInfo(type="BUY_TRAP", confidence_score=85, probability_pct=85.0),
+        levels=Levels(
+            asia_core={"low": 1.0980, "mid": 1.0990, "high": 1.1000},
+            asia_high=1.1005,
+            asia_low=1.0975,
+            liquidity_swept=1.0976,
+            choch_level=1.1002,
+            poi_zone=None,
+        ),
+        execution=Execution(
+            status="SET-READY",
+            side="BUY",
+            entry=1.1000,
+            sl=1.0980,
+            tp=[1.1040, 1.1060, 1.1080],
+            rr=2.0,
+            risk_mode="FULL",
+            size_factor=1.0,
+        ),
+        metrics=Metrics(),
+        flags=Flags(data_error=False, reason="OK"),
+    )
+
+
+def _ghost_result() -> GhostSLResult:
+    return GhostSLResult(
+        signal_id="x",
+        timestamp="2026-02-27T08:30:00+00:00",
+        H4=GhostTFResult(sl_price=1.0975, status="PASS", anchor_type="OB_A", gate_failed=None),
+        H1=GhostTFResult(sl_price=1.0978, status="PASS", anchor_type="OB_A", gate_failed=None),
+        M15=GhostTFResult(sl_price=1.0980, status="PASS", anchor_type="OB_A", gate_failed=None),
+        verification_hash="HASH",
+        invalidation_criteria="Price close beyond Anchor level",
+        execution_mode="Ghost_v4.0",
+        risk_dist_pct=0.5,
+        risk_status="OK",
+        audit_log=[],
+    )
+
+
+def _ghost_failed_neutral_result() -> GhostSLResult:
+    return GhostSLResult(
+        signal_id="y",
+        timestamp="2026-02-27T08:30:00+00:00",
+        H4=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+        H1=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+        M15=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+        verification_hash="NONE",
+        invalidation_criteria="Price close beyond Anchor level",
+        execution_mode="Ghost_v4.0",
+        risk_dist_pct=0.0,
+        risk_status="OK",
+        audit_log=[],
+    )
+
+
+def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False, "min_size_factor": 0.25, "mode": "conservative"},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "itee": {"min_candles": 10, "analysis_window": 20},
+        "avandra": {"tehran_offset_minutes": 210},
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    sig = signals[0]
+    assert sig.direction == "buy"
+    assert abs(sig.entry_price - 1.1000) < 1e-9
+    assert abs(sig.sl - 1.0980) < 1e-9
+    assert abs(sig.tp - 1.1040) < 1e-9
+    assert abs(float(getattr(sig, "risk_scale_factor", 0.0)) - 0.5) < 1e-9
+
+
+def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=False))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert signals == []
+
+
+def test_slice_frames_to_time_is_causal():
+    start = datetime(2026, 2, 27, 0, 0, tzinfo=timezone.utc)
+    frame = _mk_df(4, start, 15, 1.1000)
+    sliced = rb.slice_frames_to_time({"M15": frame}, start + timedelta(minutes=30))
+    assert "M15" in sliced
+    assert len(sliced["M15"]) == 3
+    assert pd.to_datetime(sliced["M15"]["time"], utc=True).max() <= pd.Timestamp(start + timedelta(minutes=30))
+
+
+def test_generate_runtime_signals_does_not_fallback_to_legacy_when_blueprint_disabled():
+    start = datetime(2026, 2, 27, 0, 0, tzinfo=timezone.utc)
+    frames = {"M15": _mk_df(10, start, 15, 1.1000)}
+    signals, setup = rb.generate_runtime_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg={"strategy_blueprint": {"enabled": False}},
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert signals == []
+    assert setup is None
+    assert diag.get("reason") == "BLUEPRINT_DISABLED"
+
+
+def test_failed_neutral_ghost_is_not_mapped_to_data_error():
+    stub = rb._actual_ghost_to_stub(_ghost_failed_neutral_result())
+    assert stub.data_error is False
+    assert stub.sl is None
+
+
+def test_generate_blueprint_signals_chooses_tp_that_meets_rr_floor(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False, "min_size_factor": 0.25, "mode": "conservative"},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "strategy": {"min_rr_quality_floor": 1.2},
+        "itee": {"min_candles": 10, "analysis_window": 20},
+        "avandra": {"tehran_offset_minutes": 210},
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    av = _avandra_result()
+    av.execution.tp = [1.1005, 1.1008, 1.1040]
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: av)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    assert abs(signals[0].tp - 1.1040) < 1e-9

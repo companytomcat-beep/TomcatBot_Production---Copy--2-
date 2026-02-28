@@ -189,21 +189,21 @@ strategy:
   news_filter_window_minutes: 30
   backtest_disable_news_filter: true
 strategy_blueprint:
-  enabled: false
-  shadow_mode: true
+  enabled: true
+  shadow_mode: false
   dump_json: true
   dump_path: backtest/output
   min_size_factor: 0.25
   mode: conservative
 modules:
   itee:
-    enabled: false
+    enabled: true
   avandra:
-    enabled: false
+    enabled: true
   ghost_sl:
-    enabled: false
+    enabled: true
   wall_hunter:
-    enabled: false
+    enabled: true
 itee:
   enabled: false
   min_candles: 200
@@ -220,6 +220,8 @@ avandra:
   require_delta: false
   exclude_last_candle: true
   recommended_candles: 500
+  set_ready_threshold: 65
+  a_plus_threshold: 90
   max_gap_intervals_h4: 2
   max_gap_intervals_h1: 2
   max_gap_intervals_m15: 5

@@ -94,3 +94,15 @@ def test_topdown_mapping_tolerates_single_h1_maintenance_missing():
     h1 = [c for c in h1 if int(c.timestamp) != drop_ts]
     mapping = build_topdown_mapping(d1, h4, h1)
     assert mapping
+
+
+def test_topdown_mapping_tolerates_weekend_bucket_missing():
+    start = int(datetime(2026, 1, 9, 0, 0, tzinfo=timezone.utc).timestamp())  # Friday
+    d1 = [
+        Candle(timestamp=start, open=1.0, high=1.1, low=0.9, close=1.0, volume=100.0),
+        Candle(timestamp=int(datetime(2026, 1, 12, 0, 0, tzinfo=timezone.utc).timestamp()), open=1.01, high=1.11, low=0.91, close=1.02, volume=120.0),
+    ]
+    h4 = _series(start, "H4", 6)
+    h1 = _series(start, "H1", 24)
+    mapping = build_topdown_mapping(d1, h4, h1)
+    assert mapping

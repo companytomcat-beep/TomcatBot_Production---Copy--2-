@@ -30,11 +30,14 @@ from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
 from core.sl_finder_ghost.integration import run_ghost_observer
 from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
 from core.wall_hunter.integration import run_wall_hunter_observer
+from core.strategy_blueprint.runtime_bridge import (
+    generate_runtime_signals,
+    is_primary_strategy_enabled,
+    signal_effective_risk_percent,
+)
 from execution_layer.dry_order_executor import execute_dry_order
-from signal_layers.signal_generator import generate_signals
 from core.mtf_utils import (
     compute_unified_timeframe_requirements,
-    filter_signals_by_trend,
     load_symbol_mtf_data,
     prefetch_symbol_timeframes,
 )
@@ -100,6 +103,7 @@ def main():
         300,
         int((cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 320)),
     )
+    blueprint_primary = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
     unified_tf_requirements = compute_unified_timeframe_requirements(cfg if isinstance(cfg, dict) else {})
 
     for symbol in symbols:
@@ -139,7 +143,7 @@ def main():
                 'df_confirm': df_confirm,
             }
             _ = pipeline_frames
-            if itee_enabled:
+            if itee_enabled and not blueprint_primary:
                 try:
                     run_itee_observer(
                         symbol=symbol,
@@ -151,7 +155,7 @@ def main():
                     )
                 except Exception:
                     logging.exception('[ITEE] dry-run observer failed for %s', symbol)
-            if avandra_enabled:
+            if avandra_enabled and not blueprint_primary:
                 try:
                     run_avandra_observer(
                         symbol=symbol,
@@ -163,7 +167,7 @@ def main():
                     )
                 except Exception:
                     logging.exception('[AVANDRA] dry-run observer failed for %s', symbol)
-            if ghost_enabled:
+            if ghost_enabled and not blueprint_primary:
                 try:
                     run_ghost_observer(
                         symbol=symbol,
@@ -175,7 +179,7 @@ def main():
                     )
                 except Exception:
                     logging.exception('[GHOST] dry-run observer failed for %s', symbol)
-            if wall_hunter_enabled:
+            if wall_hunter_enabled and not blueprint_primary:
                 try:
                     run_wall_hunter_observer(
                         symbol=symbol,
@@ -188,8 +192,19 @@ def main():
             if df_entry is None or df_entry.empty:
                 logging.info('No data for %s; skipping', symbol)
                 continue
-            sigs = generate_signals(symbol, df_entry)
-            sigs = filter_signals_by_trend(sigs, df_entry, mtf_enabled=mtf_enabled)
+            symbol_info_bp = None
+            if hasattr(engine, 'get_symbol_info'):
+                try:
+                    symbol_info_bp = engine.get_symbol_info(symbol)
+                except Exception:
+                    symbol_info_bp = None
+            sigs, _ = generate_runtime_signals(
+                symbol=symbol,
+                frames_by_tf=shared_tf_frames,
+                cfg=cfg if isinstance(cfg, dict) else {},
+                symbol_info=symbol_info_bp if isinstance(symbol_info_bp, dict) else None,
+                logger=logging.getLogger(__name__),
+            )
             try:
                 vol_info_now = analyze_volatility(df_entry) if len(df_entry) > 0 else {}
                 regime_now = str((vol_info_now or {}).get('regime', 'NORMAL')).upper()
@@ -426,9 +441,10 @@ def main():
                     except Exception:
                         max_vol_effective = max_cap
 
+                    signal_risk_percent = signal_effective_risk_percent(s, rfloat)
                     vol_ok, vol_reason, vol = compute_volume(
                         symbol=getattr(s, 'symbol'),
-                        risk_pct=rfloat,
+                        risk_pct=signal_risk_percent,
                         sl_distance=sl_distance,
                         tick_value=info.get('tick_value'),
                         min_volume=info.get('volume_min'),
@@ -455,12 +471,12 @@ def main():
                                 extra={'signal_reason': f'RISK_CALC_{vol_reason}', 'signal_tf': str(entry_tf)},
                             )
                         continue
-                    risk_output = {'volume': vol}
+                    risk_output = {'volume': vol, 'risk_percent': float(signal_risk_percent)}
 
                     pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
                         candidate_symbol=getattr(s, 'symbol', symbol),
                         candidate_direction=direction,
-                        candidate_risk_percent=float(rfloat),
+                        candidate_risk_percent=float(signal_risk_percent),
                         open_positions=simulated_open_positions,
                         pending_orders=None,
                         risk_cfg=risk_cfg,
@@ -496,7 +512,7 @@ def main():
                                 {
                                     'symbol': getattr(s, 'symbol', symbol),
                                     'type': direction,
-                                    'risk_percent': float(rfloat),
+                                    'risk_percent': float(signal_risk_percent),
                                 }
                             )
                         timeline.append({'symbol': symbol, 'signal': getattr(s, 'direction', None), 'sim_id': res.get('sim_id'), 'time': datetime.now(timezone.utc).isoformat()})

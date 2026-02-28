@@ -38,7 +38,6 @@ from core.mtf_utils import (
     compute_entry_structure_df,
     compute_required_mtf_bar_counts,
     compute_unified_timeframe_requirements,
-    filter_signals_by_trend,
 )
 from core.order_validation import (
     MODIFY_REJECTED_AFTER_FILL,
@@ -84,6 +83,12 @@ from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
 from core.sl_finder_ghost.integration import run_ghost_observer
 from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
 from core.wall_hunter.integration import run_wall_hunter_observer
+from core.strategy_blueprint.runtime_bridge import (
+    generate_runtime_signals,
+    is_primary_strategy_enabled,
+    signal_effective_risk_percent,
+    slice_frames_to_time,
+)
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.regime_gate import bump_regime_gate_reject_stats, evaluate_regime_gate
 from backtest.collision_logger import (
@@ -102,7 +107,6 @@ from backtest.collision_sensitivity import (
 from execution_layer.trade_guardian import manage_open_positions
 from ai_engine.volatility_analyzer import analyze_volatility
 from data_layers.market_fetcher import ensure_volume
-from signal_layers.signal_generator import generate_signals
 import signal_layers.signal_generator as signal_generator_mod
 
 
@@ -2194,6 +2198,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         wall_hunter_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}
         wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg))
         wall_hunter_recommended_candles = max(300, int((wall_hunter_cfg or {}).get("recommended_candles", 320)))
+        blueprint_primary = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
         backtest_disable_news_filter = bool(strategy_cfg.get("backtest_disable_news_filter", True))
         if backtest_disable_news_filter:
             strategy_cfg["news_filter_enabled"] = False
@@ -2250,7 +2255,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             spread_points_by_symbol=spread_points_by_symbol_cfg,
         )
 
-        if itee_enabled:
+        if itee_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
                     run_itee_observer(
@@ -2270,7 +2275,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     exc=exc,
                 )
 
-        if avandra_enabled:
+        if avandra_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
                     run_avandra_observer(
@@ -2290,7 +2295,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     exc=exc,
                 )
 
-        if ghost_enabled:
+        if ghost_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
                     run_ghost_observer(
@@ -2309,7 +2314,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     recoverable=True,
                     exc=exc,
                 )
-        if wall_hunter_enabled:
+        if wall_hunter_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
                     run_wall_hunter_observer(
@@ -2852,9 +2857,10 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             max_vol_effective = min(float(max_vol_broker), float(max_lot_cap_cfg))
                     except Exception:
                         max_vol_effective = max_lot_cap_cfg
+                    order_risk_percent = float(getattr(order, "risk_percent", risk_percent) or risk_percent)
                     is_vol_ok, vol_reason, vol = compute_volume(
                         symbol=symbol,
-                        risk_pct=risk_percent,
+                        risk_pct=order_risk_percent,
                         sl_distance=sl_distance,
                         tick_value=sym_meta.get("tick_value"),
                         min_volume=min_vol,
@@ -2896,7 +2902,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 extra={"signal_reason": f"RISK_CALC_{vol_reason}", "signal_tf": str(primary_timeframe)},
                             )
                         continue
-                    expected_risk_amount = float(broker.get_account_balance()) * (float(risk_percent) / 100.0)
+                    expected_risk_amount = float(broker.get_account_balance()) * (float(order_risk_percent) / 100.0)
                     res = broker.open_trade(
                         symbol=symbol,
                         side=side,
@@ -2906,7 +2912,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         tp=float(tp),
                         signal_time=order.signal_time,
                         entry_time=bar_time,
-                        risk_percent=risk_percent,
+                        risk_percent=order_risk_percent,
                         confidence=order.confidence,
                         source_bar_index=order.source_bar_index,
                     )
@@ -3082,7 +3088,23 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     "df_confirm": bundle.get("df_confirm"),
                 }
                 _ = pipeline_frames
-                signals = generate_signals(symbol, hist)
+                symbol_frames_for_bar = {
+                    tf_name: shared_tf_data.get(tf_name, {}).get(symbol)
+                    for tf_name in ("D1", "H4", "H1", "M15")
+                }
+                sliced_frames = slice_frames_to_time(
+                    symbol_frames_for_bar,
+                    bar_time,
+                    requirements=unified_tf_requirements,
+                )
+                signals, _ = generate_runtime_signals(
+                    symbol=symbol,
+                    frames_by_tf=sliced_frames,
+                    cfg=cfg if isinstance(cfg, dict) else {},
+                    symbol_info=sym_info.get(symbol) if isinstance(sym_info.get(symbol), dict) else None,
+                    logger=logging.getLogger(__name__),
+                    bar_time=bar_time,
+                )
                 selection_diag = getattr(signal_generator_mod, "LAST_SCORING_V2_SELECTION_DIAGNOSTICS", {}) or {}
                 diag_rows = selection_diag.get("rows", []) if isinstance(selection_diag, dict) else []
                 if isinstance(diag_rows, list) and diag_rows:
@@ -3372,7 +3394,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         timeframe=str(bundle.get("entry_tf") or primary_timeframe),
                         recoverable=True,
                     )
-                signals = filter_signals_by_trend(signals, hist, mtf_enabled=mtf_enabled)
                 entry_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
                 atr_for_dedup = atr_from_frame(hist, period=atr_window)
                 dedup_state = signal_dedup_state_by_symbol.setdefault(symbol, {})
@@ -3444,10 +3465,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     if any(o.symbol == symbol and o.side == side for o in pending_orders):
                         runtime_stats["duplicate_signal_blocks"] += 1
                         continue
+                    signal_risk_percent = signal_effective_risk_percent(sig, risk_percent)
                     pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
                         candidate_symbol=symbol,
                         candidate_direction=side,
-                        candidate_risk_percent=float(risk_percent),
+                        candidate_risk_percent=float(signal_risk_percent),
                         open_positions=list(broker.open_positions.values()),
                         pending_orders=list(pending_orders),
                         risk_cfg=risk_cfg,
@@ -3541,6 +3563,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     setup_type = str(getattr(sig, "setup_type", "GENERIC") or "GENERIC").upper()
                     setup_level_bucket = int(sig_key_tuple[-1])
 
+                    signal_risk_percent = signal_effective_risk_percent(sig, risk_percent)
                     pending_orders.append(
                         PendingOrder(
                             symbol=symbol,
@@ -3556,7 +3579,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             signal_key=sig_key,
                             setup_type=setup_type,
                             setup_level_bucket=setup_level_bucket,
-                            risk_percent=float(risk_percent),
+                            risk_percent=float(signal_risk_percent),
                         )
                     )
                     runtime_stats["signals_scheduled"] += 1
@@ -3639,7 +3662,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "run_id": run_id,
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
             "config_path": cfg_path or os.path.abspath(os.path.join(base_dir, "config", "config.yaml")),
-            "months": int(args.months),
+            "months": int(getattr(args, "months", 0) or 0),
             "days": int(days_effective) if days_effective is not None else None,
             "range_unit": str(range_unit_effective),
             "range_value": int(range_value_effective),

@@ -25,7 +25,6 @@ from utils import NullEngine, NullDatabase
 from core import config_loader
 from core.mtf_utils import (
     compute_unified_timeframe_requirements,
-    filter_signals_by_trend,
     load_symbol_mtf_data,
     prefetch_symbol_timeframes,
 )
@@ -68,6 +67,12 @@ from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
 from core.sl_finder_ghost.integration import run_ghost_observer
 from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
 from core.wall_hunter.integration import run_wall_hunter_observer
+from core.strategy_blueprint.runtime_bridge import (
+    generate_runtime_signals,
+    is_primary_strategy_enabled,
+    signal_effective_risk_percent,
+    snapshot_blueprint_diagnostics,
+)
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
 from ai_engine.volatility_analyzer import analyze_volatility
@@ -745,8 +750,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
         if verbose:
             print(f'[SCAN START] {len(symbols)} symbols to analyze')
         
-        from signal_layers.signal_generator import generate_signals
-        import signal_layers.signal_generator as signal_generator_mod
         # execution mode read from config (main module-level config_loader)
         try:
             cfg_local = config_loader.config.load() or {}
@@ -785,6 +788,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 300,
                 int((cfg_local.get("wall_hunter", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 320)),
             )
+            blueprint_primary = bool(is_primary_strategy_enabled(cfg_local if isinstance(cfg_local, dict) else {}))
             unified_tf_requirements = compute_unified_timeframe_requirements(
                 cfg_local if isinstance(cfg_local, dict) else {}
             )
@@ -817,6 +821,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             ghost_recommended_candles = 120
             wall_hunter_enabled = False
             wall_hunter_recommended_candles = 320
+            blueprint_primary = False
             unified_tf_requirements = {"H4": 300, "H1": 300, "M15": 300, "D1": 300}
 
         if control_mode == "shadow":
@@ -945,7 +950,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     'df_confirm': df_confirm,
                 }
                 _ = pipeline_frames
-                if itee_enabled:
+                if itee_enabled and not blueprint_primary:
                     try:
                         run_itee_observer(
                             symbol=symbol,
@@ -965,7 +970,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             recoverable=True,
                         )
 
-                if avandra_enabled:
+                if avandra_enabled and not blueprint_primary:
                     try:
                         run_avandra_observer(
                             symbol=symbol,
@@ -985,7 +990,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             recoverable=True,
                         )
 
-                if ghost_enabled:
+                if ghost_enabled and not blueprint_primary:
                     try:
                         run_ghost_observer(
                             symbol=symbol,
@@ -1004,7 +1009,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             timeframe=primary_tf,
                             recoverable=True,
                         )
-                if wall_hunter_enabled:
+                if wall_hunter_enabled and not blueprint_primary:
                     try:
                         run_wall_hunter_observer(
                             symbol=symbol,
@@ -1073,29 +1078,42 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             continue
                         _last_scanned_bar_marker_by_symbol_tf[marker_key] = bar_marker
 
-                    candidate_signals = generate_signals(symbol, df)
+                    symbol_info_bp = None
+                    if engine_obj is not None and hasattr(engine_obj, "get_symbol_info"):
+                        try:
+                            symbol_info_bp = engine_obj.get_symbol_info(symbol)
+                        except Exception:
+                            symbol_info_bp = None
+                    candidate_signals, _ = generate_runtime_signals(
+                        symbol=symbol,
+                        frames_by_tf=shared_tf_frames,
+                        cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                        symbol_info=symbol_info_bp if isinstance(symbol_info_bp, dict) else None,
+                        logger=logging.getLogger(__name__),
+                    )
                     try:
-                        sdiag = getattr(signal_generator_mod, "LAST_SIGNAL_LOG_DIAGNOSTICS", {}) or {}
+                        sdiag = snapshot_blueprint_diagnostics() if blueprint_primary else {}
                         cycle_detected_signals += int(sdiag.get("detected_count", 0) or 0)
                         cycle_accepted_signals += int(sdiag.get("accepted_count", 0) or 0)
-                        rr_summary = update_reject_report(
-                            cfg_local if isinstance(cfg_local, dict) else {},
-                            state=_reject_report_state,
-                            symbol=symbol,
-                            signal_log_diag=sdiag,
-                        )
-                        _reject_report_stats["updates"] = int(_reject_report_stats.get("updates", 0) or 0) + 1
-                        _reject_report_stats["last_reason"] = str(rr_summary.get("reason", "UNKNOWN"))
-                        if bool(rr_summary.get("flushed", False)):
-                            _reject_report_stats["flush_count"] = int(
-                                _reject_report_stats.get("flush_count", 0) or 0
-                            ) + 1
-                            _reject_report_stats["last_path"] = rr_summary.get("path")
-                            logging.info(
-                                "[REJECT-REPORT] flushed path=%s symbol=%s",
-                                rr_summary.get("path"),
-                                symbol,
+                        if not blueprint_primary:
+                            rr_summary = update_reject_report(
+                                cfg_local if isinstance(cfg_local, dict) else {},
+                                state=_reject_report_state,
+                                symbol=symbol,
+                                signal_log_diag=sdiag,
                             )
+                            _reject_report_stats["updates"] = int(_reject_report_stats.get("updates", 0) or 0) + 1
+                            _reject_report_stats["last_reason"] = str(rr_summary.get("reason", "UNKNOWN"))
+                            if bool(rr_summary.get("flushed", False)):
+                                _reject_report_stats["flush_count"] = int(
+                                    _reject_report_stats.get("flush_count", 0) or 0
+                                ) + 1
+                                _reject_report_stats["last_path"] = rr_summary.get("path")
+                                logging.info(
+                                    "[REJECT-REPORT] flushed path=%s symbol=%s",
+                                    rr_summary.get("path"),
+                                    symbol,
+                                )
                     except Exception:
                         record_exception(
                             "main.run_cycle",
@@ -1105,7 +1123,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             timeframe=primary_tf,
                             recoverable=True,
                         )
-                    candidate_signals = filter_signals_by_trend(candidate_signals, df, mtf_enabled=mtf_enabled)
                     atr_for_dedup = atr_from_frame(df, period=int((cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}).get('atr_window', 14)))
                     dedup_state = _signal_dedup_state_by_symbol.setdefault(symbol, {})
                     candidate_signals, dedup_blocked = apply_signal_dedup(
@@ -1195,10 +1212,11 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                     )
                                 continue
                             risk_cfg_local = (cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {})
+                            signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_cfg)
                             pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
                                 candidate_symbol=symbol,
                                 candidate_direction=action,
-                                candidate_risk_percent=float(risk_percent_cfg),
+                                candidate_risk_percent=float(signal_risk_percent),
                                 open_positions=_active_trades_snapshot(),
                                 pending_orders=None,
                                 risk_cfg=risk_cfg_local,
@@ -1467,9 +1485,10 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 except Exception:
                                     max_vol_effective = max_cap
 
+                                signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_cfg)
                                 vol_ok, vol_reason, vol = compute_volume(
                                     symbol=symbol,
-                                    risk_pct=risk_percent_cfg,
+                                    risk_pct=signal_risk_percent,
                                     sl_distance=sl_distance,
                                     tick_value=info.get('tick_value'),
                                     min_volume=info.get('volume_min'),
@@ -1544,7 +1563,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 if dry_mode:
                                     # Dry-run execution: pass DB and state_mgr (may be null) for optional persistence
                                     res = execute_dry_order(sig, {'volume': vol}, context_score=getattr(sig, 'confidence_score', None), db=db if isinstance(db, DatabaseManager) else None, state_mgr=state_mgr)
-                                    logging.info('[EXEC][DRY] mode=DRY symbol=%s signal_id=%s lot=%s risk_percent=%s score=%s result=%s', symbol, getattr(sig, 'signal_id', None), vol, risk_percent_cfg, getattr(sig, 'confidence_score', None), res)
+                                    logging.info('[EXEC][DRY] mode=DRY symbol=%s signal_id=%s lot=%s risk_percent=%s score=%s result=%s', symbol, getattr(sig, 'signal_id', None), vol, signal_risk_percent, getattr(sig, 'confidence_score', None), res)
                                     if res.get('ok'):
                                         try:
                                             signal_entry = _safe_float(entry_val)
@@ -1565,7 +1584,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                     'tg_msg_id': None,
                                                     'position_ticket': sim_ticket,
                                                     'volume': float(vol),
-                                                    'risk_percent': float(risk_percent_cfg),
+                                                    'risk_percent': float(signal_risk_percent),
                                                     'partial_taken': False,
                                                     'timestamp': datetime.now(timezone.utc).isoformat(),
                                                 })
@@ -2012,7 +2031,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                     'tg_msg_id': None,
                                                     'position_ticket': live_ticket,
                                                     'volume': float(vol),
-                                                    'risk_percent': float(risk_percent_cfg),
+                                                    'risk_percent': float(signal_risk_percent),
                                                     'partial_taken': False,
                                                     'timestamp': datetime.now(timezone.utc).isoformat(),
                                                 })
@@ -2027,7 +2046,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                                 timeframe=primary_tf,
                                                 recoverable=True,
                                             )
-                                    logging.info('[EXEC][LIVE] mode=LIVE symbol=%s lot=%s risk_percent=%s score=%s result=%s', symbol, vol, risk_percent_cfg, getattr(sig, 'confidence_score', None), exec_res)
+                                    logging.info('[EXEC][LIVE] mode=LIVE symbol=%s lot=%s risk_percent=%s score=%s result=%s', symbol, vol, signal_risk_percent, getattr(sig, 'confidence_score', None), exec_res)
                             except Exception:
                                 record_exception(
                                     "main.run_cycle",

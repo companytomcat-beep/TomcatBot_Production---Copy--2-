@@ -27,11 +27,11 @@ def evaluate_unified_state(
     if bool(hard_veto):
         return STATE_NO_TRADE
 
-    if str(avandra_status or "").upper() == "NO-TRADE":
+    status = str(avandra_status or "").upper()
+    if status == "NO-TRADE":
         return STATE_NO_TRADE
 
-    score = int(avandra_score or 0)
-    if score < 70:
+    if status not in {"SET-READY", "CONDITIONAL"}:
         return STATE_OBSERVATION
 
     state = STATE_SETUP_DETECTED

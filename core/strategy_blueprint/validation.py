@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List
 
 from .contracts import Candle, DataBundle
@@ -29,11 +30,49 @@ def _check_tail_gaps(tf: str, candles: List[Candle], tf_seconds: int, analysis_w
         ts = int(cur.ts_utc)
         diff = ts - prev
         if diff != int(tf_seconds):
+            if _is_market_closed_calendar_gap(prev, ts, int(tf_seconds)):
+                prev = ts
+                continue
             raise ValueError(
                 f"Gap/step mismatch in {tf}: expected {tf_seconds}s, got {diff}s "
                 f"between {prev} and {ts}"
             )
         prev = ts
+
+
+def _is_market_closed_calendar_gap(prev_ts: int, cur_ts: int, tf_seconds: int) -> bool:
+    if int(tf_seconds) <= 0 or int(cur_ts) <= int(prev_ts):
+        return False
+    if (int(cur_ts) - int(prev_ts)) <= int(tf_seconds):
+        return False
+    probe = datetime.fromtimestamp(int(prev_ts), tz=timezone.utc) + timedelta(seconds=int(tf_seconds))
+    end_dt = datetime.fromtimestamp(int(cur_ts), tz=timezone.utc)
+    saw_missing = False
+    edge_count = 0
+    maintenance_count = 0
+    while probe < end_dt:
+        saw_missing = True
+        wd = probe.weekday()
+        hr = probe.hour
+        minute = probe.minute
+        if wd >= 5:
+            probe += timedelta(seconds=int(tf_seconds))
+            continue
+        if (wd == 4 and hr >= 21) or (wd == 0 and hr <= 3):
+            edge_count += 1
+            if edge_count > 6:
+                return False
+            probe += timedelta(seconds=int(tf_seconds))
+            continue
+        if int(tf_seconds) <= 900 and hr == 0 and minute in {0, 15, 30, 45}:
+            maintenance_count += 1
+            if maintenance_count > 4:
+                return False
+            probe += timedelta(seconds=int(tf_seconds))
+            continue
+        return False
+        probe += timedelta(seconds=int(tf_seconds))
+    return bool(saw_missing)
 
 
 def drop_last_unclosed_candles(data_bundle: DataBundle) -> DataBundle:

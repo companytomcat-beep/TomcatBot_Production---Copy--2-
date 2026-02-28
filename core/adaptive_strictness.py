@@ -53,7 +53,9 @@ def update_adaptive_strictness(
     hist: Deque[Tuple[int, int]]
     if isinstance(state.get("history"), deque):
         hist = state["history"]
-        hist.maxlen = window_cycles
+        if int(getattr(hist, "maxlen", 0) or 0) != int(window_cycles):
+            hist = deque(hist, maxlen=window_cycles)
+            state["history"] = hist
     else:
         hist = deque(maxlen=window_cycles)
         state["history"] = hist

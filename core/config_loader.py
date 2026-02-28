@@ -316,6 +316,8 @@ class AvandraConfig(BaseModel):
     require_delta: bool = False
     exclude_last_candle: bool = True
     recommended_candles: int = 500
+    set_ready_threshold: int = 70
+    a_plus_threshold: int = 90
     max_gap_intervals_h4: int = 1
     max_gap_intervals_h1: int = 1
     max_gap_intervals_m15: int = 1
@@ -349,6 +351,26 @@ class WallHunterConfig(BaseModel):
     recommended_candles: int = 320
 
 
+class StrategyBlueprintConfig(BaseModel):
+    enabled: bool = False
+    shadow_mode: bool = True
+    dump_json: bool = True
+    dump_path: str = "backtest/output"
+    min_size_factor: float = 0.25
+    mode: str = "conservative"
+
+
+class BlueprintModuleToggle(BaseModel):
+    enabled: bool = False
+
+
+class StrategyBlueprintModulesConfig(BaseModel):
+    itee: BlueprintModuleToggle = BlueprintModuleToggle()
+    avandra: BlueprintModuleToggle = BlueprintModuleToggle()
+    ghost_sl: BlueprintModuleToggle = BlueprintModuleToggle()
+    wall_hunter: BlueprintModuleToggle = BlueprintModuleToggle()
+
+
 class _ConfigModel(BaseModel):
     model_config = ConfigDict(extra='allow')  # Allow extra fields like trading_sessions, secrets
     
@@ -359,6 +381,8 @@ class _ConfigModel(BaseModel):
     execution: ExecutionConfig = ExecutionConfig()
     logging: LoggingConfig = LoggingConfig()
     backtest: BacktestConfig = BacktestConfig()
+    strategy_blueprint: StrategyBlueprintConfig = StrategyBlueprintConfig()
+    modules: StrategyBlueprintModulesConfig = StrategyBlueprintModulesConfig()
     itee: ITEEConfig = ITEEConfig()
     avandra: AvandraConfig = AvandraConfig()
     ghost_sl: GhostSLConfig = GhostSLConfig()
@@ -496,6 +520,8 @@ __all__ = [
     "StrategyConfig",
     "LoggingConfig",
     "BacktestConfig",
+    "StrategyBlueprintConfig",
+    "StrategyBlueprintModulesConfig",
     "ITEEConfig",
     "AvandraConfig",
     "GhostSLConfig",

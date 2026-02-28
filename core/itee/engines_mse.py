@@ -72,12 +72,7 @@ def compute_mse(
     last_event = events[-1] if events else None
     last_event_type = str(last_event.event_type).upper() if last_event is not None else "NONE"
 
-    choch_event = None
-    for e in reversed(events):
-        if str(e.event_type).upper() == "CHOCH":
-            choch_event = e
-            break
-    if choch_event is not None:
+    if last_event is not None and str(last_event.event_type).upper() == "CHOCH":
         return MSEResult(
             score=100.0,
             status="CHOCH",
@@ -85,26 +80,21 @@ def compute_mse(
             last_event_type="CHOCH",
             fatigue=False,
             details={
-                "event_index": int(choch_event.index),
-                "event_direction": str(choch_event.direction),
+                "event_index": int(last_event.index),
+                "event_direction": str(last_event.direction),
             },
         )
 
-    last_internal = None
-    for e in reversed(events):
-        if str(e.event_type).upper() == "INTERNAL_BREAK":
-            last_internal = e
-            break
-    if last_internal is not None and _is_internal_break_against_trend(last_internal, trend):
+    if last_event is not None and _is_internal_break_against_trend(last_event, trend):
         return MSEResult(
             score=70.0,
             status="INTERNAL_BREAK",
             trend_context=trend,
-            last_event_type=str(last_internal.event_type).upper(),
+            last_event_type=str(last_event.event_type).upper(),
             fatigue=False,
             details={
-                "event_index": int(last_internal.index),
-                "event_direction": str(last_internal.direction),
+                "event_index": int(last_event.index),
+                "event_direction": str(last_event.direction),
             },
         )
 

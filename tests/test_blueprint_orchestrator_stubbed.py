@@ -164,3 +164,85 @@ def test_orchestrator_skips_wall_and_ghost_if_score_below_70(monkeypatch):
     assert setup is not None
     assert calls == ["itee", "avandra"]
     assert setup.state == "OBSERVATION"
+
+
+def test_orchestrator_uses_avandra_status_not_hardcoded_score(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "core.strategy_blueprint.orchestrator.telemetry.dump_unified_setup",
+        lambda *args, **kwargs: None,
+    )
+
+    def run_itee(_):
+        calls.append("itee")
+        return ITEEResultStub(40.0, "R", {}, False, False, False)
+
+    def run_avandra(_):
+        calls.append("avandra")
+        return AvandraResultStub(
+            score=65,
+            status="SET-READY",
+            side="BUY",
+            entry_zone={"top": 1.2, "bottom": 1.0, "tf": "M15"},
+            suggested_sl=0.95,
+            tp=[1.4, 1.5, 1.6],
+            killzone="LONDON",
+            data_error=False,
+        )
+
+    def run_wall(_):
+        calls.append("wall")
+        return WallHunterResultStub([], [], [], False)
+
+    def run_ghost(_):
+        calls.append("ghost")
+        return GhostSLResultStub(0.95, 1.0, "OK", False)
+
+    setup = run_blueprint(
+        _bundle(),
+        BlueprintRunners(
+            run_itee=run_itee,
+            run_avandra=run_avandra,
+            run_wall_hunter=run_wall,
+            run_ghost_sl=run_ghost,
+        ),
+        _cfg(enabled=True),
+    )
+    assert setup is not None
+    assert calls == ["itee", "avandra", "wall", "ghost"]
+    assert setup.state == "EXECUTE_READY"
+
+
+def test_orchestrator_allows_avandra_suggested_sl_fallback(monkeypatch):
+    monkeypatch.setattr(
+        "core.strategy_blueprint.orchestrator.telemetry.dump_unified_setup",
+        lambda *args, **kwargs: None,
+    )
+
+    def run_itee(_):
+        return ITEEResultStub(40.0, "R", {}, False, False, False)
+
+    def run_avandra(_):
+        return AvandraResultStub(
+            score=65,
+            status="SET-READY",
+            side="SELL",
+            entry_zone={"top": 1.2, "bottom": 1.0, "tf": "M15"},
+            suggested_sl=1.25,
+            tp=[0.9, 0.8, 0.7],
+            killzone="LONDON",
+            data_error=False,
+        )
+
+    setup = run_blueprint(
+        _bundle(),
+        BlueprintRunners(
+            run_itee=run_itee,
+            run_avandra=run_avandra,
+        ),
+        _cfg(enabled=True, ghost_enabled=False, wall_enabled=False),
+    )
+
+    assert setup is not None
+    assert setup.sl == 1.25
+    assert setup.state == "EXECUTE_READY"

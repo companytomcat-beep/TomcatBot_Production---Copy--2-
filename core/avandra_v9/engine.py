@@ -163,6 +163,8 @@ def analyze_avandra(
     max_gap_intervals_h4: int = 1,
     max_gap_intervals_h1: int = 1,
     max_gap_intervals_m15: int = 1,
+    set_ready_threshold: int = 70,
+    a_plus_threshold: int = 90,
 ) -> AvandraResult:
     try:
         h4_c = _drop_last(_coerce_candles(h4), exclude_last_candle=exclude_last_candle)
@@ -329,11 +331,13 @@ def analyze_avandra(
 
     status = "OBSERVATION"
     risk_mode = "FULL"
+    set_ready_floor = max(0, min(100, int(set_ready_threshold)))
+    a_plus_floor = max(set_ready_floor, min(100, int(a_plus_threshold)))
     if side in {"BUY", "SELL"} and sweep.valid and displacement.valid and equilibrium_allowed:
-        if confidence_score >= 90:
+        if confidence_score >= a_plus_floor:
             status = "SET-READY"
             risk_mode = "FULL"
-        elif confidence_score >= 70:
+        elif confidence_score >= set_ready_floor:
             status = "SET-READY"
             risk_mode = "50%"
         else:

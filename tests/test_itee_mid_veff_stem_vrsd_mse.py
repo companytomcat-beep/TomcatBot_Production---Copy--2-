@@ -97,3 +97,27 @@ def test_mse_state_machine_outputs():
         precomputed_events=[StructureEvent(index=16, timestamp=candles[16].timestamp, event_type="CHOCH", direction="DOWN")],
     )
     assert choch.score == 100.0
+
+
+def test_mse_uses_latest_structural_state_not_stale_choch():
+    candles = [_mk(1000 + i * 3600, 1.0 + i * 0.01) for i in range(20)]
+    major = [
+        PivotPoint(index=3, timestamp=candles[3].timestamp, price=1.10, kind="HIGH", strength="MAJOR"),
+        PivotPoint(index=5, timestamp=candles[5].timestamp, price=0.90, kind="LOW", strength="MAJOR"),
+        PivotPoint(index=8, timestamp=candles[8].timestamp, price=1.20, kind="HIGH", strength="MAJOR"),
+        PivotPoint(index=11, timestamp=candles[11].timestamp, price=1.00, kind="LOW", strength="MAJOR"),
+    ]
+    minor: list[PivotPoint] = []
+
+    res = compute_mse(
+        candles,
+        major,
+        minor,
+        precomputed_events=[
+            StructureEvent(index=12, timestamp=candles[12].timestamp, event_type="CHOCH", direction="DOWN"),
+            StructureEvent(index=16, timestamp=candles[16].timestamp, event_type="BOS", direction="UP"),
+        ],
+    )
+
+    assert res.score == 10.0
+    assert res.status == "BOS_HEALTHY"

@@ -112,12 +112,20 @@ def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int
         req[trend_tf] = max(int(req.get(trend_tf, 0)), int(bars_required.get("trend", 0) or 0))
 
     if isinstance(cfg, dict):
+        bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg.get("strategy_blueprint", {}), dict) else {}
+        bp_mods = cfg.get("modules", {}) if isinstance(cfg.get("modules", {}), dict) else {}
+        bp_enabled = bool(bp_cfg.get("enabled", False))
+
+        def _bp_module_enabled(name: str) -> bool:
+            node = bp_mods.get(name, {})
+            return bool(bp_enabled and isinstance(node, dict) and node.get("enabled", False))
+
         itee_cfg = cfg.get("itee", {}) if isinstance(cfg.get("itee", {}), dict) else {}
         av_cfg = cfg.get("avandra", {}) if isinstance(cfg.get("avandra", {}), dict) else {}
         ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg.get("ghost_sl", {}), dict) else {}
         wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg.get("wall_hunter", {}), dict) else {}
 
-        if bool(itee_cfg.get("enabled", False)):
+        if bool(itee_cfg.get("enabled", False)) or _bp_module_enabled("itee"):
             itee_n = max(
                 30,
                 _safe_int(itee_cfg.get("recommended_candles", 500), 500),
@@ -127,19 +135,19 @@ def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int
             req["H4"] = max(int(req.get("H4", 0)), int(itee_n))
             req["H1"] = max(int(req.get("H1", 0)), int(itee_n))
 
-        if bool(av_cfg.get("enabled", False)):
+        if bool(av_cfg.get("enabled", False)) or _bp_module_enabled("avandra"):
             av_n = max(40, _safe_int(av_cfg.get("recommended_candles", 500), 500))
             req["H4"] = max(int(req.get("H4", 0)), int(av_n))
             req["H1"] = max(int(req.get("H1", 0)), int(av_n))
             req["M15"] = max(int(req.get("M15", 0)), int(av_n))
 
-        if bool(ghost_cfg.get("enabled", False)):
+        if bool(ghost_cfg.get("enabled", False)) or _bp_module_enabled("ghost_sl"):
             ghost_n = max(20, _safe_int(ghost_cfg.get("recommended_candles", 120), 120))
             req["H4"] = max(int(req.get("H4", 0)), int(ghost_n))
             req["H1"] = max(int(req.get("H1", 0)), int(ghost_n))
             req["M15"] = max(int(req.get("M15", 0)), int(ghost_n))
 
-        if bool(wall_cfg.get("enabled", False)):
+        if bool(wall_cfg.get("enabled", False)) or _bp_module_enabled("wall_hunter"):
             wall_n = max(300, _safe_int(wall_cfg.get("recommended_candles", 320), 320))
             req["H4"] = max(int(req.get("H4", 0)), int(wall_n))
 

@@ -1,5 +1,7 @@
 ﻿from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from core.sl_finder_ghost.models import AnchorCandidate, Candle, GhostStatusCode
 from core.sl_finder_ghost.protocol import run_ghost_protocol
 
@@ -79,3 +81,57 @@ def test_protocol_full_pass_on_aligned_bullish_data(monkeypatch):
     assert res.M15.status == GhostStatusCode.PASS
     assert res.M15.sl_price is not None
     assert isinstance(res.verification_hash, str) and len(res.verification_hash) > 8
+
+
+def test_gate1_allows_m15_midnight_maintenance_gap(monkeypatch):
+    h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
+    h1 = _gen_bullish(18, 3600, 1_700_000_000, 150.0)
+    start_dt = datetime(2026, 2, 24, 21, 0, tzinfo=timezone.utc)
+    timestamps = [int((start_dt + timedelta(minutes=15 * i)).timestamp()) for i in range(12)]
+    tail_start = datetime(2026, 2, 25, 1, 0, tzinfo=timezone.utc)
+    timestamps.extend(int((tail_start + timedelta(minutes=15 * i)).timestamp()) for i in range(4))
+    m15 = _gen_bullish(16, 900, timestamps[0], 100.0)
+    shifted: list[Candle] = []
+    for idx, c in enumerate(m15):
+        ts = int(timestamps[idx])
+        shifted.append(
+            Candle(
+                timestamp=ts,
+                open=c.open,
+                high=c.high,
+                low=c.low,
+                close=c.close,
+                volume=c.volume,
+            )
+        )
+    m15 = shifted
+
+    class _B:
+        def __init__(self):
+            self.bias = "Bullish"
+            self.reason = "TEST_FORCE_BULLISH"
+            self.events = []
+
+    def _fake_catalog(candles):
+        return {
+            "anchors": [
+                AnchorCandidate(
+                    anchor_type="OB",
+                    grade="A",
+                    direction="BUY",
+                    zone_top=105.0,
+                    zone_bottom=104.0,
+                    index=max(0, len(candles) - 3),
+                    timestamp=int(candles[-1].timestamp),
+                    volume_spike=True,
+                )
+            ],
+            "atr14": [1.0] * len(candles),
+            "vol_sma20": [100.0] * len(candles),
+        }
+
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.derive_bias", lambda _c: _B())
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.catalog_anchors", _fake_catalog)
+
+    res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=106.0, tick_size=0.1)
+    assert res.M15.gate_failed != "G1"

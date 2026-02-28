@@ -30,6 +30,34 @@ _TF_RULES = {
 }
 
 
+def _is_weekly_market_closure_gap(prev_ts: int, cur_ts: int) -> bool:
+    prev_dt = datetime.fromtimestamp(int(prev_ts), tz=timezone.utc)
+    cur_dt = datetime.fromtimestamp(int(cur_ts), tz=timezone.utc)
+    gap_seconds = int(cur_ts) - int(prev_ts)
+    if gap_seconds < 24 * 3600:
+        return False
+    if prev_dt.weekday() == 4 and prev_dt.hour >= 21:
+        if cur_dt.weekday() == 0 and cur_dt.hour <= 3:
+            return True
+    return False
+
+
+def _is_intraday_maintenance_gap(prev_ts: int, cur_ts: int, step: int) -> bool:
+    gap_seconds = int(cur_ts) - int(prev_ts)
+    if step <= 0 or gap_seconds <= step or gap_seconds % step != 0:
+        return False
+    missing = int(gap_seconds // step) - 1
+    if missing <= 0 or missing > 4 or step > 900:
+        return False
+    prev_dt = datetime.fromtimestamp(int(prev_ts), tz=timezone.utc)
+    for i in range(missing):
+        bucket = prev_dt.timestamp() + step * (i + 1)
+        bucket_dt = datetime.fromtimestamp(int(bucket), tz=timezone.utc)
+        if bucket_dt.hour != 0 or bucket_dt.minute not in (0, 15, 30, 45):
+            return False
+    return True
+
+
 def _audit(audit: List[GateEvent], gate: str, passed: bool, reason: str, inputs: Dict[str, Any], outputs: Dict[str, Any]) -> None:
     audit.append(
         GateEvent(
@@ -75,7 +103,10 @@ def _slice_and_gap_check(candles: Sequence[Candle], tf: str) -> Tuple[List[Candl
         dt = int(slc[i].timestamp) - int(slc[i - 1].timestamp)
         if dt <= 0:
             return [], GhostStatusCode.ERR_INCOMPLETE_DATA
-        if dt > step:
+        if dt > step and not (
+            _is_weekly_market_closure_gap(int(slc[i - 1].timestamp), int(slc[i].timestamp))
+            or _is_intraday_maintenance_gap(int(slc[i - 1].timestamp), int(slc[i].timestamp), step)
+        ):
             return [], GhostStatusCode.ERR_INCOMPLETE_DATA
     return slc, None
 

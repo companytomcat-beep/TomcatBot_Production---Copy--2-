@@ -1,0 +1,878 @@
+"""Runtime bridge that turns blueprint module outputs into executable legacy signals."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+
+import pandas as pd
+
+from core.avandra_v9.engine import analyze_avandra
+from core.avandra_v9.models import AvandraResult
+from core.itee.engine import analyze_itee
+from core.itee.models import ITEEResult
+from core.sl_finder_ghost.engine import compute_sl_package
+from core.sl_finder_ghost.models import GhostSLResult
+from core.wall_hunter.engine import analyze_4h_context
+from core.wall_hunter.models import WallHunterResult
+from signal_layers.signal_generator import Signal
+
+from .contracts import (
+    AvandraResultStub,
+    Candle,
+    DataBundle,
+    DataBundleMeta,
+    GhostSLResultStub,
+    ITEEResultStub,
+    WallHunterResultStub,
+)
+from .conflict_rules import compute_rr
+from .orchestrator import BlueprintRunners, run_blueprint
+from .state_machine import STATE_EXECUTE_READY
+
+
+LAST_BLUEPRINT_DIAGNOSTICS: Dict[str, Any] = {}
+
+
+def is_primary_strategy_enabled(cfg: Dict[str, Any]) -> bool:
+    src = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    return bool(isinstance(src, dict) and src.get("enabled", False))
+
+
+def module_toggle_enabled(cfg: Dict[str, Any], name: str) -> bool:
+    mods = cfg.get("modules", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(mods, dict):
+        return False
+    node = mods.get(name, {})
+    return bool(isinstance(node, dict) and node.get("enabled", False))
+
+
+def _set_blueprint_diag(**kwargs: Any) -> None:
+    LAST_BLUEPRINT_DIAGNOSTICS.clear()
+    LAST_BLUEPRINT_DIAGNOSTICS.update(kwargs)
+
+
+def snapshot_blueprint_diagnostics() -> Dict[str, Any]:
+    return dict(LAST_BLUEPRINT_DIAGNOSTICS)
+
+
+def signal_effective_risk_percent(signal: Any, base_risk_percent: float) -> float:
+    try:
+        base = float(base_risk_percent)
+    except Exception:
+        base = 0.0
+    try:
+        factor = getattr(signal, "risk_scale_factor", None)
+        if factor is None:
+            factor = getattr(signal, "size_factor", None)
+        if factor is None:
+            return float(base)
+        scale = float(factor)
+        if scale <= 0:
+            return 0.0
+        return float(base) * float(scale)
+    except Exception:
+        return float(base)
+
+
+def _norm_timeframe(tf: str) -> str:
+    return str(tf or "").strip().upper()
+
+
+def _frame_with_time(df: Optional[pd.DataFrame]) -> pd.DataFrame:
+    if df is None or not isinstance(df, pd.DataFrame):
+        return pd.DataFrame()
+    if df.empty:
+        return df.copy()
+    out = df.copy()
+    if "time" not in out.columns and isinstance(out.index, pd.DatetimeIndex):
+        out = out.reset_index()
+        out = out.rename(columns={out.columns[0]: "time"})
+    if "time" in out.columns:
+        out["time"] = pd.to_datetime(out["time"], utc=True, errors="coerce")
+        out = out.dropna(subset=["time"])
+        out = out.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
+    return out
+
+
+def _expected_tf_seconds(tf: str) -> int:
+    return {
+        "D1": 86400,
+        "H4": 14400,
+        "H1": 3600,
+        "M15": 900,
+    }.get(_norm_timeframe(tf), 0)
+
+
+def _fill_minor_gaps_frame(df: Optional[pd.DataFrame], tf: str, *, max_missing: int = 3) -> pd.DataFrame:
+    src = _frame_with_time(df)
+    step = int(_expected_tf_seconds(tf) or 0)
+    if src.empty or step <= 0 or "time" not in src.columns:
+        return src
+
+    volume_col = "volume" if "volume" in src.columns else ("tick_volume" if "tick_volume" in src.columns else None)
+    delta_col = None
+    for name in ("delta", "volume_delta", "delta_volume"):
+        if name in src.columns:
+            delta_col = name
+            break
+
+    rows: List[Dict[str, Any]] = []
+    raw_rows = list(src.to_dict(orient="records"))
+    for i, row in enumerate(raw_rows):
+        rows.append(dict(row))
+        if i >= (len(raw_rows) - 1):
+            continue
+        cur_t = pd.Timestamp(row["time"])
+        next_t = pd.Timestamp(raw_rows[i + 1]["time"])
+        diff = int((next_t - cur_t).total_seconds())
+        if diff <= step:
+            continue
+        if diff % step != 0:
+            continue
+        missing = int(diff // step) - 1
+        if missing <= 0 or missing > int(max_missing):
+            continue
+        prev_close = float(row["close"])
+        for j in range(missing):
+            synth_time = cur_t + pd.Timedelta(seconds=step * (j + 1))
+            synth = dict(row)
+            synth["time"] = synth_time
+            synth["open"] = prev_close
+            synth["high"] = prev_close
+            synth["low"] = prev_close
+            synth["close"] = prev_close
+            if volume_col is not None:
+                synth[volume_col] = 0.0
+            if delta_col is not None:
+                synth[delta_col] = 0.0
+            rows.append(synth)
+    out = pd.DataFrame(rows)
+    if "time" in out.columns:
+        out["time"] = pd.to_datetime(out["time"], utc=True, errors="coerce")
+        out = out.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
+    return out
+
+
+def _infer_tick_size(symbol_info: Optional[Dict[str, Any]], cfg: Dict[str, Any]) -> float:
+    ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg, dict) else {}
+    if isinstance(ghost_cfg, dict):
+        raw = ghost_cfg.get("tick_size")
+        try:
+            if raw is not None and float(raw) > 0:
+                return float(raw)
+        except Exception:
+            pass
+    info = symbol_info or {}
+    for key in ("tick_size", "point"):
+        try:
+            raw = info.get(key)
+            if raw is not None and float(raw) > 0:
+                return float(raw)
+        except Exception:
+            continue
+    return 0.0001
+
+
+def _infer_pip_size(symbol: str, symbol_info: Optional[Dict[str, Any]], cfg: Dict[str, Any]) -> float:
+    wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}
+    if isinstance(wall_cfg, dict):
+        by_symbol = wall_cfg.get("pip_size_by_symbol", {})
+        if isinstance(by_symbol, dict):
+            try:
+                raw = by_symbol.get(str(symbol or "").upper())
+                if raw is not None and float(raw) > 0:
+                    return float(raw)
+            except Exception:
+                pass
+        try:
+            raw = wall_cfg.get("pip_size")
+            if raw is not None and float(raw) > 0:
+                return float(raw)
+        except Exception:
+            pass
+    info = symbol_info or {}
+    try:
+        point = float(info.get("point"))
+        digits = int(info.get("digits"))
+        if point > 0:
+            if digits in (3, 5):
+                return point * 10.0
+            return point
+    except Exception:
+        pass
+    return _infer_tick_size(symbol_info, cfg)
+
+
+def _module_dicts(candles: List[Candle]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for c in candles:
+        row = {
+            "time": int(c.ts_utc),
+            "timestamp": int(c.ts_utc),
+            "open": float(c.open),
+            "high": float(c.high),
+            "low": float(c.low),
+            "close": float(c.close),
+            "volume": float(c.volume),
+        }
+        if c.delta is not None:
+            row["delta"] = float(c.delta)
+        out.append(row)
+    return out
+
+
+def _frame_to_bundle_candles(df: Optional[pd.DataFrame]) -> List[Candle]:
+    src = _frame_with_time(df)
+    if src.empty:
+        return []
+    volume_col = "volume" if "volume" in src.columns else ("tick_volume" if "tick_volume" in src.columns else None)
+    delta_col = None
+    for name in ("delta", "volume_delta", "delta_volume"):
+        if name in src.columns:
+            delta_col = name
+            break
+    if volume_col is None:
+        return []
+    out: List[Candle] = []
+    for _, row in src.iterrows():
+        try:
+            ts = int(pd.Timestamp(row["time"]).timestamp())
+            delta_val = None
+            if delta_col is not None and pd.notna(row.get(delta_col)):
+                delta_val = float(row.get(delta_col))
+            out.append(
+                Candle(
+                    ts_utc=ts,
+                    open=float(row["open"]),
+                    high=float(row["high"]),
+                    low=float(row["low"]),
+                    close=float(row["close"]),
+                    volume=float(row[volume_col]),
+                    delta=delta_val,
+                )
+            )
+        except Exception:
+            continue
+    return out
+
+
+def slice_frames_to_time(
+    frames_by_tf: Dict[str, pd.DataFrame],
+    bar_time: Any,
+    *,
+    requirements: Optional[Dict[str, int]] = None,
+) -> Dict[str, pd.DataFrame]:
+    if not isinstance(frames_by_tf, dict):
+        return {}
+    bt = pd.to_datetime(bar_time, utc=True, errors="coerce")
+    if pd.isna(bt):
+        return {str(k).upper(): _frame_with_time(v) for k, v in frames_by_tf.items() if isinstance(v, pd.DataFrame)}
+    out: Dict[str, pd.DataFrame] = {}
+    req_map = requirements if isinstance(requirements, dict) else {}
+    for tf, raw_df in frames_by_tf.items():
+        tf_key = _norm_timeframe(tf)
+        df = _frame_with_time(raw_df)
+        if df.empty or "time" not in df.columns:
+            continue
+        sliced = df[df["time"] <= bt].copy()
+        if sliced.empty:
+            continue
+        req = int(req_map.get(tf_key, 0) or 0)
+        if req > 0 and len(sliced) > req:
+            sliced = sliced.tail(req).reset_index(drop=True)
+        out[tf_key] = sliced.reset_index(drop=True)
+    return out
+
+
+def build_data_bundle(
+    *,
+    symbol: str,
+    frames_by_tf: Dict[str, pd.DataFrame],
+    cfg: Dict[str, Any],
+    symbol_info: Optional[Dict[str, Any]] = None,
+    entry_price: Optional[float] = None,
+    exclude_last_unclosed: bool = False,
+) -> DataBundle:
+    tf_map: Dict[str, List[Candle]] = {}
+    for tf, frame in (frames_by_tf or {}).items():
+        candles = _frame_to_bundle_candles(_fill_minor_gaps_frame(frame, str(tf)))
+        if candles:
+            tf_map[_norm_timeframe(tf)] = candles
+    meta = DataBundleMeta(
+        tick_size=_infer_tick_size(symbol_info, cfg),
+        pip_size=_infer_pip_size(symbol, symbol_info, cfg),
+        exclude_last_unclosed=bool(exclude_last_unclosed),
+    )
+    return DataBundle(
+        asset=str(symbol),
+        timeframes=tf_map,
+        meta=meta,
+        entry_price=None if entry_price is None else float(entry_price),
+    )
+
+
+def _actual_itee_to_stub(result: Optional[ITEEResult]) -> ITEEResultStub:
+    if result is None:
+        return ITEEResultStub(
+            tes=0.0,
+            phase="NO_DATA",
+            labels={"D1": "RANGE", "H4": "RANGE", "H1": "RANGE"},
+            data_error=True,
+            choppy=False,
+            uncertain_regime=False,
+        )
+    labels = {
+        "D1": str(getattr(result.per_tf.get("D1"), "label", "RANGE") if result.per_tf else "RANGE").upper(),
+        "H4": str(getattr(result.per_tf.get("H4"), "label", "RANGE") if result.per_tf else "RANGE").upper(),
+        "H1": str(getattr(result.per_tf.get("H1"), "label", "RANGE") if result.per_tf else "RANGE").upper(),
+    }
+    return ITEEResultStub(
+        tes=float(result.trend_exhaustion_score),
+        phase=str(result.trend_phase),
+        labels=labels,
+        data_error=bool(result.flags.data_error),
+        choppy=bool(result.flags.choppy),
+        uncertain_regime=bool(result.flags.uncertain),
+    )
+
+
+def _actual_avandra_to_stub(result: Optional[AvandraResult]) -> AvandraResultStub:
+    if result is None:
+        return AvandraResultStub(
+            score=0,
+            status="NO-TRADE",
+            side="NONE",
+            entry_zone=None,
+            suggested_sl=None,
+            tp=None,
+            killzone="NONE",
+            data_error=True,
+        )
+    zone = None
+    if result.levels.poi_zone is not None:
+        zone = {
+            "top": float(result.levels.poi_zone.top),
+            "bottom": float(result.levels.poi_zone.bottom),
+            "tf": str(result.levels.poi_zone.tf),
+            "kind": str(result.levels.poi_zone.kind),
+        }
+    elif result.execution.entry is not None:
+        zone = {
+            "top": float(result.execution.entry),
+            "bottom": float(result.execution.entry),
+            "tf": "M15",
+            "kind": "ENTRY",
+        }
+    return AvandraResultStub(
+        score=int(result.trap_info.confidence_score),
+        status=str(result.execution.status),
+        side=str(result.execution.side),
+        entry_zone=zone,
+        suggested_sl=None if result.execution.sl is None else float(result.execution.sl),
+        tp=[float(x) if x is not None else None for x in list(result.execution.tp or [])],
+        killzone=str(result.killzone),
+        data_error=bool(result.flags.data_error),
+    )
+
+
+def _choose_ghost_sl(result: GhostSLResult) -> Optional[float]:
+    for tf_name in ("M15", "H1", "H4"):
+        tf_res = getattr(result, tf_name, None)
+        if tf_res is None:
+            continue
+        sl_price = getattr(tf_res, "sl_price", None)
+        if sl_price is None:
+            continue
+        try:
+            return float(sl_price)
+        except Exception:
+            continue
+    return None
+
+
+def _ghost_has_hard_data_error(result: GhostSLResult) -> bool:
+    for tf_name in ("M15", "H1", "H4"):
+        tf_res = getattr(result, tf_name, None)
+        status = str(getattr(tf_res, "status", "") or "").upper()
+        if status.startswith("ERR_"):
+            return True
+    return False
+
+
+def _actual_ghost_to_stub(result: Optional[GhostSLResult]) -> GhostSLResultStub:
+    if result is None:
+        return GhostSLResultStub(sl=None, risk_pct=None, risk_status="ERROR", data_error=True)
+    chosen_sl = _choose_ghost_sl(result)
+    data_error = _ghost_has_hard_data_error(result)
+    return GhostSLResultStub(
+        sl=chosen_sl,
+        risk_pct=float(result.risk_dist_pct) if result.risk_dist_pct is not None else None,
+        risk_status=str(result.risk_status),
+        data_error=bool(data_error),
+    )
+
+
+def _actual_wall_to_stub(result: Optional[WallHunterResult]) -> WallHunterResultStub:
+    if result is None:
+        return WallHunterResultStub(pools=[], poi=[], targets=[], data_error=True)
+    pools = [float(x.price) for x in list(result.liquidity_pools or [])]
+    poi: List[Dict[str, Any]] = []
+    for ob in list(result.order_blocks or []):
+        if str(ob.status).upper() == "ACTIVE":
+            poi.append(
+                {
+                    "type": "ORDER_BLOCK",
+                    "side": str(ob.type),
+                    "top": float(ob.range_high),
+                    "bottom": float(ob.range_low),
+                }
+            )
+    for zone in list(result.fvg_zones or []):
+        if str(zone.status).upper() in {"UNMITIGATED", "PARTIAL"}:
+            poi.append(
+                {
+                    "type": "FVG",
+                    "side": str(zone.type),
+                    "top": float(zone.range_high),
+                    "bottom": float(zone.range_low),
+                }
+            )
+    targets: List[float] = []
+    try:
+        if result.projected_path.target_level is not None:
+            targets.append(float(result.projected_path.target_level))
+    except Exception:
+        pass
+    return WallHunterResultStub(
+        pools=pools,
+        poi=poi,
+        targets=targets,
+        data_error=False,
+    )
+
+
+def _resolve_entry_from_setup(setup: Any) -> Optional[float]:
+    try:
+        if getattr(setup, "entry", None) is not None:
+            return float(setup.entry)
+    except Exception:
+        pass
+    zone = getattr(setup, "entry_zone", None)
+    if isinstance(zone, dict):
+        try:
+            return (float(zone.get("top")) + float(zone.get("bottom"))) * 0.5
+        except Exception:
+            return None
+    return None
+
+
+def _levels_are_valid(side: str, entry: float, sl: float, tp: float) -> bool:
+    d = str(side or "").upper()
+    if d == "BUY":
+        return float(sl) < float(entry) < float(tp)
+    if d == "SELL":
+        return float(tp) < float(entry) < float(sl)
+    return False
+
+
+def _choose_runtime_tp(
+    *,
+    side: str,
+    entry: Optional[float],
+    sl: Optional[float],
+    tp_values: List[Any],
+    min_rr_floor: float,
+) -> Optional[float]:
+    candidates: List[float] = []
+    for raw_tp in list(tp_values or []):
+        if raw_tp is None:
+            continue
+        try:
+            tp_val = float(raw_tp)
+        except Exception:
+            continue
+        candidates.append(tp_val)
+    if not candidates or entry is None or sl is None:
+        return candidates[0] if candidates else None
+
+    valid_candidates = [tp for tp in candidates if _levels_are_valid(side, float(entry), float(sl), float(tp))]
+    if not valid_candidates:
+        return candidates[0]
+
+    rr_floor = float(min_rr_floor or 0.0)
+    if rr_floor <= 0:
+        return valid_candidates[0]
+
+    passing: List[tuple[float, float]] = []
+    for tp_val in valid_candidates:
+        rr = compute_rr(side=side, entry=float(entry), sl=float(sl), tp1=float(tp_val))
+        if rr is not None and float(rr) >= rr_floor:
+            passing.append((float(tp_val), float(rr)))
+    if passing:
+        passing.sort(key=lambda item: item[1])
+        return passing[0][0]
+    return valid_candidates[0]
+
+
+def _build_runners(
+    cfg: Dict[str, Any],
+    *,
+    actual_results: Dict[str, Any],
+) -> BlueprintRunners:
+    itee_cfg = cfg.get("itee", {}) if isinstance(cfg, dict) else {}
+    av_cfg = cfg.get("avandra", {}) if isinstance(cfg, dict) else {}
+    ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg, dict) else {}
+    wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}
+
+    def run_itee(bundle: DataBundle) -> ITEEResultStub:
+        d1 = _module_dicts(list(bundle.timeframes.get("D1", [])))
+        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
+        h1 = _module_dicts(list(bundle.timeframes.get("H1", [])))
+        if not d1 or not h4 or not h1:
+            actual_results["itee"] = None
+            return _actual_itee_to_stub(None)
+        try:
+            actual = analyze_itee(
+                d1,
+                h4,
+                h1,
+                min_candles=max(10, int((itee_cfg or {}).get("min_candles", 200))),
+                exclude_last_candle=False,
+                analysis_window=max(10, int((itee_cfg or {}).get("analysis_window", 200))),
+            )
+        except Exception:
+            actual_results["itee"] = None
+            return _actual_itee_to_stub(None)
+        actual_results["itee"] = actual
+        return _actual_itee_to_stub(actual)
+
+    def run_avandra(bundle: DataBundle) -> AvandraResultStub:
+        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
+        h1 = _module_dicts(list(bundle.timeframes.get("H1", [])))
+        m15 = _module_dicts(list(bundle.timeframes.get("M15", [])))
+        if not h4 or not h1 or not m15:
+            actual_results["avandra"] = None
+            return _actual_avandra_to_stub(None)
+        try:
+            actual = analyze_avandra(
+                str(bundle.asset),
+                h4,
+                h1,
+                m15,
+                tehran_offset_minutes=int((av_cfg or {}).get("tehran_offset_minutes", 210)),
+                require_delta=bool((av_cfg or {}).get("require_delta", False)),
+                exclude_last_candle=False,
+                max_gap_intervals_h4=max(1, int((av_cfg or {}).get("max_gap_intervals_h4", 1))),
+                max_gap_intervals_h1=max(1, int((av_cfg or {}).get("max_gap_intervals_h1", 1))),
+                max_gap_intervals_m15=max(1, int((av_cfg or {}).get("max_gap_intervals_m15", 1))),
+                set_ready_threshold=max(0, int((av_cfg or {}).get("set_ready_threshold", 70) or 70)),
+                a_plus_threshold=max(0, int((av_cfg or {}).get("a_plus_threshold", 90) or 90)),
+            )
+        except Exception:
+            actual_results["avandra"] = None
+            return _actual_avandra_to_stub(None)
+        actual_results["avandra"] = actual
+        return _actual_avandra_to_stub(actual)
+
+    def run_ghost(bundle: DataBundle) -> GhostSLResultStub:
+        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
+        h1 = _module_dicts(list(bundle.timeframes.get("H1", [])))
+        m15 = _module_dicts(list(bundle.timeframes.get("M15", [])))
+        tick_size = float(bundle.meta.tick_size or 0.0)
+        if not h4 or not h1 or not m15 or tick_size <= 0 or bundle.entry_price is None:
+            actual_results["ghost_sl"] = None
+            return _actual_ghost_to_stub(None)
+        try:
+            actual = compute_sl_package(
+                h4=h4,
+                h1=h1,
+                m15=m15,
+                entry=float(bundle.entry_price),
+                tick_size=float(tick_size),
+                exclude_last_candle=False,
+            )
+        except Exception:
+            actual_results["ghost_sl"] = None
+            return _actual_ghost_to_stub(None)
+        actual_results["ghost_sl"] = actual
+        return _actual_ghost_to_stub(actual)
+
+    def run_wall(bundle: DataBundle) -> WallHunterResultStub:
+        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
+        pip_size = float(bundle.meta.pip_size or 0.0)
+        if not h4 or pip_size <= 0:
+            actual_results["wall_hunter"] = None
+            return _actual_wall_to_stub(None)
+        try:
+            actual = analyze_4h_context(
+                h4,
+                symbol=str(bundle.asset),
+                pip_size=float(pip_size),
+                atr_mode=str((wall_cfg or {}).get("atr_mode", "TR")).upper(),
+                top_k_liquidity=max(1, int((wall_cfg or {}).get("top_k_liquidity", 10))),
+                pivot_range_min=float((wall_cfg or {}).get("pivot_range_min", 0.5)),
+                bos_buffer=float((wall_cfg or {}).get("bos_buffer", 0.1)),
+                fvg_merge_gap=float((wall_cfg or {}).get("fvg_merge_gap", 0.2)),
+                displacement_body_sum_lookahead=int((wall_cfg or {}).get("displacement_body_sum_lookahead", 3)),
+                displacement_body_sum_min=float((wall_cfg or {}).get("displacement_body_sum_min", 2.0)),
+                ob_body_ratio_min=float((wall_cfg or {}).get("ob_body_ratio_min", 0.25)),
+                volume_gate_mult=float((wall_cfg or {}).get("volume_gate_mult", 1.5)),
+                allow_equal_sweep=bool((wall_cfg or {}).get("allow_equal_sweep", False)),
+            )
+        except Exception:
+            actual_results["wall_hunter"] = None
+            return _actual_wall_to_stub(None)
+        actual_results["wall_hunter"] = actual
+        return _actual_wall_to_stub(actual)
+
+    return BlueprintRunners(
+        run_itee=run_itee,
+        run_avandra=run_avandra,
+        run_ghost_sl=run_ghost,
+        run_wall_hunter=run_wall,
+    )
+
+
+def generate_blueprint_signals(
+    *,
+    symbol: str,
+    frames_by_tf: Dict[str, pd.DataFrame],
+    cfg: Dict[str, Any],
+    symbol_info: Optional[Dict[str, Any]] = None,
+    logger: Optional[logging.Logger] = None,
+    bar_time: Optional[Any] = None,
+) -> Tuple[List[Signal], Optional[Any]]:
+    lg = logger or logging.getLogger(__name__)
+    if not is_primary_strategy_enabled(cfg):
+        _set_blueprint_diag(
+            detected_count=0,
+            accepted_count=0,
+            state="DISABLED",
+            reason="BLUEPRINT_DISABLED",
+            symbol=str(symbol),
+        )
+        return [], None
+
+    bundle = build_data_bundle(
+        symbol=str(symbol),
+        frames_by_tf=frames_by_tf,
+        cfg=cfg,
+        symbol_info=symbol_info,
+        exclude_last_unclosed=False,
+    )
+    if not bundle.timeframes:
+        _set_blueprint_diag(
+            detected_count=0,
+            accepted_count=0,
+            state="NO_DATA",
+            reason="EMPTY_DATA_BUNDLE",
+            symbol=str(symbol),
+        )
+        return [], None
+
+    actual_results: Dict[str, Any] = {}
+    runners = _build_runners(cfg, actual_results=actual_results)
+    try:
+        setup = run_blueprint(bundle, runners, cfg, logger=lg)
+    except Exception:
+        _set_blueprint_diag(
+            detected_count=0,
+            accepted_count=0,
+            state="ERROR",
+            reason="ORCHESTRATOR_EXCEPTION",
+            symbol=str(symbol),
+        )
+        lg.exception("[BLUEPRINT] symbol=%s orchestrator failed", symbol)
+        return [], None
+    if setup is None:
+        _set_blueprint_diag(
+            detected_count=0,
+            accepted_count=0,
+            state="DISABLED",
+            reason="NO_SETUP",
+            symbol=str(symbol),
+        )
+        return [], None
+
+    actual_itee: Optional[ITEEResult] = actual_results.get("itee")
+    actual_avandra: Optional[AvandraResult] = actual_results.get("avandra")
+
+    if actual_itee is not None and not bool(actual_itee.mtf_bias.entry_ready):
+        _set_blueprint_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason=str(getattr(actual_itee.mtf_bias, "entry_reason", "WAIT")),
+            symbol=str(symbol),
+            reasons=list(getattr(setup, "reasons", []) or []),
+        )
+        lg.info(
+            "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
+            symbol,
+            getattr(actual_itee.mtf_bias, "entry_reason", "WAIT"),
+            getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
+        )
+        return [], setup
+
+    if str(setup.state) != STATE_EXECUTE_READY:
+        _set_blueprint_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason="STATE_NOT_EXECUTE_READY",
+            symbol=str(symbol),
+            reasons=list(getattr(setup, "reasons", []) or []),
+        )
+        lg.info(
+            "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s",
+            symbol,
+            setup.state,
+            ",".join(list(setup.reasons or [])[:6]) or "NONE",
+        )
+        return [], setup
+
+    entry = _resolve_entry_from_setup(setup)
+    sl = None if getattr(setup, "sl", None) is None else float(setup.sl)
+    tp_values = list(getattr(setup, "tp", []) or [])
+    side = str(getattr(setup, "side", "NONE")).upper()
+    strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+    rr_floor = float(strategy_cfg.get("min_rr_quality_floor", 0.0) or 0.0)
+    tp1 = _choose_runtime_tp(
+        side=side,
+        entry=None if entry is None else float(entry),
+        sl=sl,
+        tp_values=tp_values,
+        min_rr_floor=rr_floor,
+    )
+
+    if entry is None or sl is None or tp1 is None or side not in {"BUY", "SELL"}:
+        _set_blueprint_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason="INCOMPLETE_LEVELS",
+            symbol=str(symbol),
+            reasons=list(getattr(setup, "reasons", []) or []),
+        )
+        lg.info(
+            "[BLUEPRINT] symbol=%s no-signal: incomplete levels side=%s entry=%s sl=%s tp1=%s",
+            symbol,
+            side,
+            entry,
+            sl,
+            tp1,
+        )
+        return [], setup
+
+    if not _levels_are_valid(side, float(entry), float(sl), float(tp1)):
+        _set_blueprint_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason="INVALID_LEVELS",
+            symbol=str(symbol),
+            reasons=list(getattr(setup, "reasons", []) or []),
+        )
+        lg.warning(
+            "[BLUEPRINT] symbol=%s invalid levels side=%s entry=%s sl=%s tp1=%s",
+            symbol,
+            side,
+            entry,
+            sl,
+            tp1,
+        )
+        return [], setup
+
+    signal = Signal(
+        symbol=str(symbol),
+        direction="buy" if side == "BUY" else "sell",
+        entry_price=float(entry),
+        sl=float(sl),
+        tp=float(tp1),
+        confidence_score=float(getattr(actual_avandra.trap_info, "confidence_score", 0.0) if actual_avandra is not None else 0.0),
+        setup_type="BLUEPRINT",
+        setup_level=float(entry),
+        signal_idx=None,
+        signal_time=(
+            pd.to_datetime(bar_time, utc=True, errors="coerce")
+            if bar_time is not None
+            else datetime.fromtimestamp(int(setup.ts_utc), tz=timezone.utc)
+        ),
+    )
+    setattr(signal, "signal_id", f"bp-{symbol}-{int(setup.ts_utc)}-{side.lower()}")
+    setattr(signal, "size_factor", float(getattr(setup, "size_factor", 1.0) or 1.0))
+    setattr(signal, "risk_scale_factor", float(getattr(setup, "size_factor", 1.0) or 1.0))
+    setattr(signal, "blueprint_state", str(setup.state))
+    setattr(signal, "blueprint_reasons", list(getattr(setup, "reasons", []) or []))
+    setattr(signal, "blueprint_rr", getattr(setup, "rr", None))
+    setattr(signal, "tp_targets", list(tp_values))
+    if actual_avandra is not None:
+        setattr(signal, "blueprint_killzone", str(actual_avandra.killzone))
+    if actual_itee is not None:
+        setattr(signal, "blueprint_bias", str(actual_itee.mtf_bias.combined_bias))
+
+    _set_blueprint_diag(
+        detected_count=1,
+        accepted_count=1,
+        state=str(setup.state),
+        reason="SIGNAL_ACCEPTED",
+        symbol=str(symbol),
+        direction=str(side),
+        reasons=list(getattr(setup, "reasons", []) or []),
+    )
+
+    lg.info(
+        "[BLUEPRINT] symbol=%s signal=%s entry=%.5f sl=%.5f tp1=%.5f score=%.1f size_factor=%.2f",
+        symbol,
+        side,
+        float(entry),
+        float(sl),
+        float(tp1),
+        float(getattr(signal, "confidence_score", 0.0) or 0.0),
+        float(getattr(signal, "risk_scale_factor", 1.0) or 1.0),
+    )
+    return [signal], setup
+
+
+def generate_runtime_signals(
+    *,
+    symbol: str,
+    frames_by_tf: Dict[str, pd.DataFrame],
+    cfg: Dict[str, Any],
+    symbol_info: Optional[Dict[str, Any]] = None,
+    logger: Optional[logging.Logger] = None,
+    bar_time: Optional[Any] = None,
+) -> Tuple[List[Signal], Optional[Any]]:
+    lg = logger or logging.getLogger(__name__)
+    if not is_primary_strategy_enabled(cfg):
+        _set_blueprint_diag(
+            detected_count=0,
+            accepted_count=0,
+            state="DISABLED",
+            reason="BLUEPRINT_DISABLED",
+            symbol=str(symbol),
+        )
+        lg.warning("[BLUEPRINT] symbol=%s primary strategy disabled; legacy signal path is retired", symbol)
+        return [], None
+    return generate_blueprint_signals(
+        symbol=symbol,
+        frames_by_tf=frames_by_tf,
+        cfg=cfg,
+        symbol_info=symbol_info,
+        logger=lg,
+        bar_time=bar_time,
+    )
+
+
+__all__ = [
+    "build_data_bundle",
+    "generate_blueprint_signals",
+    "generate_runtime_signals",
+    "is_primary_strategy_enabled",
+    "module_toggle_enabled",
+    "signal_effective_risk_percent",
+    "slice_frames_to_time",
+    "snapshot_blueprint_diagnostics",
+]

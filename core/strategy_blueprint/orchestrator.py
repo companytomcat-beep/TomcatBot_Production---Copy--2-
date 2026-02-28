@@ -90,6 +90,10 @@ def _resolve_tp3(avandra: AvandraResultStub) -> list[Optional[float]]:
     return out
 
 
+def _avandra_supports_execution(avandra: AvandraResultStub) -> bool:
+    return str(avandra.status or "").upper() in {"SET-READY", "CONDITIONAL"}
+
+
 def _resolve_ts_utc(bundle: DataBundle) -> int:
     best = 0
     for candles in (bundle.timeframes or {}).values():
@@ -125,7 +129,7 @@ def run_blueprint(
     if avandra_enabled and callable(runners.run_avandra):
         avandra = runners.run_avandra(clean)
 
-    score_ready = int(avandra.score or 0) >= 70
+    score_ready = _avandra_supports_execution(avandra)
 
     wall = neutral_wall_hunter_stub()
     if wall_enabled and score_ready and callable(runners.run_wall_hunter):
@@ -160,7 +164,7 @@ def run_blueprint(
         avandra_score=int(avandra.score or 0),
         avandra_status=str(avandra.status or ""),
         itee_vetoed=bool(decision.vetoes.get("data_error", False) or decision.vetoes.get("choppy", False)),
-        ghost_sl=ghost.sl,
+        ghost_sl=sl,
         ghost_risk_status=str(ghost.risk_status or "OK"),
         size_factor=float(decision.size_factor),
     )
