@@ -401,6 +401,23 @@ def _ghost_has_hard_data_error(result: GhostSLResult) -> bool:
     return False
 
 
+def _ghost_failed_coherence(result: Optional[GhostSLResult]) -> bool:
+    if result is None:
+        return False
+    relevant = []
+    for tf_name in ("M15", "H1", "H4"):
+        tf_res = getattr(result, tf_name, None)
+        if tf_res is not None:
+            relevant.append(tf_res)
+    if not relevant:
+        return False
+    return all(
+        str(getattr(tf_res, "status", "") or "").upper() == "FAILED_COHERENCE"
+        or str(getattr(tf_res, "gate_failed", "") or "").upper() == "G4"
+        for tf_res in relevant
+    )
+
+
 def _actual_ghost_to_stub(result: Optional[GhostSLResult]) -> GhostSLResultStub:
     if result is None:
         return GhostSLResultStub(sl=None, risk_pct=None, risk_status="ERROR", data_error=True)
@@ -716,7 +733,32 @@ def generate_blueprint_signals(
         )
         return [], setup
 
+    if _ghost_failed_coherence(actual_results.get("ghost_sl")):
+        _set_blueprint_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason="GHOST_COHERENCE_FAILED",
+            symbol=str(symbol),
+            reasons=list(getattr(setup, "reasons", []) or []),
+        )
+        lg.info(
+            "[BLUEPRINT] symbol=%s no-signal: ghost coherence blocked side=%s",
+            symbol,
+            getattr(setup, "side", "NONE"),
+        )
+        return [], setup
+
     if str(setup.state) != STATE_EXECUTE_READY:
+        av_status = None
+        av_score = None
+        av_reason = None
+        av_side = None
+        if actual_avandra is not None:
+            av_status = getattr(actual_avandra.execution, "status", None)
+            av_score = getattr(actual_avandra.trap_info, "confidence_score", None)
+            av_reason = getattr(actual_avandra.flags, "reason", None)
+            av_side = getattr(actual_avandra.execution, "side", None)
         _set_blueprint_diag(
             detected_count=1,
             accepted_count=0,
@@ -726,10 +768,14 @@ def generate_blueprint_signals(
             reasons=list(getattr(setup, "reasons", []) or []),
         )
         lg.info(
-            "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s",
+            "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s avandra_status=%s avandra_score=%s avandra_side=%s avandra_reason=%s",
             symbol,
             setup.state,
             ",".join(list(setup.reasons or [])[:6]) or "NONE",
+            av_status,
+            av_score,
+            av_side,
+            av_reason,
         )
         return [], setup
 

@@ -52,7 +52,7 @@ risk:
     XAUUSD: 70
   min_stop_points: 10
   auto_adjust_sl_for_spread: true
-  min_volume_policy: REJECT
+  min_volume_policy: ROUND_UP_WITH_CAP
   max_risk_multiplier_when_rounding: 1.2
   commission_per_lot_per_side: 0.0
   commission_per_lot_per_side_by_symbol: {}
@@ -223,6 +223,8 @@ avandra:
   max_gap_intervals_h4: 2
   max_gap_intervals_h1: 2
   max_gap_intervals_m15: 5
+  set_ready_threshold: 65
+  a_plus_threshold: 90
 ghost_sl:
   enabled: false
   tick_size: null

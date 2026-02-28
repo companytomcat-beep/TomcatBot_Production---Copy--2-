@@ -121,6 +121,22 @@ def _ghost_failed_neutral_result() -> GhostSLResult:
     )
 
 
+def _ghost_failed_coherence_result() -> GhostSLResult:
+    return GhostSLResult(
+        signal_id="z",
+        timestamp="2026-02-27T08:30:00+00:00",
+        H4=GhostTFResult(sl_price=None, status="FAILED_COHERENCE", anchor_type="NONE", gate_failed="G4"),
+        H1=GhostTFResult(sl_price=None, status="FAILED_COHERENCE", anchor_type="NONE", gate_failed="G4"),
+        M15=GhostTFResult(sl_price=None, status="FAILED_COHERENCE", anchor_type="NONE", gate_failed="G4"),
+        verification_hash="NONE",
+        invalidation_criteria="Price close beyond Anchor level",
+        execution_mode="Ghost_v4.0",
+        risk_dist_pct=0.0,
+        risk_status="OK",
+        audit_log=[],
+    )
+
+
 def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
     start = datetime(2026, 2, 20, tzinfo=timezone.utc)
     frames = {
@@ -225,6 +241,42 @@ def test_failed_neutral_ghost_is_not_mapped_to_data_error():
     stub = rb._actual_ghost_to_stub(_ghost_failed_neutral_result())
     assert stub.data_error is False
     assert stub.sl is None
+
+
+def test_generate_blueprint_signals_blocks_when_ghost_coherence_fails(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_failed_coherence_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert signals == []
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "GHOST_COHERENCE_FAILED"
 
 
 def test_generate_blueprint_signals_chooses_tp_that_meets_rr_floor(monkeypatch):
