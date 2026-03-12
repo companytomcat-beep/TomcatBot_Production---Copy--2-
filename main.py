@@ -28,6 +28,7 @@ from core.mtf_utils import (
     load_symbol_mtf_data,
     prefetch_symbol_timeframes,
 )
+from core.symbol_profiles import apply_symbol_profile
 from core.order_validation import (
     MODIFY_REJECTED_AFTER_FILL,
     SPREAD_FLOOR_ADJUSTED,
@@ -792,6 +793,10 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             unified_tf_requirements = compute_unified_timeframe_requirements(
                 cfg_local if isinstance(cfg_local, dict) else {}
             )
+            symbol_cfg_map = {
+                str(sym).upper(): apply_symbol_profile(cfg_local if isinstance(cfg_local, dict) else {}, str(sym))
+                for sym in symbols
+            }
         except Exception:
             record_exception(
                 "main.run_cycle",
@@ -823,6 +828,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             wall_hunter_recommended_candles = 320
             blueprint_primary = False
             unified_tf_requirements = {"H4": 300, "H1": 300, "M15": 300, "D1": 300}
+            symbol_cfg_map = {str(sym).upper(): (cfg_local if isinstance(cfg_local, dict) else {}) for sym in symbols}
 
         if control_mode == "shadow":
             if not dry_mode:
@@ -913,12 +919,25 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             try:
                 if verbose:
                     logging.info('[SCAN] Analyzing %s', symbol)
+                cfg_symbol = symbol_cfg_map.get(str(symbol).upper(), cfg_local if isinstance(cfg_local, dict) else {})
+                strategy_cfg_symbol = cfg_symbol.get('strategy', {}) if isinstance(cfg_symbol, dict) else {}
+                risk_cfg_symbol = cfg_symbol.get('risk', {}) if isinstance(cfg_symbol, dict) else {}
+                execution_cfg_symbol = cfg_symbol.get('execution', {}) if isinstance(cfg_symbol, dict) else {}
+                dedup_enabled_symbol = bool(strategy_cfg_symbol.get('signal_dedup_enabled', dedup_enabled))
+                dedup_cooldown_bars_symbol = max(
+                    1,
+                    int(strategy_cfg_symbol.get('signal_dedup_cooldown_bars', dedup_cooldown_bars)),
+                )
+                dedup_bucket_atr_mult_symbol = float(
+                    strategy_cfg_symbol.get('signal_dedup_atr_bucket_mult', dedup_bucket_atr_mult)
+                )
+                risk_percent_cfg_symbol = _resolve_risk_percent(cfg_symbol if isinstance(cfg_symbol, dict) else {})
 
                 shared_tf_frames = prefetch_symbol_timeframes(
                     BASE_DIR,
                     symbol,
                     engine_obj,
-                    cfg_local if isinstance(cfg_local, dict) else {},
+                    cfg_symbol if isinstance(cfg_symbol, dict) else {},
                     requirements=unified_tf_requirements,
                     closed_only=bool(signal_use_closed_bars_only),
                     incremental=bool(incremental_enabled),
@@ -937,7 +956,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     BASE_DIR,
                     symbol,
                     engine_obj,
-                    cfg_local,
+                    cfg_symbol if isinstance(cfg_symbol, dict) else {},
                     preloaded_by_tf=shared_tf_frames,
                 )
                 df_entry = bundle.get('df_entry')
@@ -957,7 +976,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             d1_df=_shared_tf_frame("D1", itee_recommended_candles),
                             h4_df=_shared_tf_frame("H4", itee_recommended_candles),
                             h1_df=_shared_tf_frame("H1", itee_recommended_candles),
-                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
                     except Exception:
@@ -977,7 +996,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             h4_df=_shared_tf_frame("H4", avandra_recommended_candles),
                             h1_df=_shared_tf_frame("H1", avandra_recommended_candles),
                             m15_df=_shared_tf_frame("M15", avandra_recommended_candles),
-                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
                     except Exception:
@@ -997,7 +1016,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             h4_df=_shared_tf_frame("H4", ghost_recommended_candles),
                             h1_df=_shared_tf_frame("H1", ghost_recommended_candles),
                             m15_df=_shared_tf_frame("M15", ghost_recommended_candles),
-                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
                     except Exception:
@@ -1014,7 +1033,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                         run_wall_hunter_observer(
                             symbol=symbol,
                             h4_df=_shared_tf_frame("H4", wall_hunter_recommended_candles),
-                            cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                             logger=logging.getLogger(__name__),
                         )
                     except Exception:
@@ -1087,7 +1106,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     candidate_signals, _ = generate_runtime_signals(
                         symbol=symbol,
                         frames_by_tf=shared_tf_frames,
-                        cfg=cfg_local if isinstance(cfg_local, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         symbol_info=symbol_info_bp if isinstance(symbol_info_bp, dict) else None,
                         logger=logging.getLogger(__name__),
                     )
@@ -1123,7 +1142,10 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             timeframe=primary_tf,
                             recoverable=True,
                         )
-                    atr_for_dedup = atr_from_frame(df, period=int((cfg_local.get('execution', {}) if isinstance(cfg_local, dict) else {}).get('atr_window', 14)))
+                    atr_for_dedup = atr_from_frame(
+                        df,
+                        period=int(execution_cfg_symbol.get('atr_window', 14)),
+                    )
                     dedup_state = _signal_dedup_state_by_symbol.setdefault(symbol, {})
                     candidate_signals, dedup_blocked = apply_signal_dedup(
                         candidate_signals,
@@ -1132,9 +1154,9 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                         current_bar_index=max(0, len(df) - 1),
                         atr_value=atr_for_dedup,
                         state=dedup_state,
-                        enabled=bool(dedup_enabled),
-                        cooldown_bars=dedup_cooldown_bars,
-                        bucket_atr_mult=dedup_bucket_atr_mult,
+                        enabled=bool(dedup_enabled_symbol),
+                        cooldown_bars=dedup_cooldown_bars_symbol,
+                        bucket_atr_mult=dedup_bucket_atr_mult_symbol,
                     )
                     if dedup_blocked:
                         logging.info('[SCAN] %s dedup blocked %d overlapping signal(s)', symbol, len(dedup_blocked))
@@ -1182,7 +1204,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                             rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
                                 regime=regime_now,
                                 direction=action,
-                                strategy_cfg=(cfg_local.get('strategy', {}) if isinstance(cfg_local, dict) else {}),
+                                strategy_cfg=strategy_cfg_symbol,
                             )
                             if not rg_ok:
                                 _bump_regime_gate_reject(str(rg_reason), regime_now, symbol)
@@ -1211,8 +1233,8 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                         },
                                     )
                                 continue
-                            risk_cfg_local = (cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {})
-                            signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_cfg)
+                            risk_cfg_local = risk_cfg_symbol
+                            signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_cfg_symbol)
                             pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
                                 candidate_symbol=symbol,
                                 candidate_direction=action,
@@ -1407,7 +1429,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 rr_guard_enabled = False
                                 min_rr_floor = 0.0
                                 try:
-                                    strategy_cfg_local = cfg_local.get('strategy', {}) if isinstance(cfg_local, dict) else {}
+                                    strategy_cfg_local = strategy_cfg_symbol
                                     rr_guard_enabled = bool(strategy_cfg_local.get('rr_quality_guard_enabled', False))
                                     min_rr_floor = float(strategy_cfg_local.get('min_rr_quality_floor', 0.0) or 0.0)
                                 except Exception:
@@ -1466,15 +1488,15 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 except Exception:
                                     free_margin = acct_balance
                                 try:
-                                    max_cap = float((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('max_lot_cap', 1.0))
+                                    max_cap = float(risk_cfg_local.get('max_lot_cap', 1.0))
                                 except Exception:
                                     max_cap = 1.0
                                 try:
-                                    min_volume_policy = str((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('min_volume_policy', 'REJECT')).strip().upper()
+                                    min_volume_policy = str(risk_cfg_local.get('min_volume_policy', 'REJECT')).strip().upper()
                                 except Exception:
                                     min_volume_policy = 'REJECT'
                                 try:
-                                    max_risk_mult_round = float((cfg_local.get('risk', {}) if isinstance(cfg_local, dict) else {}).get('max_risk_multiplier_when_rounding', 1.2))
+                                    max_risk_mult_round = float(risk_cfg_local.get('max_risk_multiplier_when_rounding', 1.2))
                                 except Exception:
                                     max_risk_mult_round = 1.2
                                 max_vol_broker = info.get('volume_max')
@@ -1485,7 +1507,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                                 except Exception:
                                     max_vol_effective = max_cap
 
-                                signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_cfg)
+                                signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_cfg_symbol)
                                 vol_ok, vol_reason, vol = compute_volume(
                                     symbol=symbol,
                                     risk_pct=signal_risk_percent,

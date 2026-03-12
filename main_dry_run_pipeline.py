@@ -41,6 +41,7 @@ from core.mtf_utils import (
     load_symbol_mtf_data,
     prefetch_symbol_timeframes,
 )
+from core.symbol_profiles import apply_symbol_profile
 from ai_engine.volatility_analyzer import analyze_volatility
 
 
@@ -105,14 +106,30 @@ def main():
     )
     blueprint_primary = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
     unified_tf_requirements = compute_unified_timeframe_requirements(cfg if isinstance(cfg, dict) else {})
+    symbol_cfg_map = {
+        str(sym).upper(): apply_symbol_profile(cfg if isinstance(cfg, dict) else {}, str(sym))
+        for sym in symbols
+    }
 
     for symbol in symbols:
         try:
+            cfg_symbol = symbol_cfg_map.get(str(symbol).upper(), cfg if isinstance(cfg, dict) else {})
+            strategy_cfg_symbol = cfg_symbol.get('strategy', {}) if isinstance(cfg_symbol, dict) else {}
+            risk_cfg_symbol = cfg_symbol.get('risk', {}) if isinstance(cfg_symbol, dict) else {}
+            execution_cfg_symbol = cfg_symbol.get('execution', {}) if isinstance(cfg_symbol, dict) else {}
+            dedup_enabled_symbol = bool(strategy_cfg_symbol.get('signal_dedup_enabled', dedup_enabled))
+            dedup_cooldown_bars_symbol = max(
+                1,
+                int(strategy_cfg_symbol.get('signal_dedup_cooldown_bars', dedup_cooldown_bars)),
+            )
+            dedup_bucket_atr_mult_symbol = float(
+                strategy_cfg_symbol.get('signal_dedup_atr_bucket_mult', dedup_bucket_atr_mult)
+            )
             shared_tf_frames = prefetch_symbol_timeframes(
                 base_dir,
                 symbol,
                 engine,
-                cfg if isinstance(cfg, dict) else {},
+                cfg_symbol if isinstance(cfg_symbol, dict) else {},
                 requirements=unified_tf_requirements,
                 closed_only=bool(signal_use_closed_bars_only),
                 incremental=bool(incremental_enabled),
@@ -131,7 +148,7 @@ def main():
                 base_dir,
                 symbol,
                 engine,
-                cfg,
+                cfg_symbol if isinstance(cfg_symbol, dict) else {},
                 preloaded_by_tf=shared_tf_frames,
             )
             df_entry = bundle.get('df_entry')
@@ -150,7 +167,7 @@ def main():
                         d1_df=_shared_tf_frame("D1", itee_recommended_candles),
                         h4_df=_shared_tf_frame("H4", itee_recommended_candles),
                         h1_df=_shared_tf_frame("H1", itee_recommended_candles),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
                 except Exception:
@@ -162,7 +179,7 @@ def main():
                         h4_df=_shared_tf_frame("H4", avandra_recommended_candles),
                         h1_df=_shared_tf_frame("H1", avandra_recommended_candles),
                         m15_df=_shared_tf_frame("M15", avandra_recommended_candles),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
                 except Exception:
@@ -174,7 +191,7 @@ def main():
                         h4_df=_shared_tf_frame("H4", ghost_recommended_candles),
                         h1_df=_shared_tf_frame("H1", ghost_recommended_candles),
                         m15_df=_shared_tf_frame("M15", ghost_recommended_candles),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
                 except Exception:
@@ -184,7 +201,7 @@ def main():
                     run_wall_hunter_observer(
                         symbol=symbol,
                         h4_df=_shared_tf_frame("H4", wall_hunter_recommended_candles),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
                 except Exception:
@@ -201,7 +218,7 @@ def main():
             sigs, _ = generate_runtime_signals(
                 symbol=symbol,
                 frames_by_tf=shared_tf_frames,
-                cfg=cfg if isinstance(cfg, dict) else {},
+                cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                 symbol_info=symbol_info_bp if isinstance(symbol_info_bp, dict) else None,
                 logger=logging.getLogger(__name__),
             )
@@ -211,7 +228,10 @@ def main():
             except Exception:
                 regime_now = 'NORMAL'
             entry_tf = str(bundle.get('entry_tf') or bundle.get('primary_tf') or 'H4').upper()
-            atr_for_dedup = atr_from_frame(df_entry, period=int((cfg.get('execution', {}) if isinstance(cfg, dict) else {}).get('atr_window', 14)))
+            atr_for_dedup = atr_from_frame(
+                df_entry,
+                period=int(execution_cfg_symbol.get('atr_window', execution_cfg.get('atr_window', 14))),
+            )
             sym_dedup_state = dedup_state_by_symbol.setdefault(symbol, {})
             sigs, dedup_blocked = apply_signal_dedup(
                 sigs,
@@ -220,9 +240,9 @@ def main():
                 current_bar_index=max(0, len(df_entry) - 1),
                 atr_value=atr_for_dedup,
                 state=sym_dedup_state,
-                enabled=bool(dedup_enabled),
-                cooldown_bars=dedup_cooldown_bars,
-                bucket_atr_mult=dedup_bucket_atr_mult,
+                enabled=bool(dedup_enabled_symbol),
+                cooldown_bars=dedup_cooldown_bars_symbol,
+                bucket_atr_mult=dedup_bucket_atr_mult_symbol,
             )
             if dedup_blocked:
                 logging.info('Dedup blocked %d signals for %s', len(dedup_blocked), symbol)
@@ -243,7 +263,7 @@ def main():
                     rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
                         regime=regime_now,
                         direction=direction,
-                        strategy_cfg=strategy_cfg,
+                        strategy_cfg=strategy_cfg_symbol,
                     )
                     if not rg_ok:
                         logging.info(
@@ -273,7 +293,7 @@ def main():
                             info = engine.get_symbol_info(getattr(s, 'symbol')) or {}
                     except Exception:
                         info = {}
-                    risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
+                    risk_cfg = risk_cfg_symbol
                     tick_size = info.get('tick_size') or info.get('point')
                     point = info.get('point')
                     try:
@@ -352,9 +372,8 @@ def main():
                     rr_guard_enabled = False
                     min_rr_floor = 0.0
                     try:
-                        strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
-                        rr_guard_enabled = bool(strategy_cfg.get('rr_quality_guard_enabled', False))
-                        min_rr_floor = float(strategy_cfg.get('min_rr_quality_floor', 0.0) or 0.0)
+                        rr_guard_enabled = bool(strategy_cfg_symbol.get('rr_quality_guard_enabled', False))
+                        min_rr_floor = float(strategy_cfg_symbol.get('min_rr_quality_floor', 0.0) or 0.0)
                     except Exception:
                         rr_guard_enabled = False
                         min_rr_floor = 0.0
@@ -390,7 +409,7 @@ def main():
                             continue
                     risk_distance = abs(entry_price - sl_val)
                     # read risk percent from config; normalize if config uses decimal (e.g., 0.01)
-                    risk_cfg = cfg.get('risk', {}) if isinstance(cfg, dict) else {}
+                    risk_cfg = risk_cfg_symbol
                     rpercent = risk_cfg.get('risk_percent', None)
                     if rpercent is None:
                         rpercent = 1.0
@@ -422,15 +441,15 @@ def main():
                     except Exception:
                         free_margin = acct_balance
                     try:
-                        max_cap = float((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('max_lot_cap', 1.0))
+                        max_cap = float(risk_cfg_symbol.get('max_lot_cap', 1.0))
                     except Exception:
                         max_cap = 1.0
                     try:
-                        min_volume_policy = str((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('min_volume_policy', 'REJECT')).strip().upper()
+                        min_volume_policy = str(risk_cfg_symbol.get('min_volume_policy', 'REJECT')).strip().upper()
                     except Exception:
                         min_volume_policy = 'REJECT'
                     try:
-                        max_risk_mult_round = float((cfg.get('risk', {}) if isinstance(cfg, dict) else {}).get('max_risk_multiplier_when_rounding', 1.2))
+                        max_risk_mult_round = float(risk_cfg_symbol.get('max_risk_multiplier_when_rounding', 1.2))
                     except Exception:
                         max_risk_mult_round = 1.2
                     max_vol_broker = info.get('volume_max')
@@ -479,7 +498,7 @@ def main():
                         candidate_risk_percent=float(signal_risk_percent),
                         open_positions=simulated_open_positions,
                         pending_orders=None,
-                        risk_cfg=risk_cfg,
+                        risk_cfg=risk_cfg_symbol,
                     )
                     if not pr_ok:
                         logging.info(

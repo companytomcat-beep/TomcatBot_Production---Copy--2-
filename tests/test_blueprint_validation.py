@@ -45,7 +45,8 @@ def test_validation_detects_non_monotonic():
 
 
 def test_validation_detects_tail_gap():
-    seq = _candles(1700000000, 900, 7)
+    start_ts = int(datetime(2026, 2, 25, 10, 0, tzinfo=timezone.utc).timestamp())
+    seq = _candles(start_ts, 900, 7)
     # Inject gap inside tail analysis window.
     seq[-2] = Candle(ts_utc=seq[-3].ts_utc + (900 * 2), open=1, high=1, low=1, close=1, volume=1)
     seq[-1] = Candle(ts_utc=seq[-2].ts_utc + 900, open=1, high=1, low=1, close=1, volume=1)
@@ -96,6 +97,23 @@ def test_validation_allows_m15_midnight_maintenance_gap():
     t0 = int(datetime(2026, 2, 24, 23, 45, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(2026, 2, 25, 1, 0, tzinfo=timezone.utc).timestamp())
     t2 = int(datetime(2026, 2, 25, 1, 15, tzinfo=timezone.utc).timestamp())
+    seq = [
+        Candle(ts_utc=t0, open=2900.0, high=2902.0, low=2898.0, close=2901.0, volume=100),
+        Candle(ts_utc=t1, open=2901.0, high=2903.0, low=2899.0, close=2902.0, volume=120),
+        Candle(ts_utc=t2, open=2902.0, high=2904.0, low=2900.0, close=2903.0, volume=130),
+    ]
+    bundle = DataBundle(
+        asset="XAUUSD",
+        timeframes={"M15": seq},
+        meta=DataBundleMeta(tick_size=0.01, exclude_last_unclosed=False),
+    )
+    validate_data_bundle(bundle, analysis_window_bars=3)
+
+
+def test_validation_allows_m15_late_evening_to_midnight_maintenance_gap():
+    t0 = int(datetime(2026, 3, 9, 22, 45, tzinfo=timezone.utc).timestamp())
+    t1 = int(datetime(2026, 3, 10, 0, 0, tzinfo=timezone.utc).timestamp())
+    t2 = int(datetime(2026, 3, 10, 0, 15, tzinfo=timezone.utc).timestamp())
     seq = [
         Candle(ts_utc=t0, open=2900.0, high=2902.0, low=2898.0, close=2901.0, volume=100),
         Candle(ts_utc=t1, open=2901.0, high=2903.0, low=2899.0, close=2902.0, volume=120),

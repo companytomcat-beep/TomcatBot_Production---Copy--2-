@@ -64,14 +64,18 @@ def _is_market_closed_calendar_gap(prev_ts: int, cur_ts: int, tf_seconds: int) -
                 return False
             probe += timedelta(seconds=int(tf_seconds))
             continue
-        if int(tf_seconds) <= 900 and hr == 0 and minute in {0, 15, 30, 45}:
+        if int(tf_seconds) <= 900 and (
+            hr == 23
+            or (hr == 22 and minute >= 45)
+            or (hr == 0 and minute in {0, 15, 30, 45})
+        ):
             maintenance_count += 1
-            if maintenance_count > 4:
+            # Allow short overnight maintenance pauses common on CFDs/Metals.
+            if maintenance_count > 8:
                 return False
             probe += timedelta(seconds=int(tf_seconds))
             continue
         return False
-        probe += timedelta(seconds=int(tf_seconds))
     return bool(saw_missing)
 
 
