@@ -58,3 +58,6 @@ bot_state.db
 # Local runtime scratch scripts
 runtime/_run_*.py
 runtime/run_*_debug*.py
+
+# Runtime reports (generated artifacts)
+runtime/reports/
