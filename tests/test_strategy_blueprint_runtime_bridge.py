@@ -214,6 +214,48 @@ def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch
     assert signals == []
 
 
+def test_generate_blueprint_signals_can_soft_bypass_itee_entry_gate(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "itee_soft_entry_enabled": True,
+            "itee_soft_entry_reasons": ["WAIT_H1_BULLISH_FLIP", "D1_RANGE", "WAIT_H4_RANGE"],
+            "itee_soft_entry_min_avandra_score": 80,
+            "itee_soft_entry_require_execute_ready": True,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=False))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+
+
 def test_slice_frames_to_time_is_causal():
     start = datetime(2026, 2, 27, 0, 0, tzinfo=timezone.utc)
     frame = _mk_df(4, start, 15, 1.1000)
@@ -343,3 +385,29 @@ def test_try_repair_levels_fixes_wrong_side_buy_levels():
     assert repaired is True
     assert sl is not None and tp is not None
     assert rb._levels_are_valid("BUY", 1.34693, sl, tp)
+
+
+def test_can_soft_bypass_itee_entry_gate_requires_score_and_reason():
+    cfg = {
+        "strategy_blueprint": {
+            "itee_soft_entry_enabled": True,
+            "itee_soft_entry_reasons": ["D1_RANGE"],
+            "itee_soft_entry_min_avandra_score": 90,
+            "itee_soft_entry_require_execute_ready": True,
+        }
+    }
+    setup = SimpleNamespace(state="EXECUTE_READY")
+    av = _avandra_result()
+    assert rb._can_soft_bypass_itee_entry_gate(
+        cfg=cfg,
+        setup=setup,
+        actual_avandra=av,
+        entry_reason="D1_RANGE",
+    ) is False
+    av.trap_info.confidence_score = 95
+    assert rb._can_soft_bypass_itee_entry_gate(
+        cfg=cfg,
+        setup=setup,
+        actual_avandra=av,
+        entry_reason="D1_RANGE",
+    ) is True

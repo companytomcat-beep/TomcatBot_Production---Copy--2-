@@ -88,6 +88,7 @@ from core.strategy_blueprint.runtime_bridge import (
     is_primary_strategy_enabled,
     signal_effective_risk_percent,
     slice_frames_to_time,
+    snapshot_blueprint_diagnostics,
 )
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.regime_gate import bump_regime_gate_reject_stats, evaluate_regime_gate
@@ -2465,6 +2466,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "post_fill_force_close_count": 0,
             "gap_exit_stop_loss_count": 0,
             "gap_exit_take_profit_count": 0,
+            "blueprint_detected_count": 0,
+            "blueprint_accepted_count": 0,
+            "blueprint_reject_count": 0,
+            "blueprint_reason_histogram": {},
+            "blueprint_state_histogram": {},
         }
 
         for bar_time in timeline:
@@ -3118,6 +3124,26 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     logger=logging.getLogger(__name__),
                     bar_time=bar_time,
                 )
+                try:
+                    bp_diag = snapshot_blueprint_diagnostics() or {}
+                    det = int(bp_diag.get("detected_count", 0) or 0)
+                    acc = int(bp_diag.get("accepted_count", 0) or 0)
+                    runtime_stats["blueprint_detected_count"] = int(runtime_stats.get("blueprint_detected_count", 0)) + det
+                    runtime_stats["blueprint_accepted_count"] = int(runtime_stats.get("blueprint_accepted_count", 0)) + acc
+                    if det > acc:
+                        runtime_stats["blueprint_reject_count"] = int(runtime_stats.get("blueprint_reject_count", 0)) + (det - acc)
+                    reason = str(bp_diag.get("reason") or "").strip().upper()
+                    if reason:
+                        rs_hist = runtime_stats.get("blueprint_reason_histogram", {})
+                        rs_hist[reason] = int(rs_hist.get(reason, 0)) + 1
+                        runtime_stats["blueprint_reason_histogram"] = rs_hist
+                    state = str(bp_diag.get("state") or "").strip().upper()
+                    if state:
+                        st_hist = runtime_stats.get("blueprint_state_histogram", {})
+                        st_hist[state] = int(st_hist.get(state, 0)) + 1
+                        runtime_stats["blueprint_state_histogram"] = st_hist
+                except Exception:
+                    pass
                 selection_diag = getattr(signal_generator_mod, "LAST_SCORING_V2_SELECTION_DIAGNOSTICS", {}) or {}
                 diag_rows = selection_diag.get("rows", []) if isinstance(selection_diag, dict) else []
                 if isinstance(diag_rows, list) and diag_rows:

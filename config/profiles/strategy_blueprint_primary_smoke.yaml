@@ -195,6 +195,12 @@ strategy_blueprint:
   dump_path: backtest/output
   min_size_factor: 0.25
   mode: conservative
+  itee_soft_entry_enabled: true
+  itee_soft_entry_reasons:
+  - D1_RANGE
+  - WAIT_H4_RANGE
+  itee_soft_entry_min_avandra_score: 65
+  itee_soft_entry_require_execute_ready: true
 modules:
   itee:
     enabled: true

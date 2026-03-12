@@ -358,6 +358,11 @@ class StrategyBlueprintConfig(BaseModel):
     dump_path: str = "backtest/output"
     min_size_factor: float = 0.25
     mode: str = "conservative"
+    # Optional soft bypass for strict ITEE entry gate (OFF by default).
+    itee_soft_entry_enabled: bool = False
+    itee_soft_entry_reasons: List[str] = Field(default_factory=lambda: ["D1_RANGE", "WAIT_H4_RANGE"])
+    itee_soft_entry_min_avandra_score: float = 85.0
+    itee_soft_entry_require_execute_ready: bool = True
 
 
 class BlueprintModuleToggle(BaseModel):

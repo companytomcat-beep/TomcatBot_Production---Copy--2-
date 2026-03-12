@@ -378,6 +378,39 @@ def _actual_avandra_to_stub(result: Optional[AvandraResult]) -> AvandraResultStu
     )
 
 
+def _can_soft_bypass_itee_entry_gate(
+    *,
+    cfg: Dict[str, Any],
+    setup: Any,
+    actual_avandra: Optional[AvandraResult],
+    entry_reason: str,
+) -> bool:
+    bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(bp_cfg, dict):
+        return False
+    if not bool(bp_cfg.get("itee_soft_entry_enabled", False)):
+        return False
+    reason = str(entry_reason or "").strip().upper()
+    raw_allowed = bp_cfg.get("itee_soft_entry_reasons", ["D1_RANGE", "WAIT_H4_RANGE"])
+    allowed: set[str] = set()
+    if isinstance(raw_allowed, (list, tuple, set)):
+        for item in raw_allowed:
+            txt = str(item or "").strip().upper()
+            if txt:
+                allowed.add(txt)
+    if reason not in allowed:
+        return False
+    if bool(bp_cfg.get("itee_soft_entry_require_execute_ready", True)):
+        if str(getattr(setup, "state", "") or "").upper() != STATE_EXECUTE_READY:
+            return False
+    min_score = float(bp_cfg.get("itee_soft_entry_min_avandra_score", 85.0) or 85.0)
+    try:
+        score = float(getattr(actual_avandra.trap_info, "confidence_score", 0.0) if actual_avandra is not None else 0.0)
+    except Exception:
+        score = 0.0
+    return bool(score >= min_score)
+
+
 def _choose_ghost_sl(result: GhostSLResult) -> Optional[float]:
     for tf_name in ("M15", "H1", "H4"):
         tf_res = getattr(result, tf_name, None)
@@ -778,21 +811,34 @@ def generate_blueprint_signals(
     actual_avandra: Optional[AvandraResult] = actual_results.get("avandra")
 
     if actual_itee is not None and not bool(actual_itee.mtf_bias.entry_ready):
-        _set_blueprint_diag(
-            detected_count=1,
-            accepted_count=0,
-            state=str(setup.state),
-            reason=str(getattr(actual_itee.mtf_bias, "entry_reason", "WAIT")),
-            symbol=str(symbol),
-            reasons=list(getattr(setup, "reasons", []) or []),
-        )
+        entry_reason = str(getattr(actual_itee.mtf_bias, "entry_reason", "WAIT"))
+        if not _can_soft_bypass_itee_entry_gate(
+            cfg=cfg,
+            setup=setup,
+            actual_avandra=actual_avandra,
+            entry_reason=entry_reason,
+        ):
+            _set_blueprint_diag(
+                detected_count=1,
+                accepted_count=0,
+                state=str(setup.state),
+                reason=entry_reason,
+                symbol=str(symbol),
+                reasons=list(getattr(setup, "reasons", []) or []),
+            )
+            lg.info(
+                "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
+                symbol,
+                entry_reason,
+                getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
+            )
+            return [], setup
         lg.info(
-            "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
+            "[BLUEPRINT] symbol=%s soft-bypass itee gate reason=%s avandra_score=%s",
             symbol,
-            getattr(actual_itee.mtf_bias, "entry_reason", "WAIT"),
-            getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
+            entry_reason,
+            getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
         )
-        return [], setup
 
     if _ghost_failed_coherence(actual_results.get("ghost_sl")):
         _set_blueprint_diag(
