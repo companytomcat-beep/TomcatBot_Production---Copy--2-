@@ -70,6 +70,7 @@ from core.portfolio_risk import (
     evaluate_portfolio_risk,
 )
 from core.scoring_v2 import ScoringV2Breakdown
+from core.symbol_profiles import build_symbol_cfg_map
 from core.exception_hygiene import (
     merge_exception_counters_into,
     record_exception,
@@ -2148,6 +2149,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         symbols = [s for s in symbols if s in symbol_frames]
         if not symbols:
             raise RuntimeError("No symbols with usable historical data.")
+        symbol_cfg_map = build_symbol_cfg_map(cfg if isinstance(cfg, dict) else {}, symbols)
 
         initial_balance = float(args.initial_balance) if args.initial_balance is not None else (account_balance if account_balance > 0 else 10000.0)
 
@@ -2272,12 +2274,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         if itee_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
+                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
                     run_itee_observer(
                         symbol=symbol,
                         d1_df=shared_tf_data.get("D1", {}).get(symbol),
                         h4_df=shared_tf_data.get("H4", {}).get(symbol),
                         h1_df=shared_tf_data.get("H1", {}).get(symbol),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
             except Exception as exc:
@@ -2292,12 +2295,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         if avandra_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
+                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
                     run_avandra_observer(
                         symbol=symbol,
                         h4_df=shared_tf_data.get("H4", {}).get(symbol),
                         h1_df=shared_tf_data.get("H1", {}).get(symbol),
                         m15_df=shared_tf_data.get("M15", {}).get(symbol),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
             except Exception as exc:
@@ -2312,12 +2316,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         if ghost_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
+                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
                     run_ghost_observer(
                         symbol=symbol,
                         h4_df=shared_tf_data.get("H4", {}).get(symbol),
                         h1_df=shared_tf_data.get("H1", {}).get(symbol),
                         m15_df=shared_tf_data.get("M15", {}).get(symbol),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
             except Exception as exc:
@@ -2331,10 +2336,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         if wall_hunter_enabled and not blueprint_primary:
             try:
                 for symbol in symbols:
+                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
                     run_wall_hunter_observer(
                         symbol=symbol,
                         h4_df=shared_tf_data.get("H4", {}).get(symbol),
-                        cfg=cfg if isinstance(cfg, dict) else {},
+                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                         logger=logging.getLogger(__name__),
                     )
             except Exception as exc:
@@ -2479,8 +2485,49 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 bundle = symbol_frames[symbol]
                 df = bundle["df_entry"]
                 bar = df.iloc[idx]
+                cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
+                strategy_cfg_symbol = cfg_symbol.get("strategy", {}) if isinstance(cfg_symbol, dict) else {}
+                risk_cfg_symbol = cfg_symbol.get("risk", {}) if isinstance(cfg_symbol, dict) else {}
+                execution_cfg_symbol = cfg_symbol.get("execution", {}) if isinstance(cfg_symbol, dict) else {}
+                dedup_enabled_symbol = bool(strategy_cfg_symbol.get("signal_dedup_enabled", dedup_enabled))
+                dedup_cooldown_bars_symbol = max(
+                    1,
+                    int(strategy_cfg_symbol.get("signal_dedup_cooldown_bars", dedup_cooldown_bars)),
+                )
+                dedup_bucket_atr_mult_symbol = float(
+                    strategy_cfg_symbol.get("signal_dedup_atr_bucket_mult", dedup_bucket_atr_mult)
+                )
+                setup_invalidation_enabled_symbol = bool(
+                    strategy_cfg_symbol.get("setup_invalidation_enabled", setup_invalidation_enabled)
+                )
+                setup_invalidation_move_atr_mult_symbol = float(
+                    strategy_cfg_symbol.get("setup_invalidation_move_atr_mult", setup_invalidation_move_atr_mult)
+                )
+                rr_quality_guard_enabled_symbol = bool(
+                    strategy_cfg_symbol.get("rr_quality_guard_enabled", rr_quality_guard_enabled)
+                )
+                min_rr_quality_floor_symbol = float(
+                    strategy_cfg_symbol.get("min_rr_quality_floor", min_rr_quality_floor) or 0.0
+                )
+                max_lot_cap_cfg_symbol = float(risk_cfg_symbol.get("max_lot_cap", max_lot_cap_cfg) or max_lot_cap_cfg)
+                min_volume_policy_cfg_symbol = str(
+                    risk_cfg_symbol.get("min_volume_policy", min_volume_policy_cfg)
+                ).strip().upper()
+                max_risk_mult_rounding_cfg_symbol = float(
+                    risk_cfg_symbol.get("max_risk_multiplier_when_rounding", max_risk_mult_rounding_cfg)
+                    or max_risk_mult_rounding_cfg
+                )
+                max_spread_cfg_symbol = float(risk_cfg_symbol.get("max_spread", max_spread_cfg) or 0.0)
+                min_sl_spread_ratio_cfg_symbol = float(
+                    risk_cfg_symbol.get("min_sl_spread_ratio", min_sl_spread_ratio_cfg) or 0.0
+                )
+                auto_adjust_sl_for_spread_cfg_symbol = bool(
+                    risk_cfg_symbol.get("auto_adjust_sl_for_spread", auto_adjust_sl_for_spread_cfg)
+                )
+                atr_window_symbol = int(execution_cfg_symbol.get("atr_window", atr_window))
+                risk_percent_symbol = _resolve_risk_percent(cfg_symbol if isinstance(cfg_symbol, dict) else {})
                 bar_open_mid = float(bar["open"])
-                atr_for_setup_invalidation = atr_from_frame(df.iloc[: idx + 1], period=atr_window)
+                atr_for_setup_invalidation = atr_from_frame(df.iloc[: idx + 1], period=atr_window_symbol)
                 trend_state_now = str(bar.get("trend_state", "NEUTRAL")).strip().upper()
                 due = [o for o in pending_orders if o.symbol == symbol and o.execute_time == bar_time]
                 if not due:
@@ -2495,10 +2542,10 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         setup_entry=float(order.signal_entry),
                         current_price=float(open_price),
                         atr_value=float(atr_for_setup_invalidation),
-                        max_move_atr_mult=float(setup_invalidation_move_atr_mult),
+                        max_move_atr_mult=float(setup_invalidation_move_atr_mult_symbol),
                         trend_state=trend_state_now,
                         mtf_enabled=bool(mtf_enabled),
-                        enabled=bool(setup_invalidation_enabled),
+                        enabled=bool(setup_invalidation_enabled_symbol),
                     )
                     if inv_reason:
                         runtime_stats["setups_invalidated_count"] += 1
@@ -2533,7 +2580,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         candidate_risk_percent=float(getattr(order, "risk_percent", risk_percent) or risk_percent),
                         open_positions=list(broker.open_positions.values()),
                         pending_orders=pending_for_risk,
-                        risk_cfg=risk_cfg,
+                        risk_cfg=risk_cfg_symbol,
                     )
                     if not pr_ok:
                         runtime_stats["orders_skipped_portfolio_risk"] = int(
@@ -2560,7 +2607,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     sym_meta = broker.get_symbol_info(symbol) or {}
                     tick_size = sym_meta.get("tick_size") or sym_meta.get("point")
                     point = sym_meta.get("point")
-                    risk_cfg_symbol = cfg.get("risk", {}) if isinstance(cfg, dict) else {}
                     try:
                         min_stop_points_cfg = int(risk_cfg_symbol.get("min_stop_points", 10))
                     except Exception:
@@ -2640,15 +2686,15 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         tick_size=tick_size,
                         min_stop_distance=min_stop_distance,
                         freeze_level=freeze_level_price,
-                        max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                        max_spread=max_spread_cfg_symbol if (max_spread_cfg_symbol > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
                         max_spread_points=max_spread_points_cfg,
-                        min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                        min_sl_spread_ratio=min_sl_spread_ratio_cfg_symbol if min_sl_spread_ratio_cfg_symbol > 0 else None,
                     )
                     if not is_levels_ok:
                         if (
-                            auto_adjust_sl_for_spread_cfg
+                            auto_adjust_sl_for_spread_cfg_symbol
                             and str(levels_reason) == "SL_TOO_CLOSE_FOR_SPREAD"
-                            and min_sl_spread_ratio_cfg > 0
+                            and min_sl_spread_ratio_cfg_symbol > 0
                         ):
                             adj_sl, adj_tp, _ = widen_levels_for_spread_floor(
                                 direction=side,
@@ -2656,7 +2702,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 sl=float(sl),
                                 tp=float(tp),
                                 spread=spread_price,
-                                min_sl_spread_ratio=min_sl_spread_ratio_cfg,
+                                min_sl_spread_ratio=min_sl_spread_ratio_cfg_symbol,
                                 tick_size=tick_size,
                             )
                             if adj_sl is not None and adj_tp is not None:
@@ -2671,9 +2717,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                     tick_size=tick_size,
                                     min_stop_distance=min_stop_distance,
                                     freeze_level=freeze_level_price,
-                                    max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                                    max_spread=max_spread_cfg_symbol if (max_spread_cfg_symbol > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
                                     max_spread_points=max_spread_points_cfg,
-                                    min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                                    min_sl_spread_ratio=min_sl_spread_ratio_cfg_symbol if min_sl_spread_ratio_cfg_symbol > 0 else None,
                                 )
                                 if adj_ok:
                                     is_levels_ok = True
@@ -2765,9 +2811,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 tick_size=tick_size,
                                 min_stop_distance=min_stop_distance,
                                 freeze_level=freeze_level_price,
-                                max_spread=max_spread_cfg if (max_spread_cfg > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
+                                max_spread=max_spread_cfg_symbol if (max_spread_cfg_symbol > 0 and (max_spread_points_cfg is None or max_spread_points_cfg <= 0)) else None,
                                 max_spread_points=max_spread_points_cfg,
-                                min_sl_spread_ratio=min_sl_spread_ratio_cfg if min_sl_spread_ratio_cfg > 0 else None,
+                                min_sl_spread_ratio=min_sl_spread_ratio_cfg_symbol if min_sl_spread_ratio_cfg_symbol > 0 else None,
                             )
                             if corr_ok:
                                 sl = float(corr_norm_sl) if corr_norm_sl is not None else float(corr_sl)
@@ -2813,13 +2859,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 }
                             )
                             continue
-                    if rr_quality_guard_enabled and min_rr_quality_floor > 0:
+                    if rr_quality_guard_enabled_symbol and min_rr_quality_floor_symbol > 0:
                         rr_ok_exec, rr_reason_exec, rr_now_exec = validate_rr_floor(
                             direction=side,
                             entry_price=float(open_price),
                             sl=float(sl),
                             tp=float(tp),
-                            min_rr_floor=float(min_rr_quality_floor),
+                            min_rr_floor=float(min_rr_quality_floor_symbol),
                         )
                         if not rr_ok_exec:
                             runtime_stats["orders_skipped_rr_quality"] = int(
@@ -2838,7 +2884,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                     "reason_code": str(rr_reason_exec),
                                     "direction": side,
                                     "rr_ratio": float(rr_now_exec or 0.0),
-                                    "rr_floor": float(min_rr_quality_floor),
+                                    "rr_floor": float(min_rr_quality_floor_symbol),
                                 }
                             )
                             if signal_log_enabled:
@@ -2856,7 +2902,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                         "signal_reason": f"RR_QUALITY_{rr_reason_exec}",
                                         "signal_tf": str(primary_timeframe),
                                         "rr_ratio": float(rr_now_exec or 0.0),
-                                        "rr_floor": float(min_rr_quality_floor),
+                                        "rr_floor": float(min_rr_quality_floor_symbol),
                                     },
                                 )
                             continue
@@ -2870,12 +2916,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         sl_distance = float(risk_dist)
                     min_vol = sym_meta.get("volume_min")
                     max_vol_broker = sym_meta.get("volume_max")
-                    max_vol_effective = max_lot_cap_cfg
+                    max_vol_effective = max_lot_cap_cfg_symbol
                     try:
                         if max_vol_broker is not None and float(max_vol_broker) > 0:
-                            max_vol_effective = min(float(max_vol_broker), float(max_lot_cap_cfg))
+                            max_vol_effective = min(float(max_vol_broker), float(max_lot_cap_cfg_symbol))
                     except Exception:
-                        max_vol_effective = max_lot_cap_cfg
+                        max_vol_effective = max_lot_cap_cfg_symbol
                     order_risk_percent = float(getattr(order, "risk_percent", risk_percent) or risk_percent)
                     is_vol_ok, vol_reason, vol = compute_volume(
                         symbol=symbol,
@@ -2887,8 +2933,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         volume_step=sym_meta.get("volume_step"),
                         free_margin=broker.get_account_balance(),
                         account_balance=broker.get_account_balance(),
-                        min_volume_policy=min_volume_policy_cfg,
-                        max_risk_multiplier_when_rounding=max_risk_mult_rounding_cfg,
+                        min_volume_policy=min_volume_policy_cfg_symbol,
+                        max_risk_multiplier_when_rounding=max_risk_mult_rounding_cfg_symbol,
                     )
                     if str(vol_reason) in (
                         ROUNDED_TO_MIN_VOLUME,
@@ -2992,6 +3038,74 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 bundle = symbol_frames[symbol]
                 df = bundle["df_entry"]
                 bar = df.iloc[idx]
+                cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
+                strategy_cfg_symbol = cfg_symbol.get("strategy", {}) if isinstance(cfg_symbol, dict) else {}
+                risk_cfg_symbol = cfg_symbol.get("risk", {}) if isinstance(cfg_symbol, dict) else {}
+                execution_cfg_symbol = cfg_symbol.get("execution", {}) if isinstance(cfg_symbol, dict) else {}
+                dedup_enabled_symbol = bool(strategy_cfg_symbol.get("signal_dedup_enabled", dedup_enabled))
+                dedup_cooldown_bars_symbol = max(
+                    1,
+                    int(strategy_cfg_symbol.get("signal_dedup_cooldown_bars", dedup_cooldown_bars)),
+                )
+                dedup_bucket_atr_mult_symbol = float(
+                    strategy_cfg_symbol.get("signal_dedup_atr_bucket_mult", dedup_bucket_atr_mult)
+                )
+                rr_quality_guard_enabled_symbol = bool(
+                    strategy_cfg_symbol.get("rr_quality_guard_enabled", rr_quality_guard_enabled)
+                )
+                min_rr_quality_floor_symbol = float(
+                    strategy_cfg_symbol.get("min_rr_quality_floor", min_rr_quality_floor) or 0.0
+                )
+                risk_percent_symbol = _resolve_risk_percent(cfg_symbol if isinstance(cfg_symbol, dict) else {})
+                trail_atr_multiplier_symbol = float(
+                    execution_cfg_symbol.get("trail_atr_multiplier", trail_atr_multiplier)
+                )
+                atr_window_symbol = int(execution_cfg_symbol.get("atr_window", atr_window))
+                partial_tp_pct_symbol = float(execution_cfg_symbol.get("partial_tp_pct", partial_tp_pct))
+                partial_rr_symbol = float(execution_cfg_symbol.get("partial_rr", partial_rr))
+                be_enabled_symbol = bool(execution_cfg_symbol.get("be_enabled", be_enabled))
+                be_trigger_rr_symbol = float(execution_cfg_symbol.get("be_trigger_rr", be_trigger_rr))
+                be_offset_ticks_symbol = int(execution_cfg_symbol.get("be_offset_ticks", be_offset_ticks))
+                trailing_enabled_symbol = bool(execution_cfg_symbol.get("trailing_enabled", trailing_enabled))
+                trailing_start_rr_symbol = float(execution_cfg_symbol.get("trailing_start_rr", trailing_start_rr))
+                trailing_step_rr_symbol = float(execution_cfg_symbol.get("trailing_step_rr", trailing_step_rr))
+                time_mgmt_cfg_symbol = {
+                    "time_mgmt_enabled": bool(
+                        execution_cfg_symbol.get("time_mgmt_enabled", time_mgmt_cfg.get("time_mgmt_enabled", False))
+                    ),
+                    "time_mgmt_entry_tf_only": bool(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_entry_tf_only", time_mgmt_cfg.get("time_mgmt_entry_tf_only", True)
+                        )
+                    ),
+                    "time_mgmt_grace_bars": int(
+                        execution_cfg_symbol.get("time_mgmt_grace_bars", time_mgmt_cfg.get("time_mgmt_grace_bars", 12))
+                    ),
+                    "time_mgmt_protection_bars": int(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_protection_bars", time_mgmt_cfg.get("time_mgmt_protection_bars", 24)
+                        )
+                    ),
+                    "time_mgmt_hard_bars": int(
+                        execution_cfg_symbol.get("time_mgmt_hard_bars", time_mgmt_cfg.get("time_mgmt_hard_bars", 48))
+                    ),
+                    "time_mgmt_allow_loss_exit": bool(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_allow_loss_exit", time_mgmt_cfg.get("time_mgmt_allow_loss_exit", False)
+                        )
+                    ),
+                    "time_mgmt_max_loss_r_multiple": float(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_max_loss_r_multiple",
+                            time_mgmt_cfg.get("time_mgmt_max_loss_r_multiple", 0.2),
+                        )
+                    ),
+                    "time_mgmt_min_progress_r": float(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_min_progress_r", time_mgmt_cfg.get("time_mgmt_min_progress_r", 0.2)
+                        )
+                    ),
+                }
                 runtime_stats["bars_processed"] += 1
                 processed_symbol_bars += 1
                 if processed_symbol_bars % 120 == 0 or processed_symbol_bars == total_symbol_bars:
@@ -3052,19 +3166,19 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     updated = manage_open_positions(
                         guardian_positions,
                         hist,
-                        trail_atr_multiplier=trail_atr_multiplier,
-                        atr_window=atr_window,
+                        trail_atr_multiplier=trail_atr_multiplier_symbol,
+                        atr_window=atr_window_symbol,
                         engine=broker,
-                        partial_tp_pct=partial_tp_pct,
-                        partial_rr=partial_rr,
-                        be_enabled=be_enabled,
-                        be_trigger_rr=be_trigger_rr,
-                        be_offset_ticks=be_offset_ticks,
-                        trailing_enabled=trailing_enabled,
-                        trailing_start_rr=trailing_start_rr,
-                        trailing_step_rr=trailing_step_rr,
+                        partial_tp_pct=partial_tp_pct_symbol,
+                        partial_rr=partial_rr_symbol,
+                        be_enabled=be_enabled_symbol,
+                        be_trigger_rr=be_trigger_rr_symbol,
+                        be_offset_ticks=be_offset_ticks_symbol,
+                        trailing_enabled=trailing_enabled_symbol,
+                        trailing_start_rr=trailing_start_rr_symbol,
+                        trailing_step_rr=trailing_step_rr_symbol,
                         tick_size=tick_size_for_guardian,
-                        time_mgmt_cfg=time_mgmt_cfg,
+                        time_mgmt_cfg=time_mgmt_cfg_symbol,
                         management_timeframe=management_tf_for_symbol,
                         entry_timeframe=management_tf_for_symbol,
                     )
@@ -3119,7 +3233,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 signals, _ = generate_runtime_signals(
                     symbol=symbol,
                     frames_by_tf=sliced_frames,
-                    cfg=cfg if isinstance(cfg, dict) else {},
+                    cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
                     symbol_info=sym_info.get(symbol) if isinstance(sym_info.get(symbol), dict) else None,
                     logger=logging.getLogger(__name__),
                     bar_time=bar_time,
@@ -3443,9 +3557,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     current_bar_index=idx,
                     atr_value=atr_for_dedup,
                     state=dedup_state,
-                    enabled=bool(dedup_enabled),
-                    cooldown_bars=dedup_cooldown_bars,
-                    bucket_atr_mult=dedup_bucket_atr_mult,
+                    enabled=bool(dedup_enabled_symbol),
+                    cooldown_bars=dedup_cooldown_bars_symbol,
+                    bucket_atr_mult=dedup_bucket_atr_mult_symbol,
                 )
                 if dedup_blocked:
                     runtime_stats["duplicate_signal_blocks_dedup"] += int(len(dedup_blocked))
@@ -3481,7 +3595,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
                         regime=regime_now,
                         direction=side,
-                        strategy_cfg=strategy_cfg,
+                        strategy_cfg=strategy_cfg_symbol,
                     )
                     if not rg_ok:
                         bump_regime_gate_reject_stats(runtime_stats, rg_reason, regime_now, symbol)
@@ -3504,14 +3618,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     if any(o.symbol == symbol and o.side == side for o in pending_orders):
                         runtime_stats["duplicate_signal_blocks"] += 1
                         continue
-                    signal_risk_percent = signal_effective_risk_percent(sig, risk_percent)
+                    signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_symbol)
                     pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
                         candidate_symbol=symbol,
                         candidate_direction=side,
                         candidate_risk_percent=float(signal_risk_percent),
                         open_positions=list(broker.open_positions.values()),
                         pending_orders=list(pending_orders),
-                        risk_cfg=risk_cfg,
+                        risk_cfg=risk_cfg_symbol,
                     )
                     if not pr_ok:
                         runtime_stats["max_open_blocks"] += 1
@@ -3556,13 +3670,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     rr_ratio = (numer / denom) if denom > 0 else 2.0
                     if rr_ratio <= 0 or not math.isfinite(rr_ratio):
                         rr_ratio = 2.0
-                    if rr_quality_guard_enabled and min_rr_quality_floor > 0:
+                    if rr_quality_guard_enabled_symbol and min_rr_quality_floor_symbol > 0:
                         rr_ok_sched, rr_reason_sched, rr_now_sched = validate_rr_floor(
                             direction=side,
                             entry_price=float(sig_entry),
                             sl=float(sig_sl),
                             tp=float(sig_tp),
-                            min_rr_floor=float(min_rr_quality_floor),
+                            min_rr_floor=float(min_rr_quality_floor_symbol),
                         )
                         if not rr_ok_sched:
                             runtime_stats["orders_skipped_rr_quality"] = int(
@@ -3587,7 +3701,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                         "signal_reason": f"RR_QUALITY_{rr_reason_sched}",
                                         "signal_tf": str(primary_timeframe),
                                         "rr_ratio": float(rr_now_sched or 0.0),
-                                        "rr_floor": float(min_rr_quality_floor),
+                                        "rr_floor": float(min_rr_quality_floor_symbol),
                                     },
                                 )
                             continue
@@ -3596,13 +3710,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         symbol=symbol,
                         entry_tf=entry_tf_for_symbol,
                         atr_value=atr_for_dedup,
-                        bucket_atr_mult=dedup_bucket_atr_mult,
+                        bucket_atr_mult=dedup_bucket_atr_mult_symbol,
                     )
                     sig_key = serialize_signal_key(sig_key_tuple)
                     setup_type = str(getattr(sig, "setup_type", "GENERIC") or "GENERIC").upper()
                     setup_level_bucket = int(sig_key_tuple[-1])
 
-                    signal_risk_percent = signal_effective_risk_percent(sig, risk_percent)
+                    signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_symbol)
                     pending_orders.append(
                         PendingOrder(
                             symbol=symbol,

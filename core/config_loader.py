@@ -87,6 +87,15 @@ class StrategyConfig(BaseModel):
     symbol_session_profile_enabled: bool = False
     # Example: {"XAUUSD": ["london","ny"], "USDJPY": ["asia","london"]}
     symbol_session_profiles: Dict[str, List[str]] = Field(default_factory=dict)
+    # General per-symbol config overrides (opt-in).
+    # Example:
+    #   symbol_profiles_enabled: true
+    #   symbol_profiles:
+    #     XAUUSD:
+    #       strategy: { score_threshold: 55, min_rr_quality_floor: 0.8 }
+    #       risk: { risk_percent: 0.5, max_spread_points: 80 }
+    symbol_profiles_enabled: bool = False
+    symbol_profiles: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     # Optional RR-quality guard (0/false keeps legacy behavior).
     rr_quality_guard_enabled: bool = False
     min_rr_quality_floor: float = 0.0
