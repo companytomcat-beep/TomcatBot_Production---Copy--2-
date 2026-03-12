@@ -7,8 +7,8 @@ risk:
   risk_percent: 1.0
   max_open_trades: 10
   portfolio_risk_enabled: true
-  max_total_open_risk_pct: 2.5
-  max_symbol_open_risk_pct: 1.0
+  max_total_open_risk_pct: 8.0
+  max_symbol_open_risk_pct: 3.0
   currency_exposure_enabled: true
   max_currency_open_risk_pct: 2.0
   currency_exposure_allowlist:
@@ -21,7 +21,7 @@ risk:
   - CAD
   portfolio_assume_missing_risk_pct: 1.0
   correlation_guard_enabled: true
-  correlation_max_open_per_group: 1
+  correlation_max_open_per_group: 3
   correlation_groups:
     USD_QUOTE:
       symbols:
@@ -53,7 +53,7 @@ risk:
   min_stop_points: 10
   auto_adjust_sl_for_spread: true
   min_volume_policy: ROUND_UP_WITH_CAP
-  max_risk_multiplier_when_rounding: 1.2
+  max_risk_multiplier_when_rounding: 3.0
   commission_per_lot_per_side: 0.0
   commission_per_lot_per_side_by_symbol: {}
   slippage_points: 0.0
@@ -114,7 +114,7 @@ strategy:
     ny:
     - 12
     - 21
-  score_threshold: 58
+  score_threshold: 55
   score_threshold_runtime_override: null
   adaptive_strictness_enabled: false
   adaptive_strictness_window_cycles: 100
@@ -125,11 +125,11 @@ strategy:
   adaptive_strictness_min_score_threshold: 45
   adaptive_strictness_max_score_threshold: 85
   regime_gate_enabled: true
-  direction_mode: SELL_ONLY
+  direction_mode: BOTH
   regime_allowed_directions:
-    QUIET: SELL_ONLY
-    NORMAL: SELL_ONLY
-    VOLATILE: SELL_ONLY
+    QUIET: BOTH
+    NORMAL: BOTH
+    VOLATILE: BOTH
     EXTREME: NONE
   rr_target: 2.0
   sl_atr_buffer_mult: 0.6
@@ -147,7 +147,7 @@ strategy:
   context_scoring_enabled: true
   sweep_freshness_enforced: true
   rr_quality_guard_enabled: true
-  min_rr_quality_floor: 1.2
+  min_rr_quality_floor: 0.6
   scoring_v2_quality_weights:
     base_sweep: 0.2
     volume_confirmation: 0.2
@@ -180,10 +180,10 @@ strategy:
   scoring_v2_rollout_max_fallback_rate: 0.05
   scoring_v2_rollout_require_zero_kill_switch: true
   signal_dedup_enabled: true
-  signal_dedup_cooldown_bars: 12
+  signal_dedup_cooldown_bars: 8
   signal_dedup_atr_bucket_mult: 0.25
   setup_invalidation_enabled: true
-  setup_invalidation_move_atr_mult: 1.5
+  setup_invalidation_move_atr_mult: 3.0
   news_filter_enabled: false
   news_filter_fail_mode: ALLOW
   news_filter_window_minutes: 30

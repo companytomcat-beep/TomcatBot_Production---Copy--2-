@@ -1,6 +1,7 @@
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -317,3 +318,28 @@ def test_generate_blueprint_signals_chooses_tp_that_meets_rr_floor(monkeypatch):
     assert setup is not None
     assert len(signals) == 1
     assert abs(signals[0].tp - 1.1040) < 1e-9
+
+
+def test_augment_tp_candidates_with_wall_targets_appends_unique_values():
+    setup = SimpleNamespace(
+        modules={
+            "wall_hunter": SimpleNamespace(targets=[1.1060, 1.1040, "bad", None]),
+        }
+    )
+    base = [1.1005, 1.1040, None]
+    merged = rb._augment_tp_candidates_with_wall_targets(setup=setup, tp_values=base)
+    assert merged[:3] == base
+    assert 1.1060 in merged
+    assert merged.count(1.1040) == 1
+
+
+def test_try_repair_levels_fixes_wrong_side_buy_levels():
+    sl, tp, repaired = rb._try_repair_levels(
+        side="BUY",
+        entry=1.34693,
+        sl=1.34793,
+        tp=1.3489485,
+    )
+    assert repaired is True
+    assert sl is not None and tp is not None
+    assert rb._levels_are_valid("BUY", 1.34693, sl, tp)

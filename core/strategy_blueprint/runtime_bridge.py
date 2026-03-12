@@ -16,6 +16,7 @@ from core.sl_finder_ghost.engine import compute_sl_package
 from core.sl_finder_ghost.models import GhostSLResult
 from core.wall_hunter.engine import analyze_4h_context
 from core.wall_hunter.models import WallHunterResult
+from core.order_validation import reanchor_levels_to_fill
 from signal_layers.signal_generator import Signal
 
 from .contracts import (
@@ -533,6 +534,66 @@ def _choose_runtime_tp(
     return valid_candidates[0]
 
 
+def _try_repair_levels(
+    *,
+    side: str,
+    entry: Optional[float],
+    sl: Optional[float],
+    tp: Optional[float],
+) -> Tuple[Optional[float], Optional[float], bool]:
+    """Attempt deterministic pre-execution level repair.
+
+    Some module combinations can produce inverted SL/TP sides for the chosen
+    direction. We re-anchor distances around entry (fill==entry at this stage)
+    and accept only if directional validity is restored.
+    """
+    if entry is None or sl is None or tp is None:
+        return sl, tp, False
+    if _levels_are_valid(str(side), float(entry), float(sl), float(tp)):
+        return sl, tp, False
+    try:
+        new_sl, new_tp = reanchor_levels_to_fill(
+            str(side),
+            float(entry),
+            float(sl),
+            float(tp),
+            float(entry),
+        )
+    except Exception:
+        return sl, tp, False
+    if new_sl is None or new_tp is None:
+        return sl, tp, False
+    if not _levels_are_valid(str(side), float(entry), float(new_sl), float(new_tp)):
+        return sl, tp, False
+    return float(new_sl), float(new_tp), True
+
+
+def _augment_tp_candidates_with_wall_targets(
+    *,
+    setup: Any,
+    tp_values: List[Any],
+) -> List[Any]:
+    out = list(tp_values or [])
+    try:
+        modules = getattr(setup, "modules", None)
+        if not isinstance(modules, dict):
+            return out
+        wall = modules.get("wall_hunter")
+        wall_targets = getattr(wall, "targets", None)
+        if not isinstance(wall_targets, list):
+            return out
+        for raw in wall_targets:
+            try:
+                val = float(raw)
+            except Exception:
+                continue
+            if val not in out:
+                out.append(val)
+    except Exception:
+        return out
+    return out
+
+
 def _build_runners(
     cfg: Dict[str, Any],
     *,
@@ -782,6 +843,7 @@ def generate_blueprint_signals(
     entry = _resolve_entry_from_setup(setup)
     sl = None if getattr(setup, "sl", None) is None else float(setup.sl)
     tp_values = list(getattr(setup, "tp", []) or [])
+    tp_values = _augment_tp_candidates_with_wall_targets(setup=setup, tp_values=tp_values)
     side = str(getattr(setup, "side", "NONE")).upper()
     strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
     rr_floor = float(strategy_cfg.get("min_rr_quality_floor", 0.0) or 0.0)
@@ -792,6 +854,22 @@ def generate_blueprint_signals(
         tp_values=tp_values,
         min_rr_floor=rr_floor,
     )
+    repaired = False
+    sl, tp1, repaired = _try_repair_levels(
+        side=side,
+        entry=None if entry is None else float(entry),
+        sl=sl,
+        tp=tp1,
+    )
+    if repaired:
+        lg.info(
+            "[BLUEPRINT] symbol=%s repaired levels side=%s entry=%s sl=%s tp1=%s",
+            symbol,
+            side,
+            entry,
+            sl,
+            tp1,
+        )
 
     if entry is None or sl is None or tp1 is None or side not in {"BUY", "SELL"}:
         _set_blueprint_diag(

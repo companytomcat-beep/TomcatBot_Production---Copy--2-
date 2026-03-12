@@ -596,6 +596,19 @@ class BacktestBroker:
                 "ticket": key,
                 "symbol": pos.get("symbol"),
                 "event": "modify_position",
+                "event_type": (
+                    "BREAKEVEN_UPDATE"
+                    if reason_norm == "BE"
+                    else (
+                        "TRAILING_UPDATE"
+                        if reason_norm == "TRAILING"
+                        else (
+                            "TIME_MGMT_PROTECT_UPDATE"
+                            if reason_norm == "TIME_MGMT_PROTECT"
+                            else "MODIFY_POSITION"
+                        )
+                    )
+                ),
                 "reason": reason_norm if reason_norm else None,
                 "old_sl": old_sl,
                 "new_sl": new_sl,
