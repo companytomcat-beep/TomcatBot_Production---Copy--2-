@@ -127,9 +127,9 @@ strategy:
   regime_gate_enabled: true
   direction_mode: BOTH
   regime_allowed_directions:
-    QUIET: SELL_ONLY
-    NORMAL: SELL_ONLY
-    VOLATILE: SELL_ONLY
+    QUIET: BOTH
+    NORMAL: BOTH
+    VOLATILE: BOTH
     EXTREME: NONE
   rr_target: 2.0
   sl_atr_buffer_mult: 0.6

@@ -218,6 +218,9 @@ class StrategyConfig(BaseModel):
     signal_dedup_atr_bucket_mult: float = 0.25
     setup_invalidation_enabled: bool = False
     setup_invalidation_move_atr_mult: float = 1.5
+    # For market-entry scheduling (signal now, execute next bar open), invalidation can be too strict.
+    # Keep legacy behavior by default (True), configurable per environment/profile.
+    setup_invalidation_apply_on_scheduled_market_orders: bool = True
     # News-filter operational controls.
     news_filter_enabled: bool = True
     news_filter_fail_mode: str = "ALLOW"  # ALLOW | BLOCK
@@ -372,6 +375,13 @@ class StrategyBlueprintConfig(BaseModel):
     itee_soft_entry_reasons: List[str] = Field(default_factory=lambda: ["D1_RANGE", "WAIT_H4_RANGE"])
     itee_soft_entry_min_avandra_score: float = 85.0
     itee_soft_entry_require_execute_ready: bool = True
+    # Optional soft bypass for non-EXECUTE_READY setup state (OFF by default).
+    state_soft_entry_enabled: bool = False
+    state_soft_entry_allowed_states: List[str] = Field(default_factory=lambda: ["ARMED"])
+    state_soft_entry_min_avandra_score: float = 80.0
+    state_soft_entry_require_side_match: bool = True
+    # Ghost coherence can be a hard gate in strict mode; configurable for exploratory/live-tuning phases.
+    ghost_coherence_hard_block: bool = True
 
 
 class BlueprintModuleToggle(BaseModel):
