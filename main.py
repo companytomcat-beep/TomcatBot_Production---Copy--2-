@@ -2623,16 +2623,22 @@ def main() -> None:
             )
         symbols: List[str] = cfg.get('symbols', [])
         try:
-            strategy_cfg = cfg.get('strategy', {}) if isinstance(cfg, dict) else {}
             tf_cfg = config_loader.resolve_timeframes(cfg)
-            sell_enabled = bool(strategy_cfg.get('sell_signals_enabled', False))
+            modules_cfg = cfg.get('modules', {}) if isinstance(cfg, dict) else {}
+            blueprint_enabled = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
             logging.info(
-                '[INIT] SELL signals enabled=%s (mtf_enabled=%s)',
-                sell_enabled,
+                '[INIT] Strategy=BLUEPRINT_ONLY enabled=%s (mtf_enabled=%s modules=%s)',
+                blueprint_enabled,
                 bool(tf_cfg.get('mtf_enabled', False)),
+                {
+                    'itee': bool((modules_cfg.get('itee') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
+                    'avandra': bool((modules_cfg.get('avandra') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
+                    'ghost_sl': bool((modules_cfg.get('ghost_sl') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
+                    'wall_hunter': bool((modules_cfg.get('wall_hunter') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
+                },
             )
         except Exception:
-            logging.exception('[INIT] Failed to resolve SELL enablement summary')
+            logging.exception('[INIT] Failed to resolve strategy summary')
         logging.info('[INIT] Loaded %d symbols from config', len(symbols))
         print(f'[BOOT] [07/07] Ready! Loaded {len(symbols)} symbols')
         logging.info('[BOOT] ========== STARTUP COMPLETE ==========')
