@@ -1,0 +1,547 @@
+mt5:
+  path: ''
+  login: ''
+  password: ''
+  server: ''
+risk:
+  risk_percent: 1.0
+  max_open_trades: 10
+  portfolio_risk_enabled: true
+  max_total_open_risk_pct: 2.5
+  max_symbol_open_risk_pct: 1.0
+  currency_exposure_enabled: true
+  max_currency_open_risk_pct: 2.0
+  currency_exposure_allowlist:
+  - USD
+  - EUR
+  - GBP
+  - JPY
+  - AUD
+  - CHF
+  - CAD
+  portfolio_assume_missing_risk_pct: 1.0
+  correlation_guard_enabled: true
+  correlation_max_open_per_group: 1
+  correlation_groups:
+    USD_QUOTE:
+      symbols:
+      - EURUSD
+      - GBPUSD
+      - AUDUSD
+      - NZDUSD
+      - XAUUSD
+      max_open: 1
+    USD_BASE:
+      symbols:
+      - USDJPY
+      - USDCAD
+      - USDCHF
+      max_open: 1
+    JPY_CROSS:
+      symbols:
+      - USDJPY
+      - EURJPY
+      - GBPJPY
+      - AUDJPY
+      max_open: 1
+  max_lot_cap: 0.01
+  max_spread: 0.4
+  max_spread_points: 40
+  min_sl_spread_ratio: 2.5
+  max_spread_points_by_symbol:
+    XAUUSD: 70
+  min_stop_points: 10
+  auto_adjust_sl_for_spread: true
+  min_volume_policy: REJECT
+  max_risk_multiplier_when_rounding: 1.2
+  commission_per_lot_per_side: 0.0
+  commission_per_lot_per_side_by_symbol: {}
+  slippage_points: 0.0
+  slippage_points_by_symbol: {}
+  swap_per_lot_per_day_buy: 0.0
+  swap_per_lot_per_day_sell: 0.0
+  swap_per_lot_per_day_buy_by_symbol: {}
+  swap_per_lot_per_day_sell_by_symbol: {}
+  daily_weekly_brake_enabled: false
+  daily_loss_brake_pct: 0.0
+  weekly_loss_brake_pct: 0.0
+  risk_brake_mode: SHADOW_ONLY
+  risk_brake_cooldown_hours: 24
+symbols:
+- EURUSD
+- GBPUSD
+- AUDUSD
+- NZDUSD
+- USDJPY
+- USDCAD
+- USDCHF
+- EURJPY
+- GBPJPY
+- AUDJPY
+- EURGBP
+- EURCHF
+- EURCAD
+- CADJPY
+- XAUUSD
+strategy:
+  atr_window: 14
+  swing_window: 5
+  sell_signals_enabled: true
+  local_structure_gate_enabled: true
+  local_structure_gate_skip_when_mtf_enabled: true
+  local_score_gate_skip_when_context_available: true
+  local_score_soft_pass_max_gap: 20
+  local_score_soft_pass_min_context_final_score: 60
+  local_score_soft_pass_require_context_allowed: true
+  local_score_dynamic_threshold_enabled: false
+  local_score_threshold_adjust_quiet: -3
+  local_score_threshold_adjust_normal: 0
+  local_score_threshold_adjust_volatile: 0
+  local_score_threshold_adjust_extreme: 1
+  buy_rehab_enabled: false
+  buy_rehab_require_local_bullish_state: true
+  buy_rehab_require_volume_confirmation: false
+  buy_rehab_require_displacement: false
+  buy_rehab_min_displacement_ratio: 0.0
+  buy_rehab_min_context_score: 0.0
+  mtf_enabled: true
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: false
+  entry_tf: M15
+  sweep_signal_max_age_bars: 6
+  entry_structure_confirm_enabled: false
+  entry_structure_confirm_lookback_bars: 10
+  liquidity_context_enabled: false
+  liquidity_fallback_mode: CONSERVATIVE
+  liquidity_proximity_atr_mult: 0.5
+  liquidity_require_sweep: true
+  liquidity_require_equal_level: true
+  symbol_session_profile_enabled: false
+  symbol_session_profiles: {}
+  session_times:
+    london:
+    - 7
+    - 16
+    ny:
+    - 12
+    - 21
+  score_threshold: 58
+  score_threshold_runtime_override: null
+  adaptive_strictness_enabled: false
+  adaptive_strictness_window_cycles: 100
+  adaptive_strictness_low_accept_rate: 0.02
+  adaptive_strictness_high_accept_rate: 0.12
+  adaptive_strictness_relax_step: 2
+  adaptive_strictness_tighten_step: 2
+  adaptive_strictness_min_score_threshold: 45
+  adaptive_strictness_max_score_threshold: 85
+  regime_gate_enabled: true
+  direction_mode: SELL_ONLY
+  regime_allowed_directions:
+    QUIET: SELL_ONLY
+    NORMAL: SELL_ONLY
+    VOLATILE: SELL_ONLY
+    EXTREME: NONE
+  rr_target: 2.0
+  sl_atr_buffer_mult: 0.6
+  sl_liquidity_anchor_enabled: true
+  sl_liquidity_anchor_lookback_bars: 120
+  sl_liquidity_cluster_atr_mult: 0.2
+  sl_liquidity_anchor_max_atr_distance: 0.0
+  sl_min_distance_atr_mult: 0.6
+  time_filter_enabled: true
+  volume_confirmation_scoring_enabled: true
+  displacement_scoring_enabled: true
+  divergence_scoring_enabled: true
+  inducement_scoring_enabled: true
+  fvg_confluence_enabled: true
+  context_scoring_enabled: true
+  sweep_freshness_enforced: true
+  rr_quality_guard_enabled: true
+  min_rr_quality_floor: 1.2
+  scoring_v2_quality_weights:
+    base_sweep: 0.2
+    volume_confirmation: 0.2
+    displacement_velocity: 0.2
+    fvg_overlap: 0.15
+    divergence: 0.1
+    inducement_swept: 0.15
+  scoring_v2_selection_enabled: true
+  scoring_v2_top_n_per_cycle: 1
+  scoring_v2_min_quality: 70
+  scoring_v2_min_confidence: 0.6
+  scoring_v2_min_rank_score: 40.0
+  scoring_v2_tiebreaker: QUALITY
+  scoring_v2_selection_scope: PER_SYMBOL
+  scoring_v2_window_mode: NONE
+  scoring_v2_window_bars: 1
+  scoring_v2_sticky_winner_enabled: false
+  scoring_v2_sticky_winner_bars: 2
+  scoring_v2_min_rank_margin: 0.0
+  scoring_v2_max_selected_per_symbol_per_window: 1
+  scoring_v2_production_enabled: true
+  scoring_v2_shadow_mode: false
+  scoring_v2_fallback_on_error: true
+  scoring_v2_kill_switch_enabled: true
+  scoring_v2_kill_switch_error_limit: 3
+  scoring_v2_monitoring_enabled: true
+  scoring_v2_rollout_guard_enabled: false
+  scoring_v2_rollout_shadow_min_cycles: 200
+  scoring_v2_rollout_min_v2_selected: 20
+  scoring_v2_rollout_max_fallback_rate: 0.05
+  scoring_v2_rollout_require_zero_kill_switch: true
+  signal_dedup_enabled: true
+  signal_dedup_cooldown_bars: 12
+  signal_dedup_atr_bucket_mult: 0.25
+  setup_invalidation_enabled: true
+  setup_invalidation_move_atr_mult: 1.5
+  news_filter_enabled: false
+  news_filter_fail_mode: ALLOW
+  news_filter_window_minutes: 30
+  backtest_disable_news_filter: true
+  symbol_profiles_enabled: true
+  symbol_profiles:
+    EURUSD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 40
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    GBPUSD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 40
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    AUDUSD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 40
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    NZDUSD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 40
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    USDJPY:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 55
+        scoring_v2_min_quality: 65
+        scoring_v2_min_confidence: 0.55
+        min_rr_quality_floor: 1.1
+      risk:
+        max_spread_points: 45
+        min_sl_spread_ratio: 2.3
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.22
+    USDCAD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 40
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    USDCHF:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 40
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    EURJPY:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 55
+        scoring_v2_min_quality: 65
+        scoring_v2_min_confidence: 0.55
+        min_rr_quality_floor: 1.1
+      risk:
+        max_spread_points: 45
+        min_sl_spread_ratio: 2.3
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.22
+    GBPJPY:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 55
+        scoring_v2_min_quality: 65
+        scoring_v2_min_confidence: 0.55
+        min_rr_quality_floor: 1.1
+      risk:
+        max_spread_points: 45
+        min_sl_spread_ratio: 2.3
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.22
+    AUDJPY:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 55
+        scoring_v2_min_quality: 65
+        scoring_v2_min_confidence: 0.55
+        min_rr_quality_floor: 1.1
+      risk:
+        max_spread_points: 45
+        min_sl_spread_ratio: 2.3
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.22
+    EURGBP:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 50
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    EURCHF:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 50
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    EURCAD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 56
+        scoring_v2_min_quality: 66
+        scoring_v2_min_confidence: 0.56
+        min_rr_quality_floor: 1.15
+      risk:
+        max_spread_points: 50
+        min_sl_spread_ratio: 2.4
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.24
+    CADJPY:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 55
+        scoring_v2_min_quality: 65
+        scoring_v2_min_confidence: 0.55
+        min_rr_quality_floor: 1.1
+      risk:
+        max_spread_points: 45
+        min_sl_spread_ratio: 2.3
+      strategy_blueprint:
+        mode: conservative
+        min_size_factor: 0.22
+    XAUUSD:
+      strategy:
+        direction_mode: BOTH
+        score_threshold: 52
+        scoring_v2_min_quality: 62
+        scoring_v2_min_confidence: 0.52
+        min_rr_quality_floor: 1.0
+      risk:
+        max_spread_points: 70
+        min_sl_spread_ratio: 2.2
+      strategy_blueprint:
+        mode: aggressive
+        min_size_factor: 0.2
+strategy_blueprint:
+  enabled: true
+  shadow_mode: false
+  dump_json: true
+  dump_path: backtest/output
+  min_size_factor: 0.25
+  mode: conservative
+modules:
+  itee:
+    enabled: true
+  avandra:
+    enabled: true
+  ghost_sl:
+    enabled: true
+  wall_hunter:
+    enabled: true
+itee:
+  enabled: false
+  min_candles: 200
+  recommended_candles: 500
+  dump_json: false
+  dump_path: backtest/output
+  exclude_last_candle: true
+  analysis_window: 200
+avandra:
+  enabled: false
+  tehran_offset_minutes: 210
+  dump_json: false
+  dump_path: backtest/output
+  require_delta: false
+  exclude_last_candle: true
+  recommended_candles: 500
+  set_ready_threshold: 65
+  a_plus_threshold: 90
+  max_gap_intervals_h4: 2
+  max_gap_intervals_h1: 2
+  max_gap_intervals_m15: 5
+ghost_sl:
+  enabled: false
+  tick_size: null
+  dump_json: false
+  dump_path: backtest/output
+  exclude_last_candle: true
+  recommended_candles: 120
+wall_hunter:
+  enabled: false
+  pip_size: null
+  pip_size_by_symbol: {}
+  atr_mode: TR
+  top_k_liquidity: 10
+  pivot_range_min: 0.5
+  bos_buffer: 0.1
+  fvg_merge_gap: 0.2
+  displacement_body_sum_lookahead: 3
+  displacement_body_sum_min: 2.0
+  ob_body_ratio_min: 0.25
+  volume_gate_mult: 1.5
+  allow_equal_sweep: false
+  dump_json: false
+  dump_path: backtest/output
+  recommended_candles: 320
+ai:
+  dxy_bias_enabled: false
+  dxy_bias_strength: 5.0
+  dxy_symbols_allowlist: []
+  dxy_bias: Neutral
+  technical_score_mode: BLEND
+  technical_score_blend_alpha: 0.8
+  technical_penalty_floor_mult: 0.65
+execution:
+  dry_run_orders: false
+  partial_tp_pct: 0.5
+  partial_rr: 2.0
+  trail_atr_multiplier: 0.2
+  atr_window: 14
+  be_enabled: true
+  be_trigger_rr: 1.0
+  be_offset_ticks: 2
+  trailing_enabled: true
+  trailing_start_rr: 1.6
+  trailing_step_rr: 0.5
+  time_mgmt_enabled: true
+  time_mgmt_entry_tf_only: true
+  time_mgmt_grace_bars: 12
+  time_mgmt_protection_bars: 24
+  time_mgmt_hard_bars: 48
+  time_mgmt_allow_loss_exit: false
+  time_mgmt_max_loss_r_multiple: 0.2
+  time_mgmt_min_progress_r: 0.2
+  incremental_data_enabled: true
+  incremental_probe_bars: 6
+  signal_use_closed_bars_only: true
+  incremental_persist_history: true
+  incremental_cache_rows: 500
+  tick_feed_enabled: true
+  tick_poll_interval_sec: 0.5
+  execution_drift_monitor_enabled: false
+  execution_drift_window_trades: 50
+  execution_drift_max_fill_slippage_points: 30.0
+  execution_drift_max_wrong_side_rate: 0.0
+  execution_drift_force_shadow_on_breach: false
+  reject_report_enabled: false
+  reject_report_flush_minutes: 60
+  reject_report_top_n: 20
+  reject_report_output_dir: runtime/reports
+  enforce_promotion_gate_for_live: false
+  promotion_gate_artifact_path: ''
+  promotion_gate_require_go: true
+  promotion_gate_fail_mode: FORCE_SHADOW
+backtest:
+  oos_ratio: 0.3
+  walk_forward_folds: 4
+  collision_resolution_policy: SL_FIRST
+  simulate_bid_ask_fills: true
+  spread_aware_stop_triggers: true
+  gap_exit_at_open: true
+  spread_points_default: 0.0
+  spread_points_by_symbol: {}
+  multi_window_eval_enabled: false
+  multi_window_eval_days:
+  - 7
+  - 14
+  - 30
+  multi_window_eval_months:
+  - 1
+  - 2
+  - 3
+logging:
+  signal_detect_log_enabled: false
+  signal_detect_log_min_level: DEBUG
+  signal_detect_rate_limit_per_bar: true
+  signal_detect_include_features: true
+  signal_detect_log_even_if_rejected: true
+state_db: bot_state.db
+trading_sessions:
+  london: true
+  new_york: false
+  asia: false
+  ignore_time_filters: false
+secrets:
+  MT5_LOGIN: ''
+  MT5_PASSWORD: ''
+  MT5_SERVER: ''
+  TELEGRAM_BOT_TOKEN: ''
+  TELEGRAM_GROUP_ID: ''
+  TELEGRAM_CONF_THRESHOLD: ''
+  MAX_LOT_CAP: ''
+  MIN_AI_SCORE: ''

@@ -411,6 +411,47 @@ def _can_soft_bypass_itee_entry_gate(
     return bool(score >= min_score)
 
 
+def _can_soft_bypass_state_gate(
+    *,
+    cfg: Dict[str, Any],
+    setup: Any,
+    actual_avandra: Optional[AvandraResult],
+) -> bool:
+    bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(bp_cfg, dict):
+        return False
+    if not bool(bp_cfg.get("state_soft_entry_enabled", False)):
+        return False
+    state = str(getattr(setup, "state", "") or "").strip().upper()
+    raw_allowed = bp_cfg.get("state_soft_entry_allowed_states", ["ARMED"])
+    allowed: set[str] = set()
+    if isinstance(raw_allowed, (list, tuple, set)):
+        for item in raw_allowed:
+            txt = str(item or "").strip().upper()
+            if txt:
+                allowed.add(txt)
+    if state not in allowed:
+        return False
+    if actual_avandra is None:
+        return False
+    av_status = str(getattr(actual_avandra.execution, "status", "") or "").upper()
+    if av_status not in {"SET-READY", "CONDITIONAL"}:
+        return False
+    min_score = float(bp_cfg.get("state_soft_entry_min_avandra_score", 80.0) or 80.0)
+    try:
+        score = float(getattr(actual_avandra.trap_info, "confidence_score", 0.0) or 0.0)
+    except Exception:
+        score = 0.0
+    if score < min_score:
+        return False
+    if bool(bp_cfg.get("state_soft_entry_require_side_match", True)):
+        setup_side = str(getattr(setup, "side", "") or "").upper()
+        av_side = str(getattr(actual_avandra.execution, "side", "") or "").upper()
+        if setup_side in {"BUY", "SELL"} and av_side in {"BUY", "SELL"} and setup_side != av_side:
+            return False
+    return True
+
+
 def _choose_ghost_sl(result: GhostSLResult) -> Optional[float]:
     for tf_name in ("M15", "H1", "H4"):
         tf_res = getattr(result, tf_name, None)
@@ -450,6 +491,13 @@ def _ghost_failed_coherence(result: Optional[GhostSLResult]) -> bool:
         or str(getattr(tf_res, "gate_failed", "") or "").upper() == "G4"
         for tf_res in relevant
     )
+
+
+def _ghost_coherence_hard_block_enabled(cfg: Dict[str, Any]) -> bool:
+    bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(bp_cfg, dict):
+        return True
+    return bool(bp_cfg.get("ghost_coherence_hard_block", True))
 
 
 def _actual_ghost_to_stub(result: Optional[GhostSLResult]) -> GhostSLResultStub:
@@ -840,51 +888,70 @@ def generate_blueprint_signals(
             getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
         )
 
-    if _ghost_failed_coherence(actual_results.get("ghost_sl")):
-        _set_blueprint_diag(
-            detected_count=1,
-            accepted_count=0,
-            state=str(setup.state),
-            reason="GHOST_COHERENCE_FAILED",
-            symbol=str(symbol),
-            reasons=list(getattr(setup, "reasons", []) or []),
-        )
+    ghost_coherence_failed = _ghost_failed_coherence(actual_results.get("ghost_sl"))
+    if ghost_coherence_failed:
+        if _ghost_coherence_hard_block_enabled(cfg):
+            _set_blueprint_diag(
+                detected_count=1,
+                accepted_count=0,
+                state=str(setup.state),
+                reason="GHOST_COHERENCE_FAILED",
+                symbol=str(symbol),
+                reasons=list(getattr(setup, "reasons", []) or []),
+            )
+            lg.info(
+                "[BLUEPRINT] symbol=%s no-signal: ghost coherence blocked side=%s",
+                symbol,
+                getattr(setup, "side", "NONE"),
+            )
+            return [], setup
         lg.info(
-            "[BLUEPRINT] symbol=%s no-signal: ghost coherence blocked side=%s",
+            "[BLUEPRINT] symbol=%s soft-bypass ghost coherence side=%s",
             symbol,
             getattr(setup, "side", "NONE"),
         )
-        return [], setup
 
     if str(setup.state) != STATE_EXECUTE_READY:
-        av_status = None
-        av_score = None
-        av_reason = None
-        av_side = None
-        if actual_avandra is not None:
-            av_status = getattr(actual_avandra.execution, "status", None)
-            av_score = getattr(actual_avandra.trap_info, "confidence_score", None)
-            av_reason = getattr(actual_avandra.flags, "reason", None)
-            av_side = getattr(actual_avandra.execution, "side", None)
-        _set_blueprint_diag(
-            detected_count=1,
-            accepted_count=0,
-            state=str(setup.state),
-            reason="STATE_NOT_EXECUTE_READY",
-            symbol=str(symbol),
-            reasons=list(getattr(setup, "reasons", []) or []),
-        )
-        lg.info(
-            "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s avandra_status=%s avandra_score=%s avandra_side=%s avandra_reason=%s",
-            symbol,
-            setup.state,
-            ",".join(list(setup.reasons or [])[:6]) or "NONE",
-            av_status,
-            av_score,
-            av_side,
-            av_reason,
-        )
-        return [], setup
+        if _can_soft_bypass_state_gate(
+            cfg=cfg,
+            setup=setup,
+            actual_avandra=actual_avandra,
+        ):
+            lg.info(
+                "[BLUEPRINT] symbol=%s soft-bypass state gate state=%s avandra_score=%s",
+                symbol,
+                str(setup.state),
+                getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
+            )
+        else:
+            av_status = None
+            av_score = None
+            av_reason = None
+            av_side = None
+            if actual_avandra is not None:
+                av_status = getattr(actual_avandra.execution, "status", None)
+                av_score = getattr(actual_avandra.trap_info, "confidence_score", None)
+                av_reason = getattr(actual_avandra.flags, "reason", None)
+                av_side = getattr(actual_avandra.execution, "side", None)
+            _set_blueprint_diag(
+                detected_count=1,
+                accepted_count=0,
+                state=str(setup.state),
+                reason="STATE_NOT_EXECUTE_READY",
+                symbol=str(symbol),
+                reasons=list(getattr(setup, "reasons", []) or []),
+            )
+            lg.info(
+                "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s avandra_status=%s avandra_score=%s avandra_side=%s avandra_reason=%s",
+                symbol,
+                setup.state,
+                ",".join(list(setup.reasons or [])[:6]) or "NONE",
+                av_status,
+                av_score,
+                av_side,
+                av_reason,
+            )
+            return [], setup
 
     entry = _resolve_entry_from_setup(setup)
     sl = None if getattr(setup, "sl", None) is None else float(setup.sl)

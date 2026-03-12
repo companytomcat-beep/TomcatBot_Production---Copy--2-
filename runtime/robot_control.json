@@ -1,8 +1,8 @@
 {
-  "enabled": true,
+  "enabled": false,
   "mode": "live",
-  "updated_at": "2026-02-23T21:10:36.849684+00:00",
+  "updated_at": "2026-02-28T02:00:19.617430+00:00",
   "updated_by": "dashboard_ui",
-  "reason": "enable_and_start_from_dashboard_live",
+  "reason": "disable_from_dashboard",
   "source": "file"
 }

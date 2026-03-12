@@ -125,7 +125,7 @@ strategy:
   adaptive_strictness_min_score_threshold: 45
   adaptive_strictness_max_score_threshold: 85
   regime_gate_enabled: true
-  direction_mode: SELL_ONLY
+  direction_mode: BOTH
   regime_allowed_directions:
     QUIET: SELL_ONLY
     NORMAL: SELL_ONLY
@@ -184,6 +184,7 @@ strategy:
   signal_dedup_atr_bucket_mult: 0.25
   setup_invalidation_enabled: true
   setup_invalidation_move_atr_mult: 1.5
+  setup_invalidation_apply_on_scheduled_market_orders: false
   news_filter_enabled: false
   news_filter_fail_mode: ALLOW
   news_filter_window_minutes: 30
@@ -194,7 +195,21 @@ strategy_blueprint:
   dump_json: true
   dump_path: backtest/output
   min_size_factor: 0.25
-  mode: conservative
+  mode: aggressive
+  itee_soft_entry_enabled: true
+  itee_soft_entry_reasons:
+  - D1_RANGE
+  - WAIT_H4_RANGE
+  - WAIT_H1_BEARISH_FLIP
+  - WAIT_H1_BULLISH_FLIP
+  itee_soft_entry_require_execute_ready: false
+  itee_soft_entry_min_avandra_score: 70
+  state_soft_entry_enabled: true
+  state_soft_entry_allowed_states:
+  - ARMED
+  state_soft_entry_min_avandra_score: 78
+  state_soft_entry_require_side_match: true
+  ghost_coherence_hard_block: false
 modules:
   itee:
     enabled: true

@@ -48,3 +48,13 @@ bot_state.db
 
 # Misc
 *.log
+
+# Google Drive / cloud sync temporary artifacts
+.tmp.driveupload/
+*.tmp.driveupload
+~$*
+*.sync-conflict-*
+
+# Local runtime scratch scripts
+runtime/_run_*.py
+runtime/run_*_debug*.py

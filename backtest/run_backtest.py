@@ -2228,6 +2228,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         dedup_bucket_atr_mult = float(strategy_cfg.get("signal_dedup_atr_bucket_mult", 0.25))
         setup_invalidation_enabled = bool(strategy_cfg.get("setup_invalidation_enabled", False))
         setup_invalidation_move_atr_mult = float(strategy_cfg.get("setup_invalidation_move_atr_mult", 1.5))
+        setup_invalidation_apply_on_scheduled_market_orders = bool(
+            strategy_cfg.get("setup_invalidation_apply_on_scheduled_market_orders", True)
+        )
         rr_quality_guard_enabled = bool(strategy_cfg.get("rr_quality_guard_enabled", False))
         min_rr_quality_floor = float(strategy_cfg.get("min_rr_quality_floor", 0.0) or 0.0)
         logging_cfg = cfg.get("logging", {}) if isinstance(cfg, dict) else {}
@@ -2503,6 +2506,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 setup_invalidation_move_atr_mult_symbol = float(
                     strategy_cfg_symbol.get("setup_invalidation_move_atr_mult", setup_invalidation_move_atr_mult)
                 )
+                setup_invalidation_apply_market_symbol = bool(
+                    strategy_cfg_symbol.get(
+                        "setup_invalidation_apply_on_scheduled_market_orders",
+                        setup_invalidation_apply_on_scheduled_market_orders,
+                    )
+                )
                 rr_quality_guard_enabled_symbol = bool(
                     strategy_cfg_symbol.get("rr_quality_guard_enabled", rr_quality_guard_enabled)
                 )
@@ -2545,7 +2554,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         max_move_atr_mult=float(setup_invalidation_move_atr_mult_symbol),
                         trend_state=trend_state_now,
                         mtf_enabled=bool(mtf_enabled),
-                        enabled=bool(setup_invalidation_enabled_symbol),
+                        enabled=bool(setup_invalidation_enabled_symbol and setup_invalidation_apply_market_symbol),
                     )
                     if inv_reason:
                         runtime_stats["setups_invalidated_count"] += 1
