@@ -1,0 +1,22 @@
+strategy:
+  symbol_profiles_enabled: true
+  symbol_profiles:
+    EURUSD:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.2
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 12
+      risk:
+        risk_percent: 0.7
+        max_spread_points: 35
+    XAUUSD:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.4
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 10
+      risk:
+        risk_percent: 0.5
+        max_spread_points: 70
+

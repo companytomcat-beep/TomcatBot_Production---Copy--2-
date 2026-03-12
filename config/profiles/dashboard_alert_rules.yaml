@@ -1,0 +1,34 @@
+dashboard_alerts:
+  rules:
+    - id: PF_LOW
+      metric: profit_factor
+      op: "<"
+      value: 1.0
+      severity: critical
+      runbook: docs/runbooks/PF_LOW.md
+      message: "Profit factor زیر 1 است."
+
+    - id: DD_HIGH
+      metric: max_drawdown_pct
+      op: ">"
+      value: 12.0
+      severity: high
+      runbook: docs/runbooks/DD_HIGH.md
+      message: "افت سرمایه از سقف مجاز بالاتر رفته."
+
+    - id: TRADE_COUNT_LOW
+      metric: total_trades
+      op: "<"
+      value: 20
+      severity: high
+      runbook: docs/runbooks/TRADE_COUNT_LOW.md
+      message: "تعداد معاملات برای ارزیابی کافی نیست."
+
+    - id: OOS_PF_LOW
+      metric: temporal_validation.oos.out_of_sample.profit_factor
+      op: "<"
+      value: 1.0
+      severity: medium
+      runbook: docs/runbooks/OOS_PF_LOW.md
+      message: "کیفیت خارج از نمونه ضعیف است."
+

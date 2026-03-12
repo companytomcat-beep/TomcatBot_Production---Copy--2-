@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import re
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -127,6 +128,181 @@ COLLISION_POLICIES = {
     COLLISION_POLICY_TP_FIRST,
     COLLISION_POLICY_OPEN_DISTANCE,
 }
+
+
+def _run_subprocess(cmd: List[str], *, cwd: Optional[str] = None, timeout_sec: int = 120) -> Dict[str, Any]:
+    try:
+        started = time.time()
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            text=True,
+            capture_output=True,
+            timeout=max(1, int(timeout_sec)),
+            check=False,
+        )
+        elapsed = round((time.time() - started), 3)
+        return {
+            "ok": bool(proc.returncode == 0),
+            "returncode": int(proc.returncode),
+            "elapsed_sec": elapsed,
+            "stdout": str(proc.stdout or "").strip(),
+            "stderr": str(proc.stderr or "").strip(),
+            "cmd": list(cmd),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "returncode": -1,
+            "elapsed_sec": 0.0,
+            "stdout": "",
+            "stderr": str(exc),
+            "cmd": list(cmd),
+        }
+
+
+def _find_previous_report_path(output_root: str, current_report_path: str) -> Optional[str]:
+    try:
+        root = os.path.abspath(output_root)
+        current_abs = os.path.abspath(current_report_path)
+        if not os.path.isdir(root):
+            return None
+        candidates: List[Tuple[float, str]] = []
+        for name in os.listdir(root):
+            run_dir = os.path.join(root, name)
+            if not os.path.isdir(run_dir):
+                continue
+            rp = os.path.join(run_dir, "backtest_report.json")
+            if not os.path.isfile(rp):
+                continue
+            rp_abs = os.path.abspath(rp)
+            if rp_abs == current_abs:
+                continue
+            try:
+                mt = os.path.getmtime(rp_abs)
+            except Exception:
+                mt = 0.0
+            candidates.append((mt, rp_abs))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return str(candidates[0][1])
+    except Exception:
+        return None
+
+
+def _run_post_backtest_analytics(
+    *,
+    report_path: str,
+    run_dir: str,
+    output_root: str,
+    logger: Optional[logging.Logger] = None,
+) -> Dict[str, Any]:
+    lg = logger or logging.getLogger(__name__)
+    py = sys.executable or "python"
+    tools_dir = os.path.join(PROJECT_ROOT, "tools")
+    runtime_reports_dir = os.path.join(PROJECT_ROOT, "runtime", "reports")
+    os.makedirs(runtime_reports_dir, exist_ok=True)
+    os.makedirs(run_dir, exist_ok=True)
+
+    cmds: List[Tuple[str, List[str]]] = [
+        (
+            "release_gate",
+            [
+                py,
+                os.path.join(tools_dir, "release_gate_check.py"),
+                "--report",
+                report_path,
+            ],
+        ),
+        (
+            "oos_gate",
+            [
+                py,
+                os.path.join(tools_dir, "check_oos_walk_forward.py"),
+                "--report",
+                report_path,
+            ],
+        ),
+        (
+            "execution_audit_digest",
+            [
+                py,
+                os.path.join(tools_dir, "build_execution_audit_digest.py"),
+                "--output-root",
+                output_root,
+                "--runs",
+                "20",
+            ],
+        ),
+        (
+            "daily_reject_digest",
+            [
+                py,
+                os.path.join(tools_dir, "daily_reject_digest.py"),
+                "--days",
+                "7",
+            ],
+        ),
+        (
+            "dashboard_alert_snapshot",
+            [
+                py,
+                os.path.join(tools_dir, "build_alert_snapshot.py"),
+                "--report",
+                report_path,
+            ],
+        ),
+    ]
+
+    prev_report = _find_previous_report_path(output_root, report_path)
+    if prev_report:
+        cmds.append(
+            (
+                "shadow_live_divergence",
+                [
+                    py,
+                    os.path.join(tools_dir, "compare_shadow_live_reports.py"),
+                    "--shadow-report",
+                    prev_report,
+                    "--live-report",
+                    report_path,
+                ],
+            )
+        )
+
+    results: Dict[str, Any] = {}
+    for name, cmd in cmds:
+        res = _run_subprocess(cmd, cwd=PROJECT_ROOT, timeout_sec=180)
+        results[name] = res
+        if bool(res.get("ok", False)):
+            lg.info("[POST-BACKTEST] %s ok (%.2fs)", name, float(res.get("elapsed_sec", 0.0)))
+        else:
+            lg.warning(
+                "[POST-BACKTEST] %s failed rc=%s err=%s",
+                name,
+                res.get("returncode"),
+                (res.get("stderr") or res.get("stdout") or "")[:300],
+            )
+
+    out_path = os.path.join(run_dir, "post_backtest_analytics.json")
+    try:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "report_path": report_path,
+                    "previous_report_path": prev_report,
+                    "results": results,
+                },
+                f,
+                indent=2,
+                ensure_ascii=False,
+            )
+        results["_snapshot_path"] = out_path
+    except Exception as exc:
+        lg.warning("[POST-BACKTEST] failed to write snapshot: %s", exc)
+    return results
 
 
 def _normalize_collision_policy(value: Any) -> str:
@@ -3978,6 +4154,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 indent=2,
                 ensure_ascii=False,
             )
+        post_analytics = _run_post_backtest_analytics(
+            report_path=report_path,
+            run_dir=run_dir,
+            output_root=output_root,
+            logger=logging.getLogger(__name__),
+        )
         report_progress(
             100.0,
             "completed",
@@ -4016,6 +4198,10 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "config_path": run_meta.get("config_path"),
             "runtime_flow_stats": report.get("runtime_flow_stats", {}),
             "run_dir": run_dir,
+            "post_backtest_analytics": post_analytics,
+            "post_backtest_analytics_snapshot_path": str(
+                post_analytics.get("_snapshot_path")
+            ) if isinstance(post_analytics, dict) else None,
         }
     except Exception as exc:
         try:
@@ -4075,6 +4261,8 @@ def main() -> None:
     print(f"Run directory: {result.get('run_dir')}")
     print(f"Report: {result.get('report_path')}")
     print(f"Config path: {result.get('config_path')}")
+    if result.get("post_backtest_analytics_snapshot_path"):
+        print(f"Post-backtest analytics: {result.get('post_backtest_analytics_snapshot_path')}")
     print(f"Trades: {result.get('trades_path')}")
     print(f"Total trades: {summary.get('total_trades')}")
     runtime_stats = result.get("runtime_flow_stats", {}) or {}

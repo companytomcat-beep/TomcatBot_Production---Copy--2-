@@ -1,0 +1,48 @@
+strategy:
+  symbol_profiles_enabled: true
+  symbol_profiles:
+    EURGBP:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.4
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 12
+      risk:
+        risk_percent: 0.25
+        max_spread_points: 40
+    USDJPY:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.4
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 12
+      risk:
+        risk_percent: 0.25
+        max_spread_points: 40
+    NZDUSD:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.4
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 12
+      risk:
+        risk_percent: 0.25
+        max_spread_points: 40
+    EURCHF:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.4
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 12
+      risk:
+        risk_percent: 0.25
+        max_spread_points: 40
+    AUDJPY:
+      strategy:
+        rr_quality_guard_enabled: true
+        min_rr_quality_floor: 1.4
+        signal_dedup_enabled: true
+        signal_dedup_cooldown_bars: 12
+      risk:
+        risk_percent: 0.25
+        max_spread_points: 40

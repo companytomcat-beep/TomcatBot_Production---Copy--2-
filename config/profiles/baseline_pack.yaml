@@ -1,0 +1,44 @@
+baseline_pack:
+  name: standard_v1
+  timezone: UTC
+  notes: >
+    ثابت مبنا برای مقایسه همه تغییرات. این فایل فقط مرجع اجرایی است و رفتار ربات را مستقیم عوض نمی‌کند.
+
+  symbols:
+    - EURUSD
+    - GBPUSD
+    - USDJPY
+    - USDCHF
+    - USDCAD
+    - AUDUSD
+    - NZDUSD
+    - EURJPY
+    - GBPJPY
+    - AUDJPY
+    - XAUUSD
+    - XAGUSD
+    - BTCUSD
+    - ETHUSD
+    - US500
+
+  windows:
+    - id: W1_7D
+      label: recent_7d
+      lookback_days: 7
+    - id: W2_30D
+      label: recent_30d
+      lookback_days: 30
+    - id: W3_90D
+      label: recent_90d
+      lookback_days: 90
+
+  backtest:
+    timeframe: H4
+    mtf_enabled: true
+    trend_tf: H4
+    confirm_tf: H1
+    entry_tf: M15
+    initial_balance: 10000
+    dry_run_orders: true
+    report_tag: BASELINE_PACK_STANDARD_V1
+
