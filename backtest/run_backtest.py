@@ -358,6 +358,29 @@ def _normalize_symbol_cost_map(raw: Any) -> Dict[str, float]:
     return out
 
 
+def _build_guardian_position_from_open_position(pos: Dict[str, Any]) -> Dict[str, Any]:
+    """Map broker open-position payload to trade_guardian input payload."""
+    return {
+        "symbol": pos.get("symbol"),
+        "type": str(pos.get("type", "")).lower(),
+        "entry": pos.get("entry_price"),
+        "entry_price": pos.get("entry_price"),
+        "sl": pos.get("sl"),
+        "tp": pos.get("tp"),
+        "initial_sl": pos.get("initial_sl"),
+        "position_ticket": pos.get("ticket"),
+        "volume": pos.get("volume_open"),
+        "partial_taken": pos.get("partial_taken", False),
+        "entry_time": pos.get("entry_time"),
+        "signal_time": pos.get("signal_time"),
+        "entry_bar_index": pos.get("entry_bar_index"),
+        "_tm_initial_risk": pos.get("_tm_initial_risk"),
+        "_tm_last_sl_update_bar": pos.get("_tm_last_sl_update_bar"),
+        "_tm_last_trailing_step": pos.get("_tm_last_trailing_step"),
+        "_tm_last_sl_update_reason": pos.get("_tm_last_sl_update_reason"),
+    }
+
+
 class BacktestBroker:
     """In-memory broker simulator for backtest execution and accounting."""
 
@@ -1258,6 +1281,29 @@ def _safe_run_id(raw: Any) -> str:
     cleaned = re.sub(r"[^0-9A-Za-z._-]+", "_", txt)
     cleaned = cleaned.strip("._-")
     return cleaned[:96]
+
+
+def _position_unrealized_r_at_price(pos: Dict[str, Any], current_price: float) -> Optional[float]:
+    try:
+        entry = float(pos.get("entry_price"))
+        side = str(pos.get("type", "")).upper()
+        initial_sl = pos.get("initial_sl")
+        if initial_sl is None:
+            initial_sl = pos.get("sl")
+        if initial_sl is None:
+            return None
+        risk_dist = abs(float(entry) - float(initial_sl))
+        if risk_dist <= 0:
+            return None
+        if side == "BUY":
+            move = float(current_price) - float(entry)
+        elif side == "SELL":
+            move = float(entry) - float(current_price)
+        else:
+            return None
+        return float(move / risk_dist)
+    except (TypeError, ValueError):
+        return None
 
 
 def _write_progress_payload(progress_file: str, payload: Dict[str, Any]) -> None:
@@ -2573,13 +2619,18 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "bars_processed": 0,
             "signals_generated": 0,
             "signals_generated_by_side": {},
+            "signals_generated_by_symbol": {},
             "signals_scheduled": 0,
             "signals_scheduled_by_side": {},
+            "signals_scheduled_by_symbol": {},
             "duplicate_signal_blocks": 0,
+            "duplicate_signal_block_reasons": {},
+            "duplicate_signal_blocks_by_symbol": {},
             "duplicate_signal_blocks_dedup": 0,
             "max_open_blocks": 0,
             "orders_executed": 0,
             "orders_executed_by_side": {},
+            "orders_executed_by_symbol": {},
             "orders_skipped_invalid_levels": 0,
             "orders_skipped_risk_calc": 0,
             "orders_auto_adjusted_spread_floor": 0,
@@ -2588,6 +2639,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "sizing_roundups_count": 0,
             "sizing_roundup_reasons": {},
             "orders_skipped_duplicate_open": 0,
+            "orders_skipped_duplicate_open_reasons": {},
+            "orders_skipped_duplicate_open_by_symbol": {},
             "orders_skipped_max_open": 0,
             "orders_skipped_portfolio_risk": 0,
             "orders_skipped_no_next_bar": 0,
@@ -2656,7 +2709,138 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "blueprint_reject_count": 0,
             "blueprint_reason_histogram": {},
             "blueprint_state_histogram": {},
+            "blueprint_funnel_by_symbol": {},
         }
+        symbol_runtime_cfg_cache: Dict[str, Dict[str, Any]] = {}
+
+        def _runtime_cfg_for_symbol(symbol: str) -> Dict[str, Any]:
+            sym_key = str(symbol).upper()
+            cached = symbol_runtime_cfg_cache.get(sym_key)
+            if cached is not None:
+                return cached
+            cfg_symbol = symbol_cfg_map.get(sym_key, cfg if isinstance(cfg, dict) else {})
+            strategy_cfg_symbol = cfg_symbol.get("strategy", {}) if isinstance(cfg_symbol, dict) else {}
+            risk_cfg_symbol = cfg_symbol.get("risk", {}) if isinstance(cfg_symbol, dict) else {}
+            execution_cfg_symbol = cfg_symbol.get("execution", {}) if isinstance(cfg_symbol, dict) else {}
+            raw_scale_in_conf = strategy_cfg_symbol.get("scale_in_min_confidence", 85.0)
+            raw_scale_in_bars = strategy_cfg_symbol.get("scale_in_min_bars_since_last_entry", 8)
+            runtime_cfg = {
+                "cfg_symbol": cfg_symbol,
+                "strategy_cfg_symbol": strategy_cfg_symbol,
+                "risk_cfg_symbol": risk_cfg_symbol,
+                "execution_cfg_symbol": execution_cfg_symbol,
+                "dedup_enabled_symbol": bool(strategy_cfg_symbol.get("signal_dedup_enabled", dedup_enabled)),
+                "dedup_cooldown_bars_symbol": max(
+                    1,
+                    int(strategy_cfg_symbol.get("signal_dedup_cooldown_bars", dedup_cooldown_bars)),
+                ),
+                "max_same_symbol_side_positions": max(
+                    1,
+                    int(strategy_cfg_symbol.get("max_same_symbol_side_positions", 1) or 1),
+                ),
+                "max_pending_same_symbol_side_orders": max(
+                    1,
+                    int(strategy_cfg_symbol.get("max_pending_same_symbol_side_orders", 1) or 1),
+                ),
+                "scale_in_min_confidence": 85.0 if raw_scale_in_conf is None else float(raw_scale_in_conf),
+                "scale_in_min_bars_since_last_entry": max(0, int(8 if raw_scale_in_bars is None else raw_scale_in_bars)),
+                "scale_in_require_existing_profit": bool(
+                    strategy_cfg_symbol.get("scale_in_require_existing_profit", False)
+                ),
+                "scale_in_min_unrealized_r": float(
+                    strategy_cfg_symbol.get("scale_in_min_unrealized_r", 0.0) or 0.0
+                ),
+                "dedup_bucket_atr_mult_symbol": float(
+                    strategy_cfg_symbol.get("signal_dedup_atr_bucket_mult", dedup_bucket_atr_mult)
+                ),
+                "setup_invalidation_enabled_symbol": bool(
+                    strategy_cfg_symbol.get("setup_invalidation_enabled", setup_invalidation_enabled)
+                ),
+                "setup_invalidation_move_atr_mult_symbol": float(
+                    strategy_cfg_symbol.get("setup_invalidation_move_atr_mult", setup_invalidation_move_atr_mult)
+                ),
+                "setup_invalidation_apply_market_symbol": bool(
+                    strategy_cfg_symbol.get(
+                        "setup_invalidation_apply_on_scheduled_market_orders",
+                        setup_invalidation_apply_on_scheduled_market_orders,
+                    )
+                ),
+                "rr_quality_guard_enabled_symbol": bool(
+                    strategy_cfg_symbol.get("rr_quality_guard_enabled", rr_quality_guard_enabled)
+                ),
+                "min_rr_quality_floor_symbol": float(
+                    strategy_cfg_symbol.get("min_rr_quality_floor", min_rr_quality_floor) or 0.0
+                ),
+                "max_lot_cap_cfg_symbol": float(risk_cfg_symbol.get("max_lot_cap", max_lot_cap_cfg) or max_lot_cap_cfg),
+                "min_volume_policy_cfg_symbol": str(
+                    risk_cfg_symbol.get("min_volume_policy", min_volume_policy_cfg)
+                ).strip().upper(),
+                "max_risk_mult_rounding_cfg_symbol": float(
+                    risk_cfg_symbol.get("max_risk_multiplier_when_rounding", max_risk_mult_rounding_cfg)
+                    or max_risk_mult_rounding_cfg
+                ),
+                "max_spread_cfg_symbol": float(risk_cfg_symbol.get("max_spread", max_spread_cfg) or 0.0),
+                "min_sl_spread_ratio_cfg_symbol": float(
+                    risk_cfg_symbol.get("min_sl_spread_ratio", min_sl_spread_ratio_cfg) or 0.0
+                ),
+                "auto_adjust_sl_for_spread_cfg_symbol": bool(
+                    risk_cfg_symbol.get("auto_adjust_sl_for_spread", auto_adjust_sl_for_spread_cfg)
+                ),
+                "atr_window_symbol": int(execution_cfg_symbol.get("atr_window", atr_window)),
+                "risk_percent_symbol": _resolve_risk_percent(cfg_symbol if isinstance(cfg_symbol, dict) else {}),
+                "trail_atr_multiplier_symbol": float(
+                    execution_cfg_symbol.get("trail_atr_multiplier", trail_atr_multiplier)
+                ),
+                "partial_tp_pct_symbol": float(execution_cfg_symbol.get("partial_tp_pct", partial_tp_pct)),
+                "partial_rr_symbol": float(execution_cfg_symbol.get("partial_rr", partial_rr)),
+                "be_enabled_symbol": bool(execution_cfg_symbol.get("be_enabled", be_enabled)),
+                "be_trigger_rr_symbol": float(execution_cfg_symbol.get("be_trigger_rr", be_trigger_rr)),
+                "be_offset_ticks_symbol": int(execution_cfg_symbol.get("be_offset_ticks", be_offset_ticks)),
+                "trailing_enabled_symbol": bool(execution_cfg_symbol.get("trailing_enabled", trailing_enabled)),
+                "trailing_start_rr_symbol": float(
+                    execution_cfg_symbol.get("trailing_start_rr", trailing_start_rr)
+                ),
+                "trailing_step_rr_symbol": float(execution_cfg_symbol.get("trailing_step_rr", trailing_step_rr)),
+                "time_mgmt_cfg_symbol": {
+                    "time_mgmt_enabled": bool(
+                        execution_cfg_symbol.get("time_mgmt_enabled", time_mgmt_cfg.get("time_mgmt_enabled", False))
+                    ),
+                    "time_mgmt_entry_tf_only": bool(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_entry_tf_only", time_mgmt_cfg.get("time_mgmt_entry_tf_only", True)
+                        )
+                    ),
+                    "time_mgmt_grace_bars": int(
+                        execution_cfg_symbol.get("time_mgmt_grace_bars", time_mgmt_cfg.get("time_mgmt_grace_bars", 12))
+                    ),
+                    "time_mgmt_protection_bars": int(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_protection_bars", time_mgmt_cfg.get("time_mgmt_protection_bars", 24)
+                        )
+                    ),
+                    "time_mgmt_hard_bars": int(
+                        execution_cfg_symbol.get("time_mgmt_hard_bars", time_mgmt_cfg.get("time_mgmt_hard_bars", 48))
+                    ),
+                    "time_mgmt_allow_loss_exit": bool(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_allow_loss_exit", time_mgmt_cfg.get("time_mgmt_allow_loss_exit", False)
+                        )
+                    ),
+                    "time_mgmt_max_loss_r_multiple": float(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_max_loss_r_multiple",
+                            time_mgmt_cfg.get("time_mgmt_max_loss_r_multiple", 0.2),
+                        )
+                    ),
+                    "time_mgmt_min_progress_r": float(
+                        execution_cfg_symbol.get(
+                            "time_mgmt_min_progress_r", time_mgmt_cfg.get("time_mgmt_min_progress_r", 0.2)
+                        )
+                    ),
+                },
+            }
+            symbol_runtime_cfg_cache[sym_key] = runtime_cfg
+            return runtime_cfg
 
         for bar_time in timeline:
             bars = sorted(time_index.get(bar_time, []), key=lambda x: x[0])
@@ -2664,53 +2848,36 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 bundle = symbol_frames[symbol]
                 df = bundle["df_entry"]
                 bar = df.iloc[idx]
-                cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
-                strategy_cfg_symbol = cfg_symbol.get("strategy", {}) if isinstance(cfg_symbol, dict) else {}
-                risk_cfg_symbol = cfg_symbol.get("risk", {}) if isinstance(cfg_symbol, dict) else {}
-                execution_cfg_symbol = cfg_symbol.get("execution", {}) if isinstance(cfg_symbol, dict) else {}
-                dedup_enabled_symbol = bool(strategy_cfg_symbol.get("signal_dedup_enabled", dedup_enabled))
-                dedup_cooldown_bars_symbol = max(
-                    1,
-                    int(strategy_cfg_symbol.get("signal_dedup_cooldown_bars", dedup_cooldown_bars)),
-                )
-                dedup_bucket_atr_mult_symbol = float(
-                    strategy_cfg_symbol.get("signal_dedup_atr_bucket_mult", dedup_bucket_atr_mult)
-                )
-                setup_invalidation_enabled_symbol = bool(
-                    strategy_cfg_symbol.get("setup_invalidation_enabled", setup_invalidation_enabled)
-                )
+                sym_runtime_cfg = _runtime_cfg_for_symbol(symbol)
+                cfg_symbol = sym_runtime_cfg["cfg_symbol"]
+                strategy_cfg_symbol = sym_runtime_cfg["strategy_cfg_symbol"]
+                risk_cfg_symbol = sym_runtime_cfg["risk_cfg_symbol"]
+                dedup_enabled_symbol = bool(sym_runtime_cfg["dedup_enabled_symbol"])
+                dedup_cooldown_bars_symbol = int(sym_runtime_cfg["dedup_cooldown_bars_symbol"])
+                max_same_symbol_side_positions = int(sym_runtime_cfg["max_same_symbol_side_positions"])
+                max_pending_same_symbol_side_orders = int(sym_runtime_cfg["max_pending_same_symbol_side_orders"])
+                scale_in_min_confidence = float(sym_runtime_cfg["scale_in_min_confidence"])
+                scale_in_min_bars_since_last_entry = int(sym_runtime_cfg["scale_in_min_bars_since_last_entry"])
+                scale_in_require_existing_profit = bool(sym_runtime_cfg["scale_in_require_existing_profit"])
+                scale_in_min_unrealized_r = float(sym_runtime_cfg["scale_in_min_unrealized_r"])
+                dedup_bucket_atr_mult_symbol = float(sym_runtime_cfg["dedup_bucket_atr_mult_symbol"])
+                setup_invalidation_enabled_symbol = bool(sym_runtime_cfg["setup_invalidation_enabled_symbol"])
                 setup_invalidation_move_atr_mult_symbol = float(
-                    strategy_cfg_symbol.get("setup_invalidation_move_atr_mult", setup_invalidation_move_atr_mult)
+                    sym_runtime_cfg["setup_invalidation_move_atr_mult_symbol"]
                 )
                 setup_invalidation_apply_market_symbol = bool(
-                    strategy_cfg_symbol.get(
-                        "setup_invalidation_apply_on_scheduled_market_orders",
-                        setup_invalidation_apply_on_scheduled_market_orders,
-                    )
+                    sym_runtime_cfg["setup_invalidation_apply_market_symbol"]
                 )
-                rr_quality_guard_enabled_symbol = bool(
-                    strategy_cfg_symbol.get("rr_quality_guard_enabled", rr_quality_guard_enabled)
-                )
-                min_rr_quality_floor_symbol = float(
-                    strategy_cfg_symbol.get("min_rr_quality_floor", min_rr_quality_floor) or 0.0
-                )
-                max_lot_cap_cfg_symbol = float(risk_cfg_symbol.get("max_lot_cap", max_lot_cap_cfg) or max_lot_cap_cfg)
-                min_volume_policy_cfg_symbol = str(
-                    risk_cfg_symbol.get("min_volume_policy", min_volume_policy_cfg)
-                ).strip().upper()
-                max_risk_mult_rounding_cfg_symbol = float(
-                    risk_cfg_symbol.get("max_risk_multiplier_when_rounding", max_risk_mult_rounding_cfg)
-                    or max_risk_mult_rounding_cfg
-                )
-                max_spread_cfg_symbol = float(risk_cfg_symbol.get("max_spread", max_spread_cfg) or 0.0)
-                min_sl_spread_ratio_cfg_symbol = float(
-                    risk_cfg_symbol.get("min_sl_spread_ratio", min_sl_spread_ratio_cfg) or 0.0
-                )
-                auto_adjust_sl_for_spread_cfg_symbol = bool(
-                    risk_cfg_symbol.get("auto_adjust_sl_for_spread", auto_adjust_sl_for_spread_cfg)
-                )
-                atr_window_symbol = int(execution_cfg_symbol.get("atr_window", atr_window))
-                risk_percent_symbol = _resolve_risk_percent(cfg_symbol if isinstance(cfg_symbol, dict) else {})
+                rr_quality_guard_enabled_symbol = bool(sym_runtime_cfg["rr_quality_guard_enabled_symbol"])
+                min_rr_quality_floor_symbol = float(sym_runtime_cfg["min_rr_quality_floor_symbol"])
+                max_lot_cap_cfg_symbol = float(sym_runtime_cfg["max_lot_cap_cfg_symbol"])
+                min_volume_policy_cfg_symbol = str(sym_runtime_cfg["min_volume_policy_cfg_symbol"])
+                max_risk_mult_rounding_cfg_symbol = float(sym_runtime_cfg["max_risk_mult_rounding_cfg_symbol"])
+                max_spread_cfg_symbol = float(sym_runtime_cfg["max_spread_cfg_symbol"])
+                min_sl_spread_ratio_cfg_symbol = float(sym_runtime_cfg["min_sl_spread_ratio_cfg_symbol"])
+                auto_adjust_sl_for_spread_cfg_symbol = bool(sym_runtime_cfg["auto_adjust_sl_for_spread_cfg_symbol"])
+                atr_window_symbol = int(sym_runtime_cfg["atr_window_symbol"])
+                risk_percent_symbol = float(sym_runtime_cfg["risk_percent_symbol"])
                 bar_open_mid = float(bar["open"])
                 atr_for_setup_invalidation = atr_from_frame(df.iloc[: idx + 1], period=atr_window_symbol)
                 trend_state_now = str(bar.get("trend_state", "NEUTRAL")).strip().upper()
@@ -2755,9 +2922,82 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     if len(broker.open_positions) >= max_open_trades:
                         runtime_stats["orders_skipped_max_open"] += 1
                         continue
-                    if broker.check_open_position_side(symbol, order.side):
+                    open_same_side_positions = [
+                        _p
+                        for _p in list(broker.open_positions.values())
+                        if str(_p.get("symbol", "")) == str(symbol) and str(_p.get("type", "")).upper() == str(side).upper()
+                    ]
+                    open_same_side_count = len(open_same_side_positions)
+                    if open_same_side_count >= int(max_same_symbol_side_positions):
                         runtime_stats["orders_skipped_duplicate_open"] += 1
+                        dup_hist = runtime_stats.get("orders_skipped_duplicate_open_reasons", {})
+                        dup_hist["OPEN_POSITION_SAME_SIDE_LIMIT"] = int(
+                            dup_hist.get("OPEN_POSITION_SAME_SIDE_LIMIT", 0)
+                        ) + 1
+                        runtime_stats["orders_skipped_duplicate_open_reasons"] = dup_hist
+                        dup_sym = runtime_stats.get("orders_skipped_duplicate_open_by_symbol", {})
+                        dup_sym[str(symbol)] = int(dup_sym.get(str(symbol), 0) or 0) + 1
+                        runtime_stats["orders_skipped_duplicate_open_by_symbol"] = dup_sym
                         continue
+                    if open_same_side_count > 0 and int(max_same_symbol_side_positions) > 1:
+                        if bool(scale_in_require_existing_profit):
+                            best_unrealized_r: Optional[float] = None
+                            for _p in open_same_side_positions:
+                                r_now = _position_unrealized_r_at_price(_p, float(open_price))
+                                if r_now is None:
+                                    continue
+                                best_unrealized_r = r_now if best_unrealized_r is None else max(best_unrealized_r, r_now)
+                            if best_unrealized_r is None or float(best_unrealized_r) < float(scale_in_min_unrealized_r):
+                                runtime_stats["orders_skipped_duplicate_open"] += 1
+                                dup_hist = runtime_stats.get("orders_skipped_duplicate_open_reasons", {})
+                                dup_hist["OPEN_POSITION_SCALEIN_NOT_IN_PROFIT"] = int(
+                                    dup_hist.get("OPEN_POSITION_SCALEIN_NOT_IN_PROFIT", 0)
+                                ) + 1
+                                runtime_stats["orders_skipped_duplicate_open_reasons"] = dup_hist
+                                dup_sym = runtime_stats.get("orders_skipped_duplicate_open_by_symbol", {})
+                                dup_sym[str(symbol)] = int(dup_sym.get(str(symbol), 0) or 0) + 1
+                                runtime_stats["orders_skipped_duplicate_open_by_symbol"] = dup_sym
+                                continue
+                        order_conf = float(getattr(order, "confidence", 0.0) or 0.0)
+                        if order_conf < float(scale_in_min_confidence):
+                            runtime_stats["orders_skipped_duplicate_open"] += 1
+                            dup_hist = runtime_stats.get("orders_skipped_duplicate_open_reasons", {})
+                            dup_hist["OPEN_POSITION_SCALEIN_LOW_CONFIDENCE"] = int(
+                                dup_hist.get("OPEN_POSITION_SCALEIN_LOW_CONFIDENCE", 0)
+                            ) + 1
+                            runtime_stats["orders_skipped_duplicate_open_reasons"] = dup_hist
+                            dup_sym = runtime_stats.get("orders_skipped_duplicate_open_by_symbol", {})
+                            dup_sym[str(symbol)] = int(dup_sym.get(str(symbol), 0) or 0) + 1
+                            runtime_stats["orders_skipped_duplicate_open_by_symbol"] = dup_sym
+                            continue
+                        latest_entry_bar_index: Optional[int] = None
+                        for _p in open_same_side_positions:
+                            try:
+                                eb = int(_p.get("entry_bar_index"))
+                            except (TypeError, ValueError):
+                                continue
+                            latest_entry_bar_index = eb if latest_entry_bar_index is None else max(latest_entry_bar_index, eb)
+                        source_idx = None
+                        try:
+                            source_idx = int(getattr(order, "source_bar_index", None))
+                        except (TypeError, ValueError):
+                            source_idx = None
+                        if (
+                            latest_entry_bar_index is not None
+                            and source_idx is not None
+                            and int(scale_in_min_bars_since_last_entry) > 0
+                            and (int(source_idx) - int(latest_entry_bar_index)) < int(scale_in_min_bars_since_last_entry)
+                        ):
+                            runtime_stats["orders_skipped_duplicate_open"] += 1
+                            dup_hist = runtime_stats.get("orders_skipped_duplicate_open_reasons", {})
+                            dup_hist["OPEN_POSITION_SCALEIN_COOLDOWN"] = int(
+                                dup_hist.get("OPEN_POSITION_SCALEIN_COOLDOWN", 0)
+                            ) + 1
+                            runtime_stats["orders_skipped_duplicate_open_reasons"] = dup_hist
+                            dup_sym = runtime_stats.get("orders_skipped_duplicate_open_by_symbol", {})
+                            dup_sym[str(symbol)] = int(dup_sym.get(str(symbol), 0) or 0) + 1
+                            runtime_stats["orders_skipped_duplicate_open_by_symbol"] = dup_sym
+                            continue
                     pending_for_risk = [o for o in pending_orders if o is not order]
                     pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
                         candidate_symbol=symbol,
@@ -3171,6 +3411,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         exec_hist = runtime_stats.get("orders_executed_by_side", {})
                         exec_hist[str(side)] = int(exec_hist.get(str(side), 0)) + 1
                         runtime_stats["orders_executed_by_side"] = exec_hist
+                        exec_by_symbol = runtime_stats.get("orders_executed_by_symbol", {})
+                        exec_by_symbol[str(symbol)] = int(exec_by_symbol.get(str(symbol), 0) or 0) + 1
+                        runtime_stats["orders_executed_by_symbol"] = exec_by_symbol
                         sl_distance_price = abs(float(open_price) - float(sl))
                         tp_distance_price = abs(float(tp) - float(open_price))
                         pip_size = _resolve_pip_size(symbol, sym_meta)
@@ -3223,74 +3466,33 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 bundle = symbol_frames[symbol]
                 df = bundle["df_entry"]
                 bar = df.iloc[idx]
-                cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
-                strategy_cfg_symbol = cfg_symbol.get("strategy", {}) if isinstance(cfg_symbol, dict) else {}
-                risk_cfg_symbol = cfg_symbol.get("risk", {}) if isinstance(cfg_symbol, dict) else {}
-                execution_cfg_symbol = cfg_symbol.get("execution", {}) if isinstance(cfg_symbol, dict) else {}
-                dedup_enabled_symbol = bool(strategy_cfg_symbol.get("signal_dedup_enabled", dedup_enabled))
-                dedup_cooldown_bars_symbol = max(
-                    1,
-                    int(strategy_cfg_symbol.get("signal_dedup_cooldown_bars", dedup_cooldown_bars)),
-                )
-                dedup_bucket_atr_mult_symbol = float(
-                    strategy_cfg_symbol.get("signal_dedup_atr_bucket_mult", dedup_bucket_atr_mult)
-                )
-                rr_quality_guard_enabled_symbol = bool(
-                    strategy_cfg_symbol.get("rr_quality_guard_enabled", rr_quality_guard_enabled)
-                )
-                min_rr_quality_floor_symbol = float(
-                    strategy_cfg_symbol.get("min_rr_quality_floor", min_rr_quality_floor) or 0.0
-                )
-                risk_percent_symbol = _resolve_risk_percent(cfg_symbol if isinstance(cfg_symbol, dict) else {})
-                trail_atr_multiplier_symbol = float(
-                    execution_cfg_symbol.get("trail_atr_multiplier", trail_atr_multiplier)
-                )
-                atr_window_symbol = int(execution_cfg_symbol.get("atr_window", atr_window))
-                partial_tp_pct_symbol = float(execution_cfg_symbol.get("partial_tp_pct", partial_tp_pct))
-                partial_rr_symbol = float(execution_cfg_symbol.get("partial_rr", partial_rr))
-                be_enabled_symbol = bool(execution_cfg_symbol.get("be_enabled", be_enabled))
-                be_trigger_rr_symbol = float(execution_cfg_symbol.get("be_trigger_rr", be_trigger_rr))
-                be_offset_ticks_symbol = int(execution_cfg_symbol.get("be_offset_ticks", be_offset_ticks))
-                trailing_enabled_symbol = bool(execution_cfg_symbol.get("trailing_enabled", trailing_enabled))
-                trailing_start_rr_symbol = float(execution_cfg_symbol.get("trailing_start_rr", trailing_start_rr))
-                trailing_step_rr_symbol = float(execution_cfg_symbol.get("trailing_step_rr", trailing_step_rr))
-                time_mgmt_cfg_symbol = {
-                    "time_mgmt_enabled": bool(
-                        execution_cfg_symbol.get("time_mgmt_enabled", time_mgmt_cfg.get("time_mgmt_enabled", False))
-                    ),
-                    "time_mgmt_entry_tf_only": bool(
-                        execution_cfg_symbol.get(
-                            "time_mgmt_entry_tf_only", time_mgmt_cfg.get("time_mgmt_entry_tf_only", True)
-                        )
-                    ),
-                    "time_mgmt_grace_bars": int(
-                        execution_cfg_symbol.get("time_mgmt_grace_bars", time_mgmt_cfg.get("time_mgmt_grace_bars", 12))
-                    ),
-                    "time_mgmt_protection_bars": int(
-                        execution_cfg_symbol.get(
-                            "time_mgmt_protection_bars", time_mgmt_cfg.get("time_mgmt_protection_bars", 24)
-                        )
-                    ),
-                    "time_mgmt_hard_bars": int(
-                        execution_cfg_symbol.get("time_mgmt_hard_bars", time_mgmt_cfg.get("time_mgmt_hard_bars", 48))
-                    ),
-                    "time_mgmt_allow_loss_exit": bool(
-                        execution_cfg_symbol.get(
-                            "time_mgmt_allow_loss_exit", time_mgmt_cfg.get("time_mgmt_allow_loss_exit", False)
-                        )
-                    ),
-                    "time_mgmt_max_loss_r_multiple": float(
-                        execution_cfg_symbol.get(
-                            "time_mgmt_max_loss_r_multiple",
-                            time_mgmt_cfg.get("time_mgmt_max_loss_r_multiple", 0.2),
-                        )
-                    ),
-                    "time_mgmt_min_progress_r": float(
-                        execution_cfg_symbol.get(
-                            "time_mgmt_min_progress_r", time_mgmt_cfg.get("time_mgmt_min_progress_r", 0.2)
-                        )
-                    ),
-                }
+                sym_runtime_cfg = _runtime_cfg_for_symbol(symbol)
+                cfg_symbol = sym_runtime_cfg["cfg_symbol"]
+                strategy_cfg_symbol = sym_runtime_cfg["strategy_cfg_symbol"]
+                risk_cfg_symbol = sym_runtime_cfg["risk_cfg_symbol"]
+                dedup_enabled_symbol = bool(sym_runtime_cfg["dedup_enabled_symbol"])
+                dedup_cooldown_bars_symbol = int(sym_runtime_cfg["dedup_cooldown_bars_symbol"])
+                max_same_symbol_side_positions = int(sym_runtime_cfg["max_same_symbol_side_positions"])
+                max_pending_same_symbol_side_orders = int(sym_runtime_cfg["max_pending_same_symbol_side_orders"])
+                scale_in_min_confidence = float(sym_runtime_cfg["scale_in_min_confidence"])
+                scale_in_min_bars_since_last_entry = int(sym_runtime_cfg["scale_in_min_bars_since_last_entry"])
+                scale_in_require_existing_profit = bool(sym_runtime_cfg["scale_in_require_existing_profit"])
+                scale_in_min_unrealized_r = float(sym_runtime_cfg["scale_in_min_unrealized_r"])
+                dedup_bucket_atr_mult_symbol = float(sym_runtime_cfg["dedup_bucket_atr_mult_symbol"])
+                rr_quality_guard_enabled_symbol = bool(sym_runtime_cfg["rr_quality_guard_enabled_symbol"])
+                min_rr_quality_floor_symbol = float(sym_runtime_cfg["min_rr_quality_floor_symbol"])
+                risk_percent_symbol = float(sym_runtime_cfg["risk_percent_symbol"])
+                trail_atr_multiplier_symbol = float(sym_runtime_cfg["trail_atr_multiplier_symbol"])
+                atr_window_symbol = int(sym_runtime_cfg["atr_window_symbol"])
+                partial_tp_pct_symbol = float(sym_runtime_cfg["partial_tp_pct_symbol"])
+                partial_rr_symbol = float(sym_runtime_cfg["partial_rr_symbol"])
+                be_enabled_symbol = bool(sym_runtime_cfg["be_enabled_symbol"])
+                be_trigger_rr_symbol = float(sym_runtime_cfg["be_trigger_rr_symbol"])
+                be_offset_ticks_symbol = int(sym_runtime_cfg["be_offset_ticks_symbol"])
+                trailing_enabled_symbol = bool(sym_runtime_cfg["trailing_enabled_symbol"])
+                trailing_start_rr_symbol = float(sym_runtime_cfg["trailing_start_rr_symbol"])
+                trailing_step_rr_symbol = float(sym_runtime_cfg["trailing_step_rr_symbol"])
+                time_mgmt_cfg_symbol = dict(sym_runtime_cfg["time_mgmt_cfg_symbol"])
                 runtime_stats["bars_processed"] += 1
                 processed_symbol_bars += 1
                 if processed_symbol_bars % 120 == 0 or processed_symbol_bars == total_symbol_bars:
@@ -3327,24 +3529,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 if sym_positions_before:
                     guardian_positions: List[Dict[str, Any]] = []
                     for p in broker.get_open_positions(symbol=symbol):
-                        guardian_positions.append(
-                            {
-                                "symbol": p.get("symbol"),
-                                "type": str(p.get("type", "")).lower(),
-                                "entry": p.get("entry_price"),
-                                "entry_price": p.get("entry_price"),
-                                "sl": p.get("sl"),
-                                "tp": p.get("tp"),
-                                "initial_sl": p.get("initial_sl"),
-                                "position_ticket": p.get("ticket"),
-                                "volume": p.get("volume_open"),
-                                "partial_taken": p.get("partial_taken", False),
-                                "_tm_initial_risk": p.get("_tm_initial_risk"),
-                                "_tm_last_sl_update_bar": p.get("_tm_last_sl_update_bar"),
-                                "_tm_last_trailing_step": p.get("_tm_last_trailing_step"),
-                                "_tm_last_sl_update_reason": p.get("_tm_last_sl_update_reason"),
-                            }
-                        )
+                        guardian_positions.append(_build_guardian_position_from_open_position(p))
                     sym_meta_for_guardian = broker.get_symbol_info(symbol) or {}
                     tick_size_for_guardian = sym_meta_for_guardian.get("tick_size") or sym_meta_for_guardian.get("point")
                     management_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
@@ -3431,18 +3616,39 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     runtime_stats["blueprint_accepted_count"] = int(runtime_stats.get("blueprint_accepted_count", 0)) + acc
                     if det > acc:
                         runtime_stats["blueprint_reject_count"] = int(runtime_stats.get("blueprint_reject_count", 0)) + (det - acc)
+                    by_symbol = runtime_stats.get("blueprint_funnel_by_symbol", {}) or {}
+                    sym_node = by_symbol.get(str(symbol), {}) if isinstance(by_symbol, dict) else {}
+                    sym_node["detected"] = int(sym_node.get("detected", 0) or 0) + det
+                    sym_node["accepted"] = int(sym_node.get("accepted", 0) or 0) + acc
+                    sym_node["rejected"] = int(sym_node.get("rejected", 0) or 0) + max(0, det - acc)
                     reason = str(bp_diag.get("reason") or "").strip().upper()
                     if reason:
                         rs_hist = runtime_stats.get("blueprint_reason_histogram", {})
                         rs_hist[reason] = int(rs_hist.get(reason, 0)) + 1
                         runtime_stats["blueprint_reason_histogram"] = rs_hist
+                        rs_sym_hist = sym_node.get("reason_histogram", {}) if isinstance(sym_node, dict) else {}
+                        rs_sym_hist[reason] = int(rs_sym_hist.get(reason, 0) or 0) + 1
+                        sym_node["reason_histogram"] = rs_sym_hist
                     state = str(bp_diag.get("state") or "").strip().upper()
                     if state:
                         st_hist = runtime_stats.get("blueprint_state_histogram", {})
                         st_hist[state] = int(st_hist.get(state, 0)) + 1
                         runtime_stats["blueprint_state_histogram"] = st_hist
+                        st_sym_hist = sym_node.get("state_histogram", {}) if isinstance(sym_node, dict) else {}
+                        st_sym_hist[state] = int(st_sym_hist.get(state, 0) or 0) + 1
+                        sym_node["state_histogram"] = st_sym_hist
+                    if isinstance(by_symbol, dict):
+                        by_symbol[str(symbol)] = sym_node
+                        runtime_stats["blueprint_funnel_by_symbol"] = by_symbol
                 except Exception:
-                    pass
+                    record_exception(
+                        "backtest.run_backtest.blueprint_diag_aggregation",
+                        operation="aggregate_blueprint_runtime_stats",
+                        logger=logging.getLogger(__name__),
+                        symbol=str(symbol),
+                        timeframe=str(primary_timeframe),
+                        recoverable=True,
+                    )
                 selection_diag = getattr(signal_generator_mod, "LAST_SCORING_V2_SELECTION_DIAGNOSTICS", {}) or {}
                 diag_rows = selection_diag.get("rows", []) if isinstance(selection_diag, dict) else []
                 if isinstance(diag_rows, list) and diag_rows:
@@ -3764,6 +3970,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 if not signals:
                     continue
                 runtime_stats["signals_generated"] += len(signals)
+                sig_gen_by_symbol = runtime_stats.get("signals_generated_by_symbol", {})
+                sig_gen_by_symbol[str(symbol)] = int(sig_gen_by_symbol.get(str(symbol), 0) or 0) + int(len(signals))
+                runtime_stats["signals_generated_by_symbol"] = sig_gen_by_symbol
                 sig_gen_hist = runtime_stats.get("signals_generated_by_side", {})
                 for _sig in signals:
                     _side = "BUY" if str(getattr(_sig, "direction", "")).lower().startswith("b") else "SELL"
@@ -3797,11 +4006,89 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             }
                         )
                         continue
-                    if broker.check_open_position_side(symbol, side):
+                    open_same_side_positions = [
+                        _p
+                        for _p in list(broker.open_positions.values())
+                        if str(_p.get("symbol", "")) == str(symbol) and str(_p.get("type", "")).upper() == str(side).upper()
+                    ]
+                    open_same_side_count = len(open_same_side_positions)
+                    if open_same_side_count >= int(max_same_symbol_side_positions):
                         runtime_stats["duplicate_signal_blocks"] += 1
+                        reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
+                        reason_hist["OPEN_POSITION_SAME_SIDE_LIMIT"] = int(
+                            reason_hist.get("OPEN_POSITION_SAME_SIDE_LIMIT", 0)
+                        ) + 1
+                        runtime_stats["duplicate_signal_block_reasons"] = reason_hist
+                        by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
+                        by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
+                        runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
                         continue
-                    if any(o.symbol == symbol and o.side == side for o in pending_orders):
+                    if open_same_side_count > 0 and int(max_same_symbol_side_positions) > 1:
+                        if bool(scale_in_require_existing_profit):
+                            best_unrealized_r: Optional[float] = None
+                            for _p in open_same_side_positions:
+                                r_now = _position_unrealized_r_at_price(_p, float(bar_open_mid))
+                                if r_now is None:
+                                    continue
+                                best_unrealized_r = r_now if best_unrealized_r is None else max(best_unrealized_r, r_now)
+                            if best_unrealized_r is None or float(best_unrealized_r) < float(scale_in_min_unrealized_r):
+                                runtime_stats["duplicate_signal_blocks"] += 1
+                                reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
+                                reason_hist["OPEN_POSITION_SCALEIN_NOT_IN_PROFIT"] = int(
+                                    reason_hist.get("OPEN_POSITION_SCALEIN_NOT_IN_PROFIT", 0)
+                                ) + 1
+                                runtime_stats["duplicate_signal_block_reasons"] = reason_hist
+                                by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
+                                by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
+                                runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                                continue
+                        sig_confidence = float(getattr(sig, "confidence_score", 0.0) or 0.0)
+                        if sig_confidence < float(scale_in_min_confidence):
+                            runtime_stats["duplicate_signal_blocks"] += 1
+                            reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
+                            reason_hist["OPEN_POSITION_SCALEIN_LOW_CONFIDENCE"] = int(
+                                reason_hist.get("OPEN_POSITION_SCALEIN_LOW_CONFIDENCE", 0)
+                            ) + 1
+                            runtime_stats["duplicate_signal_block_reasons"] = reason_hist
+                            by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
+                            by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
+                            runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                            continue
+                        latest_entry_bar_index: Optional[int] = None
+                        for _p in open_same_side_positions:
+                            try:
+                                eb = int(_p.get("entry_bar_index"))
+                            except (TypeError, ValueError):
+                                continue
+                            latest_entry_bar_index = eb if latest_entry_bar_index is None else max(latest_entry_bar_index, eb)
+                        if (
+                            latest_entry_bar_index is not None
+                            and int(scale_in_min_bars_since_last_entry) > 0
+                            and (int(idx) - int(latest_entry_bar_index)) < int(scale_in_min_bars_since_last_entry)
+                        ):
+                            runtime_stats["duplicate_signal_blocks"] += 1
+                            reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
+                            reason_hist["OPEN_POSITION_SCALEIN_COOLDOWN"] = int(
+                                reason_hist.get("OPEN_POSITION_SCALEIN_COOLDOWN", 0)
+                            ) + 1
+                            runtime_stats["duplicate_signal_block_reasons"] = reason_hist
+                            by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
+                            by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
+                            runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                            continue
+                    pending_same_side_count = sum(
+                        1 for o in list(pending_orders) if str(o.symbol) == str(symbol) and str(o.side).upper() == str(side).upper()
+                    )
+                    if pending_same_side_count >= int(max_pending_same_symbol_side_orders):
                         runtime_stats["duplicate_signal_blocks"] += 1
+                        reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
+                        reason_hist["PENDING_ORDER_SAME_SIDE_LIMIT"] = int(
+                            reason_hist.get("PENDING_ORDER_SAME_SIDE_LIMIT", 0)
+                        ) + 1
+                        runtime_stats["duplicate_signal_block_reasons"] = reason_hist
+                        by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
+                        by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
+                        runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
                         continue
                     signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_symbol)
                     pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
@@ -3924,6 +4211,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     sig_sched_hist = runtime_stats.get("signals_scheduled_by_side", {})
                     sig_sched_hist[str(side)] = int(sig_sched_hist.get(str(side), 0)) + 1
                     runtime_stats["signals_scheduled_by_side"] = sig_sched_hist
+                    sig_sched_by_symbol = runtime_stats.get("signals_scheduled_by_symbol", {})
+                    sig_sched_by_symbol[str(symbol)] = int(sig_sched_by_symbol.get(str(symbol), 0) or 0) + 1
+                    runtime_stats["signals_scheduled_by_symbol"] = sig_sched_by_symbol
 
             eq = broker.mark_to_market_equity(last_close_by_symbol)
             equity_rows.append(

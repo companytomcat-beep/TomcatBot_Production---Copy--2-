@@ -99,6 +99,18 @@ class StrategyConfig(BaseModel):
     # Optional RR-quality guard (0/false keeps legacy behavior).
     rr_quality_guard_enabled: bool = False
     min_rr_quality_floor: float = 0.0
+    # Max simultaneously open positions for the same symbol+direction.
+    # 1 keeps legacy duplicate-block behavior.
+    max_same_symbol_side_positions: int = 1
+    # Max simultaneously pending orders for the same symbol+direction.
+    # 1 keeps legacy duplicate-block behavior.
+    max_pending_same_symbol_side_orders: int = 1
+    # Optional quality gates for additional same-side entries (scale-in).
+    # Applied only when max_same_symbol_side_positions > 1.
+    scale_in_min_confidence: float = 85.0
+    scale_in_min_bars_since_last_entry: int = 8
+    scale_in_require_existing_profit: bool = False
+    scale_in_min_unrealized_r: float = 0.0
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
     score_threshold: int = 70
     # Runtime override from adaptive strictness controller (None keeps base threshold).
@@ -536,6 +548,172 @@ def resolve_timeframes(cfg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve activation/precedence contracts for runtime feature flags.
+
+    This function is read-only and does not change behavior. It exposes:
+    - effective mode toggles
+    - precedence outcomes
+    - human-actionable conflict/warning codes
+    """
+    payload = cfg if isinstance(cfg, dict) else {}
+    strategy_cfg = payload.get("strategy", {}) if isinstance(payload.get("strategy"), dict) else {}
+    blueprint_cfg = payload.get("strategy_blueprint", {}) if isinstance(payload.get("strategy_blueprint"), dict) else {}
+    modules_cfg = payload.get("modules", {}) if isinstance(payload.get("modules"), dict) else {}
+    execution_cfg = payload.get("execution", {}) if isinstance(payload.get("execution"), dict) else {}
+    risk_cfg = payload.get("risk", {}) if isinstance(payload.get("risk"), dict) else {}
+
+    blueprint_primary = bool(blueprint_cfg.get("enabled", False))
+    blueprint_modules = {
+        "itee": bool((modules_cfg.get("itee") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
+        "avandra": bool((modules_cfg.get("avandra") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
+        "ghost_sl": bool((modules_cfg.get("ghost_sl") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
+        "wall_hunter": bool((modules_cfg.get("wall_hunter") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
+    }
+    standalone_modules = {
+        "itee": bool((payload.get("itee") or {}).get("enabled", False)) if isinstance(payload.get("itee"), dict) else False,
+        "avandra": bool((payload.get("avandra") or {}).get("enabled", False)) if isinstance(payload.get("avandra"), dict) else False,
+        "ghost_sl": bool((payload.get("ghost_sl") or {}).get("enabled", False)) if isinstance(payload.get("ghost_sl"), dict) else False,
+        "wall_hunter": bool((payload.get("wall_hunter") or {}).get("enabled", False)) if isinstance(payload.get("wall_hunter"), dict) else False,
+    }
+    module_effective = {
+        name: bool(blueprint_primary and blueprint_modules.get(name, False))
+        for name in ("itee", "avandra", "ghost_sl", "wall_hunter")
+    }
+    observer_effective = {
+        name: bool((not blueprint_primary) and standalone_modules.get(name, False))
+        for name in ("itee", "avandra", "ghost_sl", "wall_hunter")
+    }
+
+    mtf_enabled = bool(strategy_cfg.get("mtf_enabled", False))
+    confirm_tf_enabled = bool(strategy_cfg.get("confirm_tf_enabled", False))
+    scoring_selection_enabled = bool(strategy_cfg.get("scoring_v2_selection_enabled", False))
+    scoring_production_enabled = bool(strategy_cfg.get("scoring_v2_production_enabled", False))
+    scoring_shadow_mode = bool(strategy_cfg.get("scoring_v2_shadow_mode", False))
+    news_filter_enabled = bool(strategy_cfg.get("news_filter_enabled", True))
+    news_filter_fail_mode = str(strategy_cfg.get("news_filter_fail_mode", "ALLOW")).upper()
+    direction_mode = str(strategy_cfg.get("direction_mode", "BOTH")).upper()
+    sell_signals_enabled = bool(strategy_cfg.get("sell_signals_enabled", False))
+
+    warnings: List[str] = []
+    if (not blueprint_primary) and any(blueprint_modules.values()):
+        warnings.append("BLUEPRINT_MODULES_IGNORED_WHEN_BLUEPRINT_DISABLED")
+    if blueprint_primary and any(standalone_modules.values()):
+        warnings.append("STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED")
+    if (not mtf_enabled) and confirm_tf_enabled:
+        warnings.append("CONFIRM_TF_IGNORED_WHEN_MTF_DISABLED")
+    if scoring_production_enabled and (not scoring_selection_enabled):
+        warnings.append("SCORING_V2_PRODUCTION_IGNORED_WHEN_SELECTION_DISABLED")
+    if scoring_production_enabled and scoring_shadow_mode:
+        warnings.append("SCORING_V2_SHADOW_OVERRIDES_PRODUCTION_EXECUTION")
+    if (not news_filter_enabled) and news_filter_fail_mode == "BLOCK":
+        warnings.append("NEWS_FAIL_MODE_IGNORED_WHEN_FILTER_DISABLED")
+    if sell_signals_enabled and direction_mode == "BUY_ONLY":
+        warnings.append("SELL_ENABLED_BUT_DIRECTION_MODE_BUY_ONLY")
+    if (not sell_signals_enabled) and direction_mode == "SELL_ONLY":
+        warnings.append("SELL_ONLY_DIRECTION_WITH_SELL_DISABLED")
+
+    return {
+        "strategy_mode": "BLUEPRINT_PRIMARY" if blueprint_primary else "LEGACY_SIGNAL_LAYER",
+        "blueprint_primary_enabled": blueprint_primary,
+        "timeframes": {
+            "mtf_enabled": mtf_enabled,
+            "trend_tf": str(strategy_cfg.get("trend_tf", "H4")).upper(),
+            "confirm_tf": str(strategy_cfg.get("confirm_tf", "H1")).upper(),
+            "confirm_tf_enabled": confirm_tf_enabled,
+            "entry_tf": str(strategy_cfg.get("entry_tf", "M15")).upper(),
+        },
+        "modules": {
+            "blueprint_flags": blueprint_modules,
+            "standalone_flags": standalone_modules,
+            "effective_blueprint_modules": module_effective,
+            "effective_standalone_observers": observer_effective,
+        },
+        "scoring_v2": {
+            "selection_enabled": scoring_selection_enabled,
+            "production_enabled": scoring_production_enabled,
+            "shadow_mode": scoring_shadow_mode,
+            "fallback_on_error": bool(strategy_cfg.get("scoring_v2_fallback_on_error", True)),
+            "kill_switch_enabled": bool(strategy_cfg.get("scoring_v2_kill_switch_enabled", True)),
+        },
+        "gates": {
+            "sell_signals_enabled": sell_signals_enabled,
+            "direction_mode": direction_mode,
+            "rr_quality_guard_enabled": bool(strategy_cfg.get("rr_quality_guard_enabled", False)),
+            "regime_gate_enabled": bool(strategy_cfg.get("regime_gate_enabled", False)),
+            "signal_dedup_enabled": bool(strategy_cfg.get("signal_dedup_enabled", False)),
+            "setup_invalidation_enabled": bool(strategy_cfg.get("setup_invalidation_enabled", False)),
+            "news_filter_enabled": news_filter_enabled,
+            "news_filter_fail_mode": news_filter_fail_mode,
+            "time_mgmt_enabled": bool(execution_cfg.get("time_mgmt_enabled", False)),
+            "dry_run_orders": bool(execution_cfg.get("dry_run_orders", False)),
+            "portfolio_risk_enabled": bool(risk_cfg.get("portfolio_risk_enabled", False)),
+            "currency_exposure_enabled": bool(risk_cfg.get("currency_exposure_enabled", True)),
+            "correlation_guard_enabled": bool(risk_cfg.get("correlation_guard_enabled", False)),
+        },
+        "warnings": list(warnings),
+    }
+
+
+def render_config_contract_summary(contract: Dict[str, Any]) -> List[str]:
+    """Render concise startup summary lines for operator visibility."""
+    c = contract if isinstance(contract, dict) else {}
+    tf = c.get("timeframes", {}) if isinstance(c.get("timeframes"), dict) else {}
+    mods = c.get("modules", {}) if isinstance(c.get("modules"), dict) else {}
+    gates = c.get("gates", {}) if isinstance(c.get("gates"), dict) else {}
+    v2 = c.get("scoring_v2", {}) if isinstance(c.get("scoring_v2"), dict) else {}
+    w = c.get("warnings", []) if isinstance(c.get("warnings"), list) else []
+    lines: List[str] = []
+    lines.append(
+        "[CONFIG-CONTRACT] mode=%s mtf=%s trend=%s confirm=%s/%s entry=%s"
+        % (
+            str(c.get("strategy_mode", "UNKNOWN")),
+            str(bool(tf.get("mtf_enabled", False))).lower(),
+            str(tf.get("trend_tf", "H4")),
+            str(tf.get("confirm_tf", "H1")),
+            str(bool(tf.get("confirm_tf_enabled", False))).lower(),
+            str(tf.get("entry_tf", "M15")),
+        )
+    )
+    lines.append(
+        "[CONFIG-CONTRACT] scoring_v2 selection=%s production=%s shadow=%s fallback=%s kill_switch=%s"
+        % (
+            str(bool(v2.get("selection_enabled", False))).lower(),
+            str(bool(v2.get("production_enabled", False))).lower(),
+            str(bool(v2.get("shadow_mode", False))).lower(),
+            str(bool(v2.get("fallback_on_error", True))).lower(),
+            str(bool(v2.get("kill_switch_enabled", True))).lower(),
+        )
+    )
+    lines.append(
+        "[CONFIG-CONTRACT] modules effective_blueprint=%s effective_observers=%s"
+        % (
+            str(mods.get("effective_blueprint_modules", {})),
+            str(mods.get("effective_standalone_observers", {})),
+        )
+    )
+    lines.append(
+        "[CONFIG-CONTRACT] gates sell=%s direction=%s news=%s(%s) dedup=%s invalidation=%s rr_guard=%s regime=%s time_mgmt=%s dry_run=%s"
+        % (
+            str(bool(gates.get("sell_signals_enabled", False))).lower(),
+            str(gates.get("direction_mode", "BOTH")),
+            str(bool(gates.get("news_filter_enabled", True))).lower(),
+            str(gates.get("news_filter_fail_mode", "ALLOW")),
+            str(bool(gates.get("signal_dedup_enabled", False))).lower(),
+            str(bool(gates.get("setup_invalidation_enabled", False))).lower(),
+            str(bool(gates.get("rr_quality_guard_enabled", False))).lower(),
+            str(bool(gates.get("regime_gate_enabled", False))).lower(),
+            str(bool(gates.get("time_mgmt_enabled", False))).lower(),
+            str(bool(gates.get("dry_run_orders", False))).lower(),
+        )
+    )
+    if w:
+        lines.append("[CONFIG-CONTRACT] warnings=%s" % ",".join(str(x) for x in w))
+    else:
+        lines.append("[CONFIG-CONTRACT] warnings=NONE")
+    return lines
+
+
 __all__ = [
     "config",
     "ConfigLoader",
@@ -551,4 +729,6 @@ __all__ = [
     "GhostSLConfig",
     "WallHunterConfig",
     "resolve_timeframes",
+    "resolve_config_contracts",
+    "render_config_contract_summary",
 ]

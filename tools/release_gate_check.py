@@ -13,6 +13,8 @@ from typing import Any, Dict, Tuple
 
 import yaml
 
+_PF_INF_PROXY = 1_000_000_000.0
+
 
 def _load_json(path: Path) -> Dict[str, Any]:
     with path.open("r", encoding="utf-8") as f:
@@ -44,6 +46,46 @@ def _i(report: Dict[str, Any], key: str, default: int = 0) -> int:
         return int(default)
 
 
+def _summary_node(report: Dict[str, Any]) -> Dict[str, Any]:
+    summary = report.get("summary") if isinstance(report, dict) else None
+    if isinstance(summary, dict):
+        return summary
+    return report if isinstance(report, dict) else {}
+
+
+def _profit_factor(node: Dict[str, Any]) -> float:
+    pf = node.get("profit_factor") if isinstance(node, dict) else None
+    if pf is not None:
+        return _f(node, "profit_factor", 0.0)
+    gross_profit = _f(node, "gross_profit", 0.0)
+    gross_loss = _f(node, "gross_loss", 0.0)
+    if gross_profit > 0.0 and abs(gross_loss) <= 1e-12:
+        return float(_PF_INF_PROXY)
+    return 0.0
+
+
+def _drawdown_pct(report: Dict[str, Any]) -> float:
+    dd_direct = report.get("max_drawdown_pct") if isinstance(report, dict) else None
+    if dd_direct is not None:
+        return _f(report, "max_drawdown_pct", 100.0)
+    drawdown = report.get("drawdown") if isinstance(report, dict) else None
+    if isinstance(drawdown, dict):
+        if drawdown.get("max_drawdown_pct") is not None:
+            return _f(drawdown, "max_drawdown_pct", 100.0)
+    summary = _summary_node(report)
+    if summary.get("max_drawdown_pct") is not None:
+        return _f(summary, "max_drawdown_pct", 100.0)
+    return 100.0
+
+
+def _expectancy(summary: Dict[str, Any]) -> float:
+    if summary.get("expectancy_per_trade") is not None:
+        return _f(summary, "expectancy_per_trade", 0.0)
+    if summary.get("expectancy") is not None:
+        return _f(summary, "expectancy", 0.0)
+    return 0.0
+
+
 def evaluate_gate(
     report: Dict[str, Any],
     gate_cfg: Dict[str, Any],
@@ -55,11 +97,12 @@ def evaluate_gate(
     th = node.get("thresholds", {}) if isinstance(node.get("thresholds"), dict) else {}
     cmp_cfg = node.get("baseline_compare", {}) if isinstance(node.get("baseline_compare"), dict) else {}
 
-    pf = _f(report, "profit_factor", 0.0)
-    wr = _f(report, "win_rate_pct", 0.0)
-    trades = _i(report, "total_trades", 0)
-    dd = _f(report, "max_drawdown_pct", 100.0)
-    expectancy = _f(report, "expectancy", 0.0)
+    summary = _summary_node(report)
+    pf = _profit_factor(summary)
+    wr = _f(summary, "win_rate_pct", _f(summary, "win_rate", 0.0))
+    trades = _i(summary, "total_trades", 0)
+    dd = _drawdown_pct(report)
+    expectancy = _expectancy(summary)
 
     checks = {
         "profit_factor": pf >= float(th.get("min_profit_factor", 1.2)),
@@ -76,8 +119,9 @@ def evaluate_gate(
 
     cmp_enabled = bool(cmp_cfg.get("enabled", False))
     if cmp_enabled and isinstance(baseline, dict):
-        base_pf = _f(baseline, "profit_factor", pf)
-        base_wr = _f(baseline, "win_rate_pct", wr)
+        base_summary = _summary_node(baseline)
+        base_pf = _profit_factor(base_summary)
+        base_wr = _f(base_summary, "win_rate_pct", _f(base_summary, "win_rate", wr))
         max_pf_drop_pct = float(cmp_cfg.get("max_pf_drop_pct", 10.0))
         max_wr_drop_pct = float(cmp_cfg.get("max_win_rate_drop_pct", 8.0))
 
@@ -136,4 +180,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

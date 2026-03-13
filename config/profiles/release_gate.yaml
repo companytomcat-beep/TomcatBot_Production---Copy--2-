@@ -1,5 +1,6 @@
 release_gate:
-  name: default_gate_v1
+  name: default_gate_v2
+  version: 2
 
   # Hard minimum quality for promotion
   thresholds:
@@ -14,4 +15,3 @@ release_gate:
     enabled: false
     max_pf_drop_pct: 10.0
     max_win_rate_drop_pct: 8.0
-

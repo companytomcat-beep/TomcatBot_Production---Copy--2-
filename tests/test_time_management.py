@@ -1,6 +1,7 @@
 import pandas as pd
 
 from execution_layer.trade_guardian import manage_open_positions
+from execution_layer.time_management import _resolve_age_and_start_pos
 
 
 class DummyEngine:
@@ -203,3 +204,25 @@ def test_time_mgmt_small_loss_exit_only_when_enabled_and_within_cap():
     assert str(evt[0].get("reason_code")) == "EDGE_INVALID_SMALL_LOSS_EXIT"
     assert "invalid_reasons" in evt[0]
 
+
+def test_time_mgmt_age_uses_entry_bar_index_and_increments_by_bar():
+    ts = pd.date_range("2026-01-01T00:00:00Z", periods=6, freq="15min", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "time": ts,
+            "close": [1.0, 1.0001, 1.0002, 1.0003, 1.0004, 1.0005],
+        },
+        index=[300, 301, 302, 303, 304, 305],
+    )
+    trade = {
+        "entry_bar_index": 304,
+        "entry_time": "1999-01-01T00:00:00Z",
+    }
+
+    age0, start0 = _resolve_age_and_start_pos(trade, df.iloc[:5].copy())
+    age1, start1 = _resolve_age_and_start_pos(trade, df.iloc[:6].copy())
+
+    assert age0 == 0
+    assert age1 == 1
+    assert start0 == 4
+    assert start1 == 4

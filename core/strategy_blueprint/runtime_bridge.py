@@ -10,6 +10,7 @@ import pandas as pd
 
 from core.avandra_v9.engine import analyze_avandra
 from core.avandra_v9.models import AvandraResult
+from core.exception_hygiene import record_exception
 from core.itee.engine import analyze_itee
 from core.itee.models import ITEEResult
 from core.sl_finder_ghost.engine import compute_sl_package
@@ -61,7 +62,7 @@ def snapshot_blueprint_diagnostics() -> Dict[str, Any]:
 def signal_effective_risk_percent(signal: Any, base_risk_percent: float) -> float:
     try:
         base = float(base_risk_percent)
-    except Exception:
+    except (TypeError, ValueError):
         base = 0.0
     try:
         factor = getattr(signal, "risk_scale_factor", None)
@@ -73,7 +74,7 @@ def signal_effective_risk_percent(signal: Any, base_risk_percent: float) -> floa
         if scale <= 0:
             return 0.0
         return float(base) * float(scale)
-    except Exception:
+    except (TypeError, ValueError):
         return float(base)
 
 
@@ -86,6 +87,18 @@ def _frame_with_time(df: Optional[pd.DataFrame]) -> pd.DataFrame:
         return pd.DataFrame()
     if df.empty:
         return df.copy()
+    if bool(df.attrs.get("_rb_time_normalized", False)):
+        return df
+    if "time" in df.columns:
+        time_col = df["time"]
+        if (
+            isinstance(time_col.dtype, pd.DatetimeTZDtype)
+            and bool(time_col.notna().all())
+            and bool(time_col.is_monotonic_increasing)
+            and bool(time_col.is_unique)
+        ):
+            df.attrs["_rb_time_normalized"] = True
+            return df
     out = df.copy()
     if "time" not in out.columns and isinstance(out.index, pd.DatetimeIndex):
         out = out.reset_index()
@@ -94,6 +107,7 @@ def _frame_with_time(df: Optional[pd.DataFrame]) -> pd.DataFrame:
         out["time"] = pd.to_datetime(out["time"], utc=True, errors="coerce")
         out = out.dropna(subset=["time"])
         out = out.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
+    out.attrs["_rb_time_normalized"] = True
     return out
 
 
@@ -163,7 +177,7 @@ def _infer_tick_size(symbol_info: Optional[Dict[str, Any]], cfg: Dict[str, Any])
         try:
             if raw is not None and float(raw) > 0:
                 return float(raw)
-        except Exception:
+        except (TypeError, ValueError):
             pass
     info = symbol_info or {}
     for key in ("tick_size", "point"):
@@ -171,7 +185,7 @@ def _infer_tick_size(symbol_info: Optional[Dict[str, Any]], cfg: Dict[str, Any])
             raw = info.get(key)
             if raw is not None and float(raw) > 0:
                 return float(raw)
-        except Exception:
+        except (TypeError, ValueError):
             continue
     return 0.0001
 
@@ -185,13 +199,13 @@ def _infer_pip_size(symbol: str, symbol_info: Optional[Dict[str, Any]], cfg: Dic
                 raw = by_symbol.get(str(symbol or "").upper())
                 if raw is not None and float(raw) > 0:
                     return float(raw)
-            except Exception:
+            except (TypeError, ValueError):
                 pass
         try:
             raw = wall_cfg.get("pip_size")
             if raw is not None and float(raw) > 0:
                 return float(raw)
-        except Exception:
+        except (TypeError, ValueError):
             pass
     info = symbol_info or {}
     try:
@@ -201,7 +215,7 @@ def _infer_pip_size(symbol: str, symbol_info: Optional[Dict[str, Any]], cfg: Dic
             if digits in (3, 5):
                 return point * 10.0
             return point
-    except Exception:
+    except (TypeError, ValueError):
         pass
     return _infer_tick_size(symbol_info, cfg)
 
@@ -237,7 +251,7 @@ def _frame_to_bundle_candles(df: Optional[pd.DataFrame]) -> List[Candle]:
     if volume_col is None:
         return []
     out: List[Candle] = []
-    for _, row in src.iterrows():
+    for row_idx, (_, row) in enumerate(src.iterrows()):
         try:
             ts = int(pd.Timestamp(row["time"]).timestamp())
             delta_val = None
@@ -254,7 +268,13 @@ def _frame_to_bundle_candles(df: Optional[pd.DataFrame]) -> List[Candle]:
                     delta=delta_val,
                 )
             )
-        except Exception:
+        except (TypeError, ValueError, KeyError):
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge._frame_to_bundle_candles",
+                operation="parse_row_to_candle",
+                recoverable=True,
+                extra={"row_index": int(row_idx)},
+            )
             continue
     return out
 
@@ -277,12 +297,21 @@ def slice_frames_to_time(
         df = _frame_with_time(raw_df)
         if df.empty or "time" not in df.columns:
             continue
-        sliced = df[df["time"] <= bt].copy()
-        if sliced.empty:
+        times = df["time"]
+        try:
+            right_idx = int(times.searchsorted(bt, side="right"))
+        except Exception:
+            right_idx = int((times <= bt).sum())
+        if right_idx <= 0:
             continue
         req = int(req_map.get(tf_key, 0) or 0)
-        if req > 0 and len(sliced) > req:
-            sliced = sliced.tail(req).reset_index(drop=True)
+        if req > 0:
+            left_idx = max(0, right_idx - req)
+        else:
+            left_idx = 0
+        sliced = df.iloc[left_idx:right_idx]
+        if sliced.empty:
+            continue
         out[tf_key] = sliced.reset_index(drop=True)
     return out
 
@@ -406,7 +435,7 @@ def _can_soft_bypass_itee_entry_gate(
     min_score = float(bp_cfg.get("itee_soft_entry_min_avandra_score", 85.0) or 85.0)
     try:
         score = float(getattr(actual_avandra.trap_info, "confidence_score", 0.0) if actual_avandra is not None else 0.0)
-    except Exception:
+    except (TypeError, ValueError):
         score = 0.0
     return bool(score >= min_score)
 
@@ -440,7 +469,7 @@ def _can_soft_bypass_state_gate(
     min_score = float(bp_cfg.get("state_soft_entry_min_avandra_score", 80.0) or 80.0)
     try:
         score = float(getattr(actual_avandra.trap_info, "confidence_score", 0.0) or 0.0)
-    except Exception:
+    except (TypeError, ValueError):
         score = 0.0
     if score < min_score:
         return False
@@ -462,7 +491,7 @@ def _choose_ghost_sl(result: GhostSLResult) -> Optional[float]:
             continue
         try:
             return float(sl_price)
-        except Exception:
+        except (TypeError, ValueError):
             continue
     return None
 
@@ -542,7 +571,7 @@ def _actual_wall_to_stub(result: Optional[WallHunterResult]) -> WallHunterResult
     try:
         if result.projected_path.target_level is not None:
             targets.append(float(result.projected_path.target_level))
-    except Exception:
+    except (TypeError, ValueError, AttributeError):
         pass
     return WallHunterResultStub(
         pools=pools,
@@ -556,13 +585,13 @@ def _resolve_entry_from_setup(setup: Any) -> Optional[float]:
     try:
         if getattr(setup, "entry", None) is not None:
             return float(setup.entry)
-    except Exception:
+    except (TypeError, ValueError):
         pass
     zone = getattr(setup, "entry_zone", None)
     if isinstance(zone, dict):
         try:
             return (float(zone.get("top")) + float(zone.get("bottom"))) * 0.5
-        except Exception:
+        except (TypeError, ValueError):
             return None
     return None
 
@@ -590,7 +619,7 @@ def _choose_runtime_tp(
             continue
         try:
             tp_val = float(raw_tp)
-        except Exception:
+        except (TypeError, ValueError):
             continue
         candidates.append(tp_val)
     if not candidates or entry is None or sl is None:
@@ -641,6 +670,12 @@ def _try_repair_levels(
             float(entry),
         )
     except Exception:
+        record_exception(
+            "core.strategy_blueprint.runtime_bridge._try_repair_levels",
+            operation="reanchor_levels_to_fill",
+            recoverable=True,
+            extra={"side": str(side), "entry": entry, "sl": sl, "tp": tp},
+        )
         return sl, tp, False
     if new_sl is None or new_tp is None:
         return sl, tp, False
@@ -666,11 +701,17 @@ def _augment_tp_candidates_with_wall_targets(
         for raw in wall_targets:
             try:
                 val = float(raw)
-            except Exception:
+            except (TypeError, ValueError):
                 continue
             if val not in out:
                 out.append(val)
     except Exception:
+        record_exception(
+            "core.strategy_blueprint.runtime_bridge._augment_tp_candidates_with_wall_targets",
+            operation="append_wall_targets",
+            recoverable=True,
+            extra={"has_modules": isinstance(getattr(setup, "modules", None), dict)},
+        )
         return out
     return out
 
@@ -702,6 +743,13 @@ def _build_runners(
                 analysis_window=max(10, int((itee_cfg or {}).get("analysis_window", 200))),
             )
         except Exception:
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge.run_itee",
+                operation="analyze_itee",
+                symbol=str(bundle.asset),
+                timeframe="H4",
+                recoverable=True,
+            )
             actual_results["itee"] = None
             return _actual_itee_to_stub(None)
         actual_results["itee"] = actual
@@ -730,6 +778,13 @@ def _build_runners(
                 a_plus_threshold=max(0, int((av_cfg or {}).get("a_plus_threshold", 90) or 90)),
             )
         except Exception:
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge.run_avandra",
+                operation="analyze_avandra",
+                symbol=str(bundle.asset),
+                timeframe="M15",
+                recoverable=True,
+            )
             actual_results["avandra"] = None
             return _actual_avandra_to_stub(None)
         actual_results["avandra"] = actual
@@ -753,6 +808,13 @@ def _build_runners(
                 exclude_last_candle=False,
             )
         except Exception:
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge.run_ghost",
+                operation="compute_sl_package",
+                symbol=str(bundle.asset),
+                timeframe="M15",
+                recoverable=True,
+            )
             actual_results["ghost_sl"] = None
             return _actual_ghost_to_stub(None)
         actual_results["ghost_sl"] = actual
@@ -781,6 +843,13 @@ def _build_runners(
                 allow_equal_sweep=bool((wall_cfg or {}).get("allow_equal_sweep", False)),
             )
         except Exception:
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge.run_wall",
+                operation="analyze_4h_context",
+                symbol=str(bundle.asset),
+                timeframe="H4",
+                recoverable=True,
+            )
             actual_results["wall_hunter"] = None
             return _actual_wall_to_stub(None)
         actual_results["wall_hunter"] = actual
@@ -836,6 +905,14 @@ def generate_blueprint_signals(
     try:
         setup = run_blueprint(bundle, runners, cfg, logger=lg)
     except Exception:
+        record_exception(
+            "core.strategy_blueprint.runtime_bridge.generate_blueprint_signals",
+            operation="run_blueprint",
+            logger=lg,
+            symbol=str(symbol),
+            timeframe="M15",
+            recoverable=True,
+        )
         _set_blueprint_diag(
             detected_count=0,
             accepted_count=0,
@@ -843,7 +920,6 @@ def generate_blueprint_signals(
             reason="ORCHESTRATOR_EXCEPTION",
             symbol=str(symbol),
         )
-        lg.exception("[BLUEPRINT] symbol=%s orchestrator failed", symbol)
         return [], None
     if setup is None:
         _set_blueprint_diag(

@@ -265,6 +265,48 @@ def test_slice_frames_to_time_is_causal():
     assert pd.to_datetime(sliced["M15"]["time"], utc=True).max() <= pd.Timestamp(start + timedelta(minutes=30))
 
 
+def test_slice_frames_to_time_matches_legacy_mask_logic():
+    start = datetime(2026, 2, 27, 0, 0, tzinfo=timezone.utc)
+    frame = _mk_df(24, start, 15, 1.1000)
+
+    def legacy_slice(frames_by_tf, bar_time, requirements=None):
+        bt = pd.to_datetime(bar_time, utc=True, errors="coerce")
+        req_map = requirements if isinstance(requirements, dict) else {}
+        out = {}
+        for tf, raw_df in frames_by_tf.items():
+            tf_key = str(tf).upper()
+            df = rb._frame_with_time(raw_df)
+            if df.empty or "time" not in df.columns:
+                continue
+            sliced = df[df["time"] <= bt].copy()
+            if sliced.empty:
+                continue
+            req = int(req_map.get(tf_key, 0) or 0)
+            if req > 0 and len(sliced) > req:
+                sliced = sliced.tail(req).reset_index(drop=True)
+            out[tf_key] = sliced.reset_index(drop=True)
+        return out
+
+    checks = [
+        (start + timedelta(minutes=14), 0),
+        (start + timedelta(minutes=15), 0),
+        (start + timedelta(minutes=140), 5),
+        (start + timedelta(minutes=260), 10),
+        (start + timedelta(minutes=360), 50),
+    ]
+    for cut, req in checks:
+        current = rb.slice_frames_to_time({"M15": frame}, cut, requirements={"M15": req})
+        legacy = legacy_slice({"M15": frame}, cut, requirements={"M15": req})
+        assert ("M15" in current) == ("M15" in legacy)
+        if "M15" not in legacy:
+            continue
+        pd.testing.assert_frame_equal(
+            current["M15"].reset_index(drop=True),
+            legacy["M15"].reset_index(drop=True),
+            check_dtype=False,
+        )
+
+
 def test_generate_runtime_signals_does_not_fallback_to_legacy_when_blueprint_disabled():
     start = datetime(2026, 2, 27, 0, 0, tzinfo=timezone.utc)
     frames = {"M15": _mk_df(10, start, 15, 1.1000)}

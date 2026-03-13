@@ -1,0 +1,61 @@
+mt5: {}
+risk:
+  commission_per_lot_per_side: 0.0
+  commission_per_lot_per_side_by_symbol: {}
+  slippage_points: 0.0
+  slippage_points_by_symbol: {}
+  swap_per_lot_per_day_buy: 0.0
+  swap_per_lot_per_day_sell: 0.0
+  swap_per_lot_per_day_buy_by_symbol: {}
+  swap_per_lot_per_day_sell_by_symbol: {}
+
+backtest:
+  spread_points_default: 0.0
+  spread_points_by_symbol: {}
+
+modules:
+  itee:
+    enabled: true
+  avandra:
+    enabled: true
+  ghost_sl:
+    enabled: true
+  wall_hunter:
+    enabled: true
+
+strategy_blueprint:
+  enabled: true
+  shadow_mode: false
+  dump_json: false
+  mode: aggressive
+  min_size_factor: 0.25
+  itee_soft_entry_enabled: true
+  itee_soft_entry_reasons:
+    - D1_RANGE
+    - WAIT_H4_RANGE
+    - WAIT_H1_BULLISH_FLIP
+    - WAIT_H1_BEARISH_FLIP
+  itee_soft_entry_require_execute_ready: false
+  itee_soft_entry_min_avandra_score: 70
+  state_soft_entry_enabled: true
+  state_soft_entry_allowed_states:
+    - ARMED
+  state_soft_entry_min_avandra_score: 78
+  state_soft_entry_require_side_match: true
+  ghost_coherence_hard_block: false
+
+strategy:
+  mtf_enabled: true
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: true
+  entry_tf: M15
+  sell_signals_enabled: true
+  rr_quality_guard_enabled: true
+  min_rr_quality_floor: 1.2
+
+symbols:
+  - EURUSD
+  - GBPUSD
+  - USDJPY
+  - XAUUSD

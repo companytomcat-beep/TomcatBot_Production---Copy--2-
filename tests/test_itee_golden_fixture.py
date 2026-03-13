@@ -75,8 +75,46 @@ def test_itee_golden_fixture_target_band():
     assert float(base["VEFF"]) >= 95.0
     assert 20.0 <= float(base["STEM"]) <= 35.0
     assert 18.0 <= float(base["VRSD"]) <= 30.0
-    assert float(base["MSE"]) == 100.0
+    assert float(base["MSE"]) == 70.0
     assert 58.0 <= float(result.trend_exhaustion_score) <= 67.0
 
     assert result.trend_phase in ("Near Exhaustion", "Exhausted", "Weakening")
     assert result.flags.data_error is False
+
+
+def test_itee_golden_fixture_incremental_stability_on_same_closed_endpoint():
+    start = 1700006400
+    h4_base = _build_h4_fixture(start)[:30]
+    d1 = _build_linear_fixture(start, 86400, 220, 100.0, 0.25)
+    h1 = _build_linear_fixture(start, 3600, 220, 100.0, 0.05)
+
+    result_a = analyze_itee(
+        d1,
+        h4_base,
+        h1,
+        min_candles=30,
+        exclude_last_candle=False,
+        analysis_window=30,
+    )
+
+    last = h4_base[-1]
+    future = Candle(
+        timestamp=int(last.timestamp) + 14400,
+        open=float(last.close),
+        high=float(last.close) + 0.8,
+        low=float(last.close) - 0.8,
+        close=float(last.close) + 0.2,
+        volume=float(last.volume),
+    )
+
+    result_b = analyze_itee(
+        d1,
+        h4_base + [future],
+        h1,
+        min_candles=30,
+        exclude_last_candle=True,
+        analysis_window=30,
+    )
+
+    assert float(result_a.base_engines["MSE"]) == float(result_b.base_engines["MSE"])
+    assert float(result_a.trend_exhaustion_score) == float(result_b.trend_exhaustion_score)

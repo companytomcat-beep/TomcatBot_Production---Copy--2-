@@ -1,0 +1,53 @@
+mt5: {}
+risk: {}
+
+modules:
+  itee:
+    enabled: true
+  avandra:
+    enabled: true
+  ghost_sl:
+    enabled: true
+  wall_hunter:
+    enabled: true
+
+strategy_blueprint:
+  enabled: true
+  shadow_mode: false
+  dump_json: false
+  mode: aggressive
+  min_size_factor: 0.25
+  itee_soft_entry_enabled: true
+  itee_soft_entry_reasons:
+    - D1_RANGE
+    - WAIT_H4_RANGE
+    - WAIT_H1_BULLISH_FLIP
+    - WAIT_H1_BEARISH_FLIP
+  itee_soft_entry_require_execute_ready: false
+  itee_soft_entry_min_avandra_score: 70
+  state_soft_entry_enabled: true
+  state_soft_entry_allowed_states:
+    - ARMED
+    - OBSERVATION
+  state_soft_entry_min_avandra_score: 70
+  state_soft_entry_require_side_match: true
+  ghost_coherence_hard_block: false
+
+strategy:
+  mtf_enabled: true
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: true
+  entry_tf: M15
+  sell_signals_enabled: true
+  rr_quality_guard_enabled: true
+  min_rr_quality_floor: 1.2
+  max_same_symbol_side_positions: 2
+  max_pending_same_symbol_side_orders: 2
+  scale_in_min_confidence: 0
+  scale_in_min_bars_since_last_entry: 0
+
+symbols:
+  - EURUSD
+  - GBPUSD
+  - USDJPY

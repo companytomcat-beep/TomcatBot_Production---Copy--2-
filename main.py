@@ -408,29 +408,49 @@ def _resolve_max_open_trades(cfg: dict) -> int:
 def _safe_float(value: Any) -> Optional[float]:
     try:
         return float(value)
-    except Exception:
+    except (TypeError, ValueError):
         return None
 
 
 def _bump_post_fill_stat(key: str, amount: int = 1) -> None:
     try:
         _post_fill_stats[key] = int(_post_fill_stats.get(key, 0)) + int(amount)
-    except Exception:
-        pass
+    except (TypeError, ValueError, KeyError, AttributeError):
+        record_exception(
+            "main._bump_post_fill_stat",
+            operation="update_post_fill_stats",
+            logger=logging.getLogger(__name__),
+            recoverable=True,
+            extra={"key": str(key), "amount": amount},
+        )
 
 
 def _bump_portfolio_risk_reject(reason_code: str, symbol: str) -> None:
     try:
         bump_portfolio_risk_reject_stats(_portfolio_risk_stats, reason_code, symbol)
-    except Exception:
-        pass
+    except (TypeError, ValueError, KeyError, AttributeError):
+        record_exception(
+            "main._bump_portfolio_risk_reject",
+            operation="bump_portfolio_risk_reject_stats",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol),
+            recoverable=True,
+            extra={"reason_code": str(reason_code)},
+        )
 
 
 def _bump_regime_gate_reject(reason_code: str, regime: str, symbol: str) -> None:
     try:
         bump_regime_gate_reject_stats(_regime_gate_stats, reason_code, regime, symbol)
-    except Exception:
-        pass
+    except (TypeError, ValueError, KeyError, AttributeError):
+        record_exception(
+            "main._bump_regime_gate_reject",
+            operation="bump_regime_gate_reject_stats",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol),
+            recoverable=True,
+            extra={"reason_code": str(reason_code), "regime": str(regime)},
+        )
 
 
 def _bump_rr_quality_reject(reason_code: str, symbol: str) -> None:
@@ -442,8 +462,15 @@ def _bump_rr_quality_reject(reason_code: str, symbol: str) -> None:
         by_symbol = _rr_quality_stats.get('rr_quality_blocks_by_symbol', {})
         by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0)) + 1
         _rr_quality_stats['rr_quality_blocks_by_symbol'] = by_symbol
-    except Exception:
-        pass
+    except (TypeError, ValueError, KeyError, AttributeError):
+        record_exception(
+            "main._bump_rr_quality_reject",
+            operation="update_rr_quality_stats",
+            logger=logging.getLogger(__name__),
+            symbol=str(symbol),
+            recoverable=True,
+            extra={"reason_code": str(reason_code)},
+        )
 
 
 def _extract_fill_position(exec_res: Dict[str, Any], action: str, requested_volume: Optional[float]) -> Optional[Dict[str, Any]]:
@@ -942,15 +969,24 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     closed_only=bool(signal_use_closed_bars_only),
                     incremental=bool(incremental_enabled),
                 )
+                shared_tf_frame_cache: Dict[Tuple[str, int], Optional[Any]] = {}
 
                 def _shared_tf_frame(tf_name: str, req_count: int):
-                    frame = shared_tf_frames.get(str(tf_name).upper())
-                    if frame is None or getattr(frame, "empty", True):
-                        return None
+                    tf_key = str(tf_name).upper()
                     cnt = max(1, int(req_count or 1))
+                    cache_key = (tf_key, cnt)
+                    if cache_key in shared_tf_frame_cache:
+                        return shared_tf_frame_cache[cache_key]
+                    frame = shared_tf_frames.get(tf_key)
+                    if frame is None or getattr(frame, "empty", True):
+                        shared_tf_frame_cache[cache_key] = None
+                        return None
                     if len(frame) > cnt:
-                        return frame.tail(cnt).reset_index(drop=True).copy()
-                    return frame.copy()
+                        sliced = frame.tail(cnt).reset_index(drop=True).copy()
+                    else:
+                        sliced = frame.copy()
+                    shared_tf_frame_cache[cache_key] = sliced
+                    return sliced
 
                 bundle = load_symbol_mtf_data(
                     BASE_DIR,
@@ -2624,19 +2660,19 @@ def main() -> None:
         symbols: List[str] = cfg.get('symbols', [])
         try:
             tf_cfg = config_loader.resolve_timeframes(cfg)
-            modules_cfg = cfg.get('modules', {}) if isinstance(cfg, dict) else {}
             blueprint_enabled = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
-            logging.info(
-                '[INIT] Strategy=BLUEPRINT_ONLY enabled=%s (mtf_enabled=%s modules=%s)',
-                blueprint_enabled,
-                bool(tf_cfg.get('mtf_enabled', False)),
-                {
-                    'itee': bool((modules_cfg.get('itee') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
-                    'avandra': bool((modules_cfg.get('avandra') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
-                    'ghost_sl': bool((modules_cfg.get('ghost_sl') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
-                    'wall_hunter': bool((modules_cfg.get('wall_hunter') or {}).get('enabled', False)) if isinstance(modules_cfg, dict) else False,
-                },
-            )
+            logging.info('[INIT] Strategy=BLUEPRINT_ONLY enabled=%s mtf_enabled=%s', blueprint_enabled, bool(tf_cfg.get('mtf_enabled', False)))
+            try:
+                contract = config_loader.resolve_config_contracts(cfg if isinstance(cfg, dict) else {})
+                for line in config_loader.render_config_contract_summary(contract):
+                    logging.info(line)
+            except Exception:
+                record_exception(
+                    "main.main",
+                    operation="render_config_contract_summary",
+                    logger=logging.getLogger(__name__),
+                    recoverable=True,
+                )
         except Exception:
             logging.exception('[INIT] Failed to resolve strategy summary')
         logging.info('[INIT] Loaded %d symbols from config', len(symbols))

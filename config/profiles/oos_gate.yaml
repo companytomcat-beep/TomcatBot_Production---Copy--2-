@@ -1,5 +1,6 @@
 oos_gate:
-  name: default_oos_gate_v1
+  name: default_oos_gate_v2
+  version: 2
   required:
     oos_enabled: true
     walk_forward_enabled: true
@@ -10,4 +11,3 @@ oos_gate:
     min_oos_win_rate_pct: 35.0
     min_walk_forward_mean_test_pf: 1.0
     max_walk_forward_negative_expectancy: -0.05
-

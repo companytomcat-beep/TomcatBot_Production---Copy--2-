@@ -134,15 +134,24 @@ def main():
                 closed_only=bool(signal_use_closed_bars_only),
                 incremental=bool(incremental_enabled),
             )
+            shared_tf_frame_cache = {}
 
             def _shared_tf_frame(tf_name: str, req_count: int):
-                frame = shared_tf_frames.get(str(tf_name).upper())
-                if frame is None or getattr(frame, "empty", True):
-                    return None
+                tf_key = str(tf_name).upper()
                 cnt = max(1, int(req_count or 1))
+                cache_key = (tf_key, cnt)
+                if cache_key in shared_tf_frame_cache:
+                    return shared_tf_frame_cache[cache_key]
+                frame = shared_tf_frames.get(tf_key)
+                if frame is None or getattr(frame, "empty", True):
+                    shared_tf_frame_cache[cache_key] = None
+                    return None
                 if len(frame) > cnt:
-                    return frame.tail(cnt).reset_index(drop=True).copy()
-                return frame.copy()
+                    sliced = frame.tail(cnt).reset_index(drop=True).copy()
+                else:
+                    sliced = frame.copy()
+                shared_tf_frame_cache[cache_key] = sliced
+                return sliced
 
             bundle = load_symbol_mtf_data(
                 base_dir,
