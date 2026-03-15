@@ -25,7 +25,11 @@
 8. `07-live-vs-backtest.md`
 9. `08-learning-roadmap-and-editing-guide.md`
 10. `09-glossary.md`
-11. `10-strengths-weaknesses-and-overall-assessment.md`
+11. `11-module-output-usage-table.md`
+12. `12-backtest-evaluation-framework.md`
+13. `13-debugging-checklist.md`
+14. `14-project-diagrams.md`
+15. `10-strengths-weaknesses-and-overall-assessment.md`
 
 ## خلاصه یک‌خطی راهبرد فعلی
 ربات ابتدا چند تایم‌فریم را می‌گیرد، بعد با چند موتور تحلیلی تصمیم می‌سازد، بعد با فیلترهای ریسک و کیفیت آن را کنترل می‌کند، بعد سفارش می‌فرستد، و بعد از باز شدن معامله آن را مدیریت می‌کند.

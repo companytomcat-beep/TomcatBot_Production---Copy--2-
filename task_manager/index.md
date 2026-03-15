@@ -31,8 +31,10 @@
 | TASK-0123 | Analyze optimization impact on live engine vs backtest | done | high | [TASK-0122] | task_manager/done/TASK-0123-live-vs-backtest-optimization-impact-analysis-2026-03-13_06-58-46.md |
 | TASK-0124 | Optimize shared runtime speed across live engine and backtest | done | high | [TASK-0122, TASK-0123] | task_manager/done/TASK-0124-optimize-shared-runtime-speed-live-and-backtest-2026-03-13_07-11-50.md |
 | TASK-0125 | Remove legacy scoring path and AI config/code without changing active blueprint behavior | in_progress | high | [] | task_manager/in_progress/TASK-0125-remove-legacy-scoring-and-ai-config-path-2026-03-14_01-09-58.md |
+| TASK-0126 | Explain Codex skills | done | low | [] | task_manager/done/TASK-0126-explain-codex-skills-2026-03-15_02-58-26.md |
+| TASK-0127 | Build internal technical-analysis reference pack for base calculations | todo | high | [] | task_manager/todo/TASK-0127-technical-analysis-reference-pack-2026-03-15_06-09-58.md |
 
-Last Updated: 2026-03-14 13:02:36
+Last Updated: 2026-03-15 06:09:58
 
 
 
