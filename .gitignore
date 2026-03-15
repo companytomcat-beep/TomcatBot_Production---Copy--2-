@@ -52,6 +52,8 @@ bot_state.db
 # Google Drive / cloud sync temporary artifacts
 .tmp.driveupload/
 *.tmp.driveupload
+.tmp.drivedownload/
+*.tmp.drivedownload
 ~$*
 *.sync-conflict-*
 

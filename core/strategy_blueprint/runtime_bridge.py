@@ -18,7 +18,7 @@ from core.sl_finder_ghost.models import GhostSLResult
 from core.wall_hunter.engine import analyze_4h_context
 from core.wall_hunter.models import WallHunterResult
 from core.order_validation import reanchor_levels_to_fill
-from signal_layers.signal_generator import Signal
+from core.signal_models import Signal
 
 from .contracts import (
     AvandraResultStub,

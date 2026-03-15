@@ -265,17 +265,6 @@ const I18N = {
     bt_sym_avg_rr: "میانگین R",
     bt_sym_avg_duration: "میانگین زمان (ساعت)",
     bt_sym_volume: "حجم کل",
-    bt_rehab_title: "وضعیت فیلتر بازتوانی خرید",
-    bt_rehab_rejects: "ردهای بازتوانی خرید",
-    bt_rehab_distinct: "تعداد دلیل یکتا",
-    bt_rehab_reason: "دلیل رد",
-    bt_rehab_count: "تعداد",
-    bt_rehab_no_rows: "برای این اجرا دلیل رد بازتوانی خرید ثبت نشده",
-    bt_rehab_reason_local_state_not_bullish: "ساختار محلی صعودی نبود",
-    bt_rehab_reason_volume_required: "تایید حجم اجباری پاس نشد",
-    bt_rehab_reason_displacement_required: "جابجایی قیمت اجباری پاس نشد",
-    bt_rehab_reason_displacement_ratio_too_low: "نسبت جابجایی کمتر از حداقل بود",
-    bt_rehab_reason_context_score_too_low: "امتیاز زمینه کمتر از حداقل بود",
     bt_no_symbol_rows: "داده عملکرد نماد برای این اجرا موجود نیست",
     bt_no_runs: "هنوز بک‌تستی ثبت نشده",
     bt_select_run_hint: "برای مشاهده جزئیات، یک اجرا را انتخاب کن",
@@ -528,17 +517,6 @@ const I18N = {
     bt_sym_avg_rr: "Avg R",
     bt_sym_avg_duration: "Avg Duration (h)",
     bt_sym_volume: "Total Volume",
-    bt_rehab_title: "BUY Rehab Filter Status",
-    bt_rehab_rejects: "BUY rehab rejects",
-    bt_rehab_distinct: "Distinct reason count",
-    bt_rehab_reason: "Reject reason",
-    bt_rehab_count: "Count",
-    bt_rehab_no_rows: "No BUY rehab reject reasons were recorded for this run",
-    bt_rehab_reason_local_state_not_bullish: "Local structure was not bullish",
-    bt_rehab_reason_volume_required: "Required volume confirmation failed",
-    bt_rehab_reason_displacement_required: "Required displacement failed",
-    bt_rehab_reason_displacement_ratio_too_low: "Displacement ratio was below minimum",
-    bt_rehab_reason_context_score_too_low: "Context score was below minimum",
     bt_no_symbol_rows: "No symbol performance rows available for this run",
     bt_no_runs: "No backtest run yet",
     bt_select_run_hint: "Select a run to view details",
@@ -740,16 +718,6 @@ function mapDirectionLabel(directionRaw) {
   return side || tr("status_unknown");
 }
 
-function mapBuyRehabReasonLabel(reasonRaw) {
-  const code = String(reasonRaw || "").trim().toUpperCase();
-  if (code === "BUY_REHAB_LOCAL_STATE_NOT_BULLISH") return tr("bt_rehab_reason_local_state_not_bullish");
-  if (code === "BUY_REHAB_VOLUME_REQUIRED") return tr("bt_rehab_reason_volume_required");
-  if (code === "BUY_REHAB_DISPLACEMENT_REQUIRED") return tr("bt_rehab_reason_displacement_required");
-  if (code === "BUY_REHAB_DISPLACEMENT_RATIO_TOO_LOW") return tr("bt_rehab_reason_displacement_ratio_too_low");
-  if (code === "BUY_REHAB_CONTEXT_SCORE_TOO_LOW") return tr("bt_rehab_reason_context_score_too_low");
-  return code || tr("status_unknown");
-}
-
 function mapSessionName(nameRaw) {
   const key = String(nameRaw || "").trim().toLowerCase();
   if (key === "sydney") return tr("session_sydney");
@@ -876,9 +844,6 @@ function renderStaticTexts() {
   setText("thBtSymAvgRr", tr("bt_sym_avg_rr"));
   setText("thBtSymAvgDuration", tr("bt_sym_avg_duration"));
   setText("thBtSymVolume", tr("bt_sym_volume"));
-  setText("backtestRehabTitle", tr("bt_rehab_title"));
-  setText("thBtRehabReason", tr("bt_rehab_reason"));
-  setText("thBtRehabCount", tr("bt_rehab_count"));
   setText("backtestProgressLabel", `${tr("bt_progress")}: 0%`);
   setText("backtestProgressStage", `${tr("bt_stage")}: ${tr("bt_stage_idle")}`);
   const btSymMeta = el("backtestSymbolsMeta");
@@ -2452,58 +2417,12 @@ function renderBacktestRuns(rows) {
   });
 }
 
-function renderBacktestBuyRehab(report) {
-  const summaryBox = el("backtestRehabSummary");
-  const tbody = el("backtestRehabReasonsBody");
-  if (summaryBox) summaryBox.innerHTML = "";
-  if (tbody) tbody.innerHTML = "";
-
-  const reportObj = report && typeof report === "object" ? report : {};
-  const rejectsRaw = Number(reportObj?.buy_rehab_reject_count ?? 0);
-  const rejects = Number.isFinite(rejectsRaw) ? Math.max(0, Math.floor(rejectsRaw)) : 0;
-  const reasonsObj = reportObj?.buy_rehab_reasons && typeof reportObj.buy_rehab_reasons === "object"
-    ? reportObj.buy_rehab_reasons
-    : {};
-  const reasons = Object.entries(reasonsObj)
-    .map(([k, v]) => [String(k || ""), Number(v || 0)])
-    .filter(([k, v]) => !!k && Number.isFinite(v) && v > 0)
-    .sort((a, b) => b[1] - a[1]);
-
-  if (summaryBox) {
-    renderLayerChips(
-      summaryBox,
-      {
-        [tr("bt_rehab_rejects")]: fmtNum(rejects, 0),
-        [tr("bt_rehab_distinct")]: fmtNum(reasons.length, 0),
-      },
-      (k, v) => `${k}: ${v}`
-    );
-  }
-
-  if (!tbody) return;
-  if (!reasons.length) {
-    const trEl = document.createElement("tr");
-    trEl.innerHTML = `<td colspan="2">${esc(tr("bt_rehab_no_rows"))}</td>`;
-    tbody.appendChild(trEl);
-    return;
-  }
-  reasons.slice(0, 20).forEach(([reasonCode, count]) => {
-    const trEl = document.createElement("tr");
-    trEl.innerHTML = `
-      <td>${esc(mapBuyRehabReasonLabel(reasonCode))}</td>
-      <td>${fmtNum(count, 0)}</td>
-    `;
-    tbody.appendChild(trEl);
-  });
-}
-
 function renderBacktestRunDetails(payload) {
   const summaryBox = el("backtestResultSummary");
   const symbolTable = el("backtestSymbolPerfTable");
   const symbolBody = symbolTable?.querySelector("tbody");
   if (summaryBox) summaryBox.innerHTML = "";
   if (symbolBody) symbolBody.innerHTML = "";
-  renderBacktestBuyRehab({});
 
   if (!payload?.ok) {
     if (summaryBox) {
@@ -2515,7 +2434,6 @@ function renderBacktestRunDetails(payload) {
   const rowDdPct = resolveBacktestDrawdownPct(row);
   const rowExpectancy = resolveBacktestExpectancy(row);
   const rowFinalBalance = resolveBacktestFinalBalance(row);
-  renderBacktestBuyRehab(payload?.report || {});
   selectedBacktestRunId = String(row?.run_id || payload?.run_id || selectedBacktestRunId || "");
   if (summaryBox) {
     renderLayerChips(

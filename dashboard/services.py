@@ -327,13 +327,9 @@ _CONFIG_FORM_ENUM_OPTIONS: Dict[str, List[str]] = {
     "strategy.entry_tf": ["M1", "M5", "M15", "H1", "H4", "D1"],
     "strategy.news_filter_fail_mode": ["ALLOW", "BLOCK"],
     "strategy.liquidity_fallback_mode": ["LEGACY", "OFF", "CONSERVATIVE"],
-    "strategy.scoring_v2_tiebreaker": ["QUALITY", "CONFIDENCE"],
-    "strategy.scoring_v2_selection_scope": ["PER_SYMBOL", "GLOBAL"],
-    "strategy.scoring_v2_window_mode": ["NONE", "FIXED"],
     "risk.min_volume_policy": ["REJECT", "ROUND_UP_WITH_CAP"],
     "backtest.collision_resolution_policy": ["SL_FIRST", "TP_FIRST", "OPEN_DISTANCE"],
     "logging.signal_detect_log_min_level": ["DEBUG", "INFO", "WARNING", "ERROR"],
-    "ai.technical_score_mode": ["BLEND", "LOCAL_ONLY", "CONTEXT_ONLY"],
 }
 _CONFIG_FORM_HIDDEN_PREFIXES = ("secrets.",)
 _CONFIG_FORM_HIDDEN_PATHS = {"mt5.password"}
@@ -759,7 +755,6 @@ def get_backtest_run_details(run_id: str) -> Dict[str, Any]:
         "equity_curve_path": str(run_dir / "equity_curve.csv"),
         "symbol_performance_path": str(symbol_csv),
         "management_events_path": str(run_dir / "management_events.csv"),
-        "scoring_v2_path": str(run_dir / "scoring_v2.csv"),
     }
     return {
         "ok": True,

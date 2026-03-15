@@ -9,13 +9,9 @@ def _base_cfg() -> dict:
             "trend_tf": "H4",
             "confirm_tf": "H1",
             "entry_tf": "M15",
-            "sell_signals_enabled": False,
             "direction_mode": "BOTH",
             "news_filter_enabled": True,
             "news_filter_fail_mode": "ALLOW",
-            "scoring_v2_selection_enabled": False,
-            "scoring_v2_production_enabled": False,
-            "scoring_v2_shadow_mode": False,
         },
         "strategy_blueprint": {"enabled": False},
         "modules": {
@@ -59,16 +55,6 @@ def test_confirm_tf_warns_when_mtf_disabled() -> None:
     assert "CONFIRM_TF_IGNORED_WHEN_MTF_DISABLED" in out["warnings"]
 
 
-def test_scoring_v2_conflict_warnings() -> None:
-    cfg = _base_cfg()
-    cfg["strategy"]["scoring_v2_selection_enabled"] = False
-    cfg["strategy"]["scoring_v2_production_enabled"] = True
-    cfg["strategy"]["scoring_v2_shadow_mode"] = True
-    out = config_loader.resolve_config_contracts(cfg)
-    assert "SCORING_V2_PRODUCTION_IGNORED_WHEN_SELECTION_DISABLED" in out["warnings"]
-    assert "SCORING_V2_SHADOW_OVERRIDES_PRODUCTION_EXECUTION" in out["warnings"]
-
-
 def test_news_fail_mode_warning_when_filter_disabled() -> None:
     cfg = _base_cfg()
     cfg["strategy"]["news_filter_enabled"] = False
@@ -81,5 +67,5 @@ def test_render_summary_lines_shape() -> None:
     out = config_loader.resolve_config_contracts(_base_cfg())
     lines = config_loader.render_config_contract_summary(out)
     assert isinstance(lines, list)
-    assert len(lines) >= 5
+    assert len(lines) >= 4
     assert all(str(line).startswith("[CONFIG-CONTRACT]") for line in lines)

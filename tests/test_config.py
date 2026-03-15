@@ -39,7 +39,7 @@ def test_loader_handles_wrong_types_and_reports_validation_error(tmp_path):
         'mt5': {'host': '127.0.0.1'},
         'risk': {'max_lot_cap': 'not_a_float', 'min_stop_points': '10', 'risk_percent': 'one'},
         'symbols': ['XAUUSD'],
-        'strategy': {'atr_window': 14, 'swing_window': 5, 'session_times': {}}
+        'strategy': {}
     }
     write_yaml(str(p), raw)
 
@@ -59,7 +59,7 @@ def test_loader_merges_env_secrets(tmp_path, monkeypatch):
         'mt5': {'host': '127.0.0.1'},
         'risk': {'max_lot_cap': 1.0, 'min_stop_points': 10, 'risk_percent': 1.0},
         'symbols': ['EURUSD'],
-        'strategy': {'atr_window': 14, 'swing_window': 5, 'session_times': {}},
+        'strategy': {},
         'secrets': {'MT5_LOGIN': ''}
     }
     write_yaml(str(p), raw)
@@ -77,7 +77,7 @@ def test_risk_max_open_trades_default(tmp_path):
         'mt5': {'host': '127.0.0.1'},
         'risk': {'max_lot_cap': 1.0, 'min_stop_points': 10, 'risk_percent': 1.0},
         'symbols': ['EURUSD'],
-        'strategy': {'atr_window': 14, 'swing_window': 5, 'session_times': {}},
+        'strategy': {},
     }
     write_yaml(str(p), raw)
     loader = config_loader.ConfigLoader()
@@ -92,7 +92,7 @@ def test_loader_hot_reloads_when_file_changes(tmp_path):
         'mt5': {'host': '127.0.0.1'},
         'risk': {'max_lot_cap': 1.0, 'min_stop_points': 10, 'risk_percent': 1.0},
         'symbols': ['EURUSD'],
-        'strategy': {'atr_window': 14, 'swing_window': 5, 'session_times': {}, 'score_threshold': 70},
+        'strategy': {'min_rr_quality_floor': 1.0},
     }
     write_yaml(str(p), raw)
 
@@ -102,12 +102,12 @@ def test_loader_hot_reloads_when_file_changes(tmp_path):
     loader._mtime_ns = None
 
     first = loader.load(path=str(p))
-    assert int(first['strategy']['score_threshold']) == 70
+    assert float(first['strategy']['min_rr_quality_floor']) == 1.0
 
     # Ensure filesystem timestamp and content change.
     time.sleep(0.02)
-    raw['strategy']['score_threshold'] = 55
+    raw['strategy']['min_rr_quality_floor'] = 0.8
     write_yaml(str(p), raw)
 
     second = loader.load(path=str(p))
-    assert int(second['strategy']['score_threshold']) == 55
+    assert float(second['strategy']['min_rr_quality_floor']) == 0.8

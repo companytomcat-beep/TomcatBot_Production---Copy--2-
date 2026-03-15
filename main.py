@@ -6,7 +6,7 @@ All core logic is modularized in:
   - signal_layers: signal generation + DB persistence
   - execution_layer: trade guardian + risk management
   - analytic_layers: SMC structure + gaps + liquidity
-  - ai_engine: volatility + context + scoring
+  - core.volatility_analyzer: volatility regime helper
 """
 import os
 import sys
@@ -50,7 +50,6 @@ from core.regime_gate import (
     bump_regime_gate_reject_stats,
     evaluate_regime_gate,
 )
-from core.adaptive_strictness import update_adaptive_strictness
 from core.risk_brake import evaluate_risk_brake
 from core.execution_drift import update_execution_drift
 from core.reject_report import update_reject_report
@@ -76,7 +75,7 @@ from core.strategy_blueprint.runtime_bridge import (
 )
 from execution_layer.trade_guardian import manage_open_positions as tg_manage
 from data_layers.market_fetcher import ensure_volume, is_data_fresh
-from ai_engine.volatility_analyzer import analyze_volatility
+from core.volatility_analyzer import analyze_volatility
 
 # Dry-run executor and risk manager
 from execution_layer.dry_order_executor import execute_dry_order
@@ -132,15 +131,6 @@ _rr_quality_stats: Dict[str, Any] = {
     'rr_quality_blocks': 0,
     'rr_quality_reasons': {},
     'rr_quality_blocks_by_symbol': {},
-}
-_adaptive_strictness_state: Dict[str, Any] = {}
-_adaptive_strictness_stats: Dict[str, Any] = {
-    'cycles': 0,
-    'changed_count': 0,
-    'last_threshold_before': None,
-    'last_threshold_after': None,
-    'last_accept_rate': None,
-    'last_reason': 'NOT_RUN',
 }
 _risk_brake_state: Dict[str, Any] = {}
 _risk_brake_stats: Dict[str, Any] = {
@@ -652,15 +642,6 @@ def _cleanup_process_resources(pidfile: Optional[str] = None) -> None:
             int(_rr_quality_stats.get('rr_quality_blocks', 0)),
             _rr_quality_stats.get('rr_quality_reasons', {}),
             _rr_quality_stats.get('rr_quality_blocks_by_symbol', {}),
-        )
-        logging.info(
-            '[ADAPTIVE-STRICTNESS] cycles=%d changed=%d before=%s after=%s accept_rate=%s reason=%s',
-            int(_adaptive_strictness_stats.get('cycles', 0) or 0),
-            int(_adaptive_strictness_stats.get('changed_count', 0) or 0),
-            _adaptive_strictness_stats.get('last_threshold_before'),
-            _adaptive_strictness_stats.get('last_threshold_after'),
-            _adaptive_strictness_stats.get('last_accept_rate'),
-            _adaptive_strictness_stats.get('last_reason'),
         )
         logging.info(
             '[RISK-BRAKE] evaluations=%d active=%d forced_shadow=%d blocked_new_orders=%d last_reason=%s daily_dd=%.3f weekly_dd=%.3f',
@@ -2132,46 +2113,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                 )
                 continue
         
-        try:
-            adapt_summary = update_adaptive_strictness(
-                cfg_local if isinstance(cfg_local, dict) else {},
-                cycle_detected=cycle_detected_signals,
-                cycle_accepted=cycle_accepted_signals,
-                state=_adaptive_strictness_state,
-            )
-            _adaptive_strictness_stats["cycles"] = int(_adaptive_strictness_stats.get("cycles", 0) or 0) + 1
-            _adaptive_strictness_stats["last_threshold_before"] = adapt_summary.get("threshold_before")
-            _adaptive_strictness_stats["last_threshold_after"] = adapt_summary.get("threshold_after")
-            _adaptive_strictness_stats["last_accept_rate"] = adapt_summary.get("accept_rate")
-            _adaptive_strictness_stats["last_reason"] = adapt_summary.get("reason")
-            if bool(adapt_summary.get("changed", False)):
-                _adaptive_strictness_stats["changed_count"] = int(
-                    _adaptive_strictness_stats.get("changed_count", 0) or 0
-                ) + 1
-                logging.info(
-                    "[ADAPTIVE-STRICTNESS] threshold adjusted %s -> %s (accept_rate=%s reason=%s)",
-                    adapt_summary.get("threshold_before"),
-                    adapt_summary.get("threshold_after"),
-                    adapt_summary.get("accept_rate"),
-                    adapt_summary.get("reason"),
-                )
-            if isinstance(cfg_local, dict):
-                try:
-                    config_loader.config._data = cfg_local
-                except Exception:
-                    record_exception(
-                        "main.run_cycle",
-                        operation="publish_adaptive_threshold_to_config_cache",
-                        logger=logging.getLogger(__name__),
-                        recoverable=True,
-                    )
-        except Exception:
-            record_exception(
-                "main.run_cycle",
-                operation="adaptive_strictness_update",
-                logger=logging.getLogger(__name__),
-                recoverable=True,
-            )
+        # Adaptive strictness has been retired with the legacy scoring path.
 
         logging.info(
             '[HEARTBEAT] Scan complete: %d signals generated (detected=%d accepted=%d)',

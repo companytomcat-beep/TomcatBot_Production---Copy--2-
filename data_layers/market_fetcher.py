@@ -2,7 +2,6 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Any
 import logging
 import pandas as pd
-from ai_engine.context_processor import set_safety_block
 
 logger = logging.getLogger(__name__)
 
@@ -132,18 +131,8 @@ def ensure_volume(df: pd.DataFrame, symbol: str = None, engine: Optional[Any] = 
             try:
                 tr_std = float(tr.std()) if not tr.empty else 0.0
                 tr_mean = float(tr.mean()) if not tr.empty else 0.0
-                if tr_mean > 0 and tr_std > 3.0 * tr_mean:
-                    # mark safety block via ContextProcessor
-                    try:
-                        set_safety_block(True, reason='EXTREME_VOL')
-                        logger.warning('EXTREME volatility detected for %s; setting safety block', symbol)
-                    except Exception:
-                        pass
-                else:
-                    try:
-                        set_safety_block(False, reason=None)
-                    except Exception:
-                        pass
+                    if tr_mean > 0 and tr_std > 3.0 * tr_mean:
+                        logger.warning('EXTREME volatility detected for %s', symbol)
             except Exception:
                 pass
         except Exception:

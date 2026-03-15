@@ -30,8 +30,10 @@
 | TASK-0122 | Review backtest path and identify slowdown causes | done | high | [] | task_manager/done/TASK-0122-backtest-path-review-and-slowdown-analysis-2026-03-13_04-39-21.md |
 | TASK-0123 | Analyze optimization impact on live engine vs backtest | done | high | [TASK-0122] | task_manager/done/TASK-0123-live-vs-backtest-optimization-impact-analysis-2026-03-13_06-58-46.md |
 | TASK-0124 | Optimize shared runtime speed across live engine and backtest | done | high | [TASK-0122, TASK-0123] | task_manager/done/TASK-0124-optimize-shared-runtime-speed-live-and-backtest-2026-03-13_07-11-50.md |
+| TASK-0125 | Remove legacy scoring path and AI config/code without changing active blueprint behavior | in_progress | high | [] | task_manager/in_progress/TASK-0125-remove-legacy-scoring-and-ai-config-path-2026-03-14_01-09-58.md |
 
-Last Updated: 2026-03-13 08:25:40
+Last Updated: 2026-03-14 13:02:36
+
 
 
 

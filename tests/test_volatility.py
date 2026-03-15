@@ -1,5 +1,5 @@
 import pandas as pd
-from ai_engine.volatility_analyzer import analyze_volatility
+from core.volatility_analyzer import analyze_volatility
 
 
 def make_df(highs, lows, closes):

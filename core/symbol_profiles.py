@@ -22,7 +22,6 @@ _PROFILE_SECTION_KEYS = {
     "avandra",
     "ghost_sl",
     "wall_hunter",
-    "ai",
     "logging",
     "backtest",
 }

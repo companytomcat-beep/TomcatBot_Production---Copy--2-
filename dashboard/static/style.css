@@ -853,16 +853,6 @@ tbody tr:hover {
   font-weight: 700;
 }
 
-.bt-rehab-wrap {
-  margin-bottom: 12px;
-}
-
-#backtestRehabTable th:nth-child(2),
-#backtestRehabTable td:nth-child(2) {
-  width: 110px;
-  text-align: center;
-}
-
 .config-form-head {
   margin-bottom: 8px;
 }

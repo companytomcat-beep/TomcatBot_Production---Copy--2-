@@ -58,41 +58,12 @@ class RiskConfig(BaseModel):
 
 
 class StrategyConfig(BaseModel):
-    atr_window: int = 14
-    swing_window: int = 5
-    rr_target: float = 2.0
-    sl_atr_buffer_mult: float = 0.2
-    sweep_anchor_lookback_bars: int = 60
-    sweep_max_candidates: int = 8
-    sweep_signal_max_age_bars: int = 3
-    # SL anchoring behind nearby liquidity pools (opt-in style defaults kept active for safer placement).
-    sl_liquidity_anchor_enabled: bool = True
-    sl_liquidity_anchor_lookback_bars: int = 80
-    sl_liquidity_cluster_atr_mult: float = 0.15
-    # Optional max distance (in ATR units) from swept level to liquidity anchor.
-    # 0 keeps legacy behavior (no cap).
-    sl_liquidity_anchor_max_atr_distance: float = 0.0
-    # Optional minimum SL distance floor in ATR units (0 disables).
-    sl_min_distance_atr_mult: float = 0.0
-    # Stage toggles for signal pipeline modules (defaults preserve current behavior).
-    time_filter_enabled: bool = True
-    volume_confirmation_scoring_enabled: bool = True
-    displacement_scoring_enabled: bool = True
-    divergence_scoring_enabled: bool = True
-    inducement_scoring_enabled: bool = True
-    fvg_confluence_enabled: bool = True
-    context_scoring_enabled: bool = True
-    sweep_freshness_enforced: bool = True
-    # Symbol-specific trading-session profile (opt-in).
-    symbol_session_profile_enabled: bool = False
-    # Example: {"XAUUSD": ["london","ny"], "USDJPY": ["asia","london"]}
-    symbol_session_profiles: Dict[str, List[str]] = Field(default_factory=dict)
     # General per-symbol config overrides (opt-in).
     # Example:
     #   symbol_profiles_enabled: true
     #   symbol_profiles:
     #     XAUUSD:
-    #       strategy: { score_threshold: 55, min_rr_quality_floor: 0.8 }
+    #       strategy: { direction_mode: "BOTH", min_rr_quality_floor: 0.8 }
     #       risk: { risk_percent: 0.5, max_spread_points: 80 }
     symbol_profiles_enabled: bool = False
     symbol_profiles: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
@@ -112,18 +83,6 @@ class StrategyConfig(BaseModel):
     scale_in_require_existing_profit: bool = False
     scale_in_min_unrealized_r: float = 0.0
     session_times: Dict[str, List[int]] = Field(default_factory=dict)
-    score_threshold: int = 70
-    # Runtime override from adaptive strictness controller (None keeps base threshold).
-    score_threshold_runtime_override: Optional[int] = None
-    # Adaptive strictness regulator (opt-in).
-    adaptive_strictness_enabled: bool = False
-    adaptive_strictness_window_cycles: int = 100
-    adaptive_strictness_low_accept_rate: float = 0.02
-    adaptive_strictness_high_accept_rate: float = 0.12
-    adaptive_strictness_relax_step: int = 2
-    adaptive_strictness_tighten_step: int = 2
-    adaptive_strictness_min_score_threshold: int = 45
-    adaptive_strictness_max_score_threshold: int = 85
     # Optional regime gate (opt-in): block or direction-limit entries by volatility regime.
     regime_gate_enabled: bool = False
     # Optional global direction override: BOTH | BUY_ONLY | SELL_ONLY | NONE.
@@ -136,71 +95,6 @@ class StrategyConfig(BaseModel):
             "EXTREME": "NONE",
         }
     )
-    # Scoring V2 (diagnostic ranking only in SC0-RANK phase; no accept/reject impact).
-    scoring_v2_quality_weights: Dict[str, float] = Field(
-        default_factory=lambda: {
-            "base_sweep": 0.20,
-            "volume_confirmation": 0.20,
-            "displacement_velocity": 0.20,
-            "fvg_overlap": 0.15,
-            "divergence": 0.10,
-            "inducement_swept": 0.15,
-        }
-    )
-    # SC1-SELECT (opt-in): rank-based final signal selection.
-    scoring_v2_selection_enabled: bool = False
-    scoring_v2_top_n_per_cycle: int = 1
-    scoring_v2_min_quality: float = 0.0
-    scoring_v2_min_confidence: float = 0.0
-    scoring_v2_min_rank_score: float = 0.0
-    scoring_v2_tiebreaker: str = "QUALITY"  # QUALITY | CONFIDENCE
-    scoring_v2_selection_scope: str = "PER_SYMBOL"  # PER_SYMBOL | GLOBAL
-    # SC2-STABILITY (opt-in): stable selection controls; defaults keep current behavior.
-    scoring_v2_window_mode: str = "NONE"  # NONE | FIXED
-    scoring_v2_window_bars: int = 1
-    scoring_v2_sticky_winner_enabled: bool = False
-    scoring_v2_sticky_winner_bars: int = 2
-    scoring_v2_min_rank_margin: float = 0.0
-    scoring_v2_max_selected_per_symbol_per_window: int = 1
-    # SC3-PRODUCTION-SWITCH (all safe/off by default).
-    scoring_v2_production_enabled: bool = False
-    scoring_v2_shadow_mode: bool = False
-    scoring_v2_fallback_on_error: bool = True
-    scoring_v2_kill_switch_enabled: bool = True
-    scoring_v2_kill_switch_error_limit: int = 3
-    scoring_v2_monitoring_enabled: bool = True
-    # Safer rollout guard for promoting V2 selection into production mode.
-    scoring_v2_rollout_guard_enabled: bool = False
-    scoring_v2_rollout_shadow_min_cycles: int = 200
-    scoring_v2_rollout_min_v2_selected: int = 20
-    scoring_v2_rollout_max_fallback_rate: float = 0.05
-    scoring_v2_rollout_require_zero_kill_switch: bool = True
-    # Explicit SELL gate (must not depend on mtf_enabled).
-    sell_signals_enabled: bool = False
-    # Local structure pre-gate before candidate scoring (legacy behavior).
-    local_structure_gate_enabled: bool = True
-    # If true and MTF is enabled, skip local structure pre-gate and rely on MTF trend gate.
-    local_structure_gate_skip_when_mtf_enabled: bool = False
-    # If true, local score threshold can be bypassed when context score is available.
-    # Default keeps legacy strict local threshold.
-    local_score_gate_skip_when_context_available: bool = False
-    # Soft-pass controls (active only when local_score_gate_skip_when_context_available=true).
-    local_score_soft_pass_max_gap: float = 100.0
-    local_score_soft_pass_min_context_final_score: float = 0.0
-    local_score_soft_pass_require_context_allowed: bool = True
-    # Optional dynamic local score threshold by volatility regime.
-    local_score_dynamic_threshold_enabled: bool = False
-    local_score_threshold_adjust_quiet: int = 0
-    local_score_threshold_adjust_normal: int = 0
-    local_score_threshold_adjust_volatile: int = 0
-    local_score_threshold_adjust_extreme: int = 0
-    # BUY-side rehabilitation gate (opt-in).
-    buy_rehab_enabled: bool = False
-    buy_rehab_require_local_bullish_state: bool = True
-    buy_rehab_require_volume_confirmation: bool = False
-    buy_rehab_require_displacement: bool = False
-    buy_rehab_min_displacement_ratio: float = 0.0
-    buy_rehab_min_context_score: float = 0.0
     # Multi-timeframe configuration (default to legacy single-TF behavior)
     mtf_enabled: bool = False
     trend_tf: str = "H4"
@@ -587,13 +481,9 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     mtf_enabled = bool(strategy_cfg.get("mtf_enabled", False))
     confirm_tf_enabled = bool(strategy_cfg.get("confirm_tf_enabled", False))
-    scoring_selection_enabled = bool(strategy_cfg.get("scoring_v2_selection_enabled", False))
-    scoring_production_enabled = bool(strategy_cfg.get("scoring_v2_production_enabled", False))
-    scoring_shadow_mode = bool(strategy_cfg.get("scoring_v2_shadow_mode", False))
     news_filter_enabled = bool(strategy_cfg.get("news_filter_enabled", True))
     news_filter_fail_mode = str(strategy_cfg.get("news_filter_fail_mode", "ALLOW")).upper()
     direction_mode = str(strategy_cfg.get("direction_mode", "BOTH")).upper()
-    sell_signals_enabled = bool(strategy_cfg.get("sell_signals_enabled", False))
 
     warnings: List[str] = []
     if (not blueprint_primary) and any(blueprint_modules.values()):
@@ -602,16 +492,8 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
         warnings.append("STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED")
     if (not mtf_enabled) and confirm_tf_enabled:
         warnings.append("CONFIRM_TF_IGNORED_WHEN_MTF_DISABLED")
-    if scoring_production_enabled and (not scoring_selection_enabled):
-        warnings.append("SCORING_V2_PRODUCTION_IGNORED_WHEN_SELECTION_DISABLED")
-    if scoring_production_enabled and scoring_shadow_mode:
-        warnings.append("SCORING_V2_SHADOW_OVERRIDES_PRODUCTION_EXECUTION")
     if (not news_filter_enabled) and news_filter_fail_mode == "BLOCK":
         warnings.append("NEWS_FAIL_MODE_IGNORED_WHEN_FILTER_DISABLED")
-    if sell_signals_enabled and direction_mode == "BUY_ONLY":
-        warnings.append("SELL_ENABLED_BUT_DIRECTION_MODE_BUY_ONLY")
-    if (not sell_signals_enabled) and direction_mode == "SELL_ONLY":
-        warnings.append("SELL_ONLY_DIRECTION_WITH_SELL_DISABLED")
 
     return {
         "strategy_mode": "BLUEPRINT_PRIMARY" if blueprint_primary else "LEGACY_SIGNAL_LAYER",
@@ -629,15 +511,7 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
             "effective_blueprint_modules": module_effective,
             "effective_standalone_observers": observer_effective,
         },
-        "scoring_v2": {
-            "selection_enabled": scoring_selection_enabled,
-            "production_enabled": scoring_production_enabled,
-            "shadow_mode": scoring_shadow_mode,
-            "fallback_on_error": bool(strategy_cfg.get("scoring_v2_fallback_on_error", True)),
-            "kill_switch_enabled": bool(strategy_cfg.get("scoring_v2_kill_switch_enabled", True)),
-        },
         "gates": {
-            "sell_signals_enabled": sell_signals_enabled,
             "direction_mode": direction_mode,
             "rr_quality_guard_enabled": bool(strategy_cfg.get("rr_quality_guard_enabled", False)),
             "regime_gate_enabled": bool(strategy_cfg.get("regime_gate_enabled", False)),
@@ -661,7 +535,6 @@ def render_config_contract_summary(contract: Dict[str, Any]) -> List[str]:
     tf = c.get("timeframes", {}) if isinstance(c.get("timeframes"), dict) else {}
     mods = c.get("modules", {}) if isinstance(c.get("modules"), dict) else {}
     gates = c.get("gates", {}) if isinstance(c.get("gates"), dict) else {}
-    v2 = c.get("scoring_v2", {}) if isinstance(c.get("scoring_v2"), dict) else {}
     w = c.get("warnings", []) if isinstance(c.get("warnings"), list) else []
     lines: List[str] = []
     lines.append(
@@ -676,16 +549,6 @@ def render_config_contract_summary(contract: Dict[str, Any]) -> List[str]:
         )
     )
     lines.append(
-        "[CONFIG-CONTRACT] scoring_v2 selection=%s production=%s shadow=%s fallback=%s kill_switch=%s"
-        % (
-            str(bool(v2.get("selection_enabled", False))).lower(),
-            str(bool(v2.get("production_enabled", False))).lower(),
-            str(bool(v2.get("shadow_mode", False))).lower(),
-            str(bool(v2.get("fallback_on_error", True))).lower(),
-            str(bool(v2.get("kill_switch_enabled", True))).lower(),
-        )
-    )
-    lines.append(
         "[CONFIG-CONTRACT] modules effective_blueprint=%s effective_observers=%s"
         % (
             str(mods.get("effective_blueprint_modules", {})),
@@ -693,9 +556,8 @@ def render_config_contract_summary(contract: Dict[str, Any]) -> List[str]:
         )
     )
     lines.append(
-        "[CONFIG-CONTRACT] gates sell=%s direction=%s news=%s(%s) dedup=%s invalidation=%s rr_guard=%s regime=%s time_mgmt=%s dry_run=%s"
+        "[CONFIG-CONTRACT] gates direction=%s news=%s(%s) dedup=%s invalidation=%s rr_guard=%s regime=%s time_mgmt=%s dry_run=%s"
         % (
-            str(bool(gates.get("sell_signals_enabled", False))).lower(),
             str(gates.get("direction_mode", "BOTH")),
             str(bool(gates.get("news_filter_enabled", True))).lower(),
             str(gates.get("news_filter_fail_mode", "ALLOW")),

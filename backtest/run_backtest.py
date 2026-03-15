@@ -70,7 +70,6 @@ from core.portfolio_risk import (
     bump_portfolio_risk_reject_stats,
     evaluate_portfolio_risk,
 )
-from core.scoring_v2 import ScoringV2Breakdown
 from core.symbol_profiles import build_symbol_cfg_map
 from core.exception_hygiene import (
     merge_exception_counters_into,
@@ -108,9 +107,8 @@ from backtest.collision_sensitivity import (
     save_collision_sensitivity_summary,
 )
 from execution_layer.trade_guardian import manage_open_positions
-from ai_engine.volatility_analyzer import analyze_volatility
+from core.volatility_analyzer import analyze_volatility
 from data_layers.market_fetcher import ensure_volume
-import signal_layers.signal_generator as signal_generator_mod
 
 
 TIMEFRAME_MAP = {
@@ -2110,31 +2108,6 @@ def _build_report(
         "news_cache_hits": int(runtime_stats.get("news_cache_hits", 0) or 0),
         "news_cache_misses": int(runtime_stats.get("news_cache_misses", 0) or 0),
         "news_fetch_failures": int(runtime_stats.get("news_fetch_failures", 0) or 0),
-        "dxy_unavailable_count": int(runtime_stats.get("dxy_unavailable_count", 0) or 0),
-        "dxy_applied_count": dict(runtime_stats.get("dxy_applied_count", {}) or {}),
-        "liquidity_fallback_used_count": int(runtime_stats.get("liquidity_fallback_used_count", 0) or 0),
-        "liquidity_fallback_blocked_count": int(runtime_stats.get("liquidity_fallback_blocked_count", 0) or 0),
-        "liquidity_fallback_reasons": dict(runtime_stats.get("liquidity_fallback_reasons", {}) or {}),
-        "local_structure_gate_applied_count": int(runtime_stats.get("local_structure_gate_applied_count", 0) or 0),
-        "local_structure_gate_bypassed_due_to_mtf_count": int(
-            runtime_stats.get("local_structure_gate_bypassed_due_to_mtf_count", 0) or 0
-        ),
-        "local_score_gate_soft_pass_count": int(runtime_stats.get("local_score_gate_soft_pass_count", 0) or 0),
-        "local_score_gate_reject_count": int(runtime_stats.get("local_score_gate_reject_count", 0) or 0),
-        "local_score_gate_soft_gap_block_count": int(
-            runtime_stats.get("local_score_gate_soft_gap_block_count", 0) or 0
-        ),
-        "local_score_gate_soft_context_block_count": int(
-            runtime_stats.get("local_score_gate_soft_context_block_count", 0) or 0
-        ),
-        "buy_rehab_reject_count": int(runtime_stats.get("buy_rehab_reject_count", 0) or 0),
-        "buy_rehab_reasons": dict(runtime_stats.get("buy_rehab_reasons", {}) or {}),
-        "local_score_dynamic_threshold_applied_count": int(
-            runtime_stats.get("local_score_dynamic_threshold_applied_count", 0) or 0
-        ),
-        "local_score_dynamic_threshold_regime_counts": dict(
-            runtime_stats.get("local_score_dynamic_threshold_regime_counts", {}) or {}
-        ),
         "exceptions_caught_count": int(runtime_stats.get("exceptions_caught_count", 0) or 0),
         "exceptions_by_location": dict(runtime_stats.get("exceptions_by_location", {}) or {}),
         "invalid_levels_reasons": dict(runtime_stats.get("invalid_levels_reasons", {}) or {}),
@@ -2610,8 +2583,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         last_close_by_symbol: Dict[str, float] = {}
         last_bar_index_by_symbol: Dict[str, int] = {}
         equity_rows: List[Dict[str, Any]] = []
-        scoring_v2_rows: List[Dict[str, Any]] = []
-        scoring_v2_monitoring_rows: List[Dict[str, Any]] = []
         trade_execution_audit_rows: List[Dict[str, Any]] = []
         runtime_stats = {
             "risk_percent": risk_percent,
@@ -2666,21 +2637,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "news_cache_hits": 0,
             "news_cache_misses": 0,
             "news_fetch_failures": 0,
-            "dxy_unavailable_count": 0,
-            "dxy_applied_count": {},
-            "liquidity_fallback_used_count": 0,
-            "liquidity_fallback_blocked_count": 0,
-            "liquidity_fallback_reasons": {},
-            "local_structure_gate_applied_count": 0,
-            "local_structure_gate_bypassed_due_to_mtf_count": 0,
-            "local_score_gate_soft_pass_count": 0,
-            "local_score_gate_reject_count": 0,
-            "local_score_gate_soft_gap_block_count": 0,
-            "local_score_gate_soft_context_block_count": 0,
-            "buy_rehab_reject_count": 0,
-            "buy_rehab_reasons": {},
-            "local_score_dynamic_threshold_applied_count": 0,
-            "local_score_dynamic_threshold_regime_counts": {},
             "exceptions_caught_count": 0,
             "exceptions_by_location": {},
             "portfolio_risk_blocks": 0,
@@ -3649,295 +3605,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         timeframe=str(primary_timeframe),
                         recoverable=True,
                     )
-                selection_diag = getattr(signal_generator_mod, "LAST_SCORING_V2_SELECTION_DIAGNOSTICS", {}) or {}
-                diag_rows = selection_diag.get("rows", []) if isinstance(selection_diag, dict) else []
-                if isinstance(diag_rows, list) and diag_rows:
-                    for row in diag_rows:
-                        reasons = row.get("reason_codes", [])
-                        if isinstance(reasons, list) and reasons:
-                            main_reason = str(reasons[0])
-                        else:
-                            main_reason = "OK"
-                        scoring_v2_rows.append(
-                            {
-                                "timestamp": _to_iso(bar_time),
-                                "symbol": str(row.get("symbol") or symbol),
-                                "direction": str(row.get("direction") or "").upper(),
-                                "quality": float(row.get("quality", 0.0) or 0.0),
-                                "confidence": float(row.get("confidence", 0.0) or 0.0),
-                                "final_rank_score": float(row.get("final_rank_score", 0.0) or 0.0),
-                                "rank_position": row.get("rank_position"),
-                                "selected": bool(row.get("selected", True)),
-                                "drop_reason": str(row.get("drop_reason") or ""),
-                                "shadow_selected": bool(row.get("shadow_selected", False)),
-                                "selection_decision_reason": str(row.get("selection_decision_reason") or ""),
-                                "selection_scope": str(row.get("selection_scope") or ""),
-                                "top_n": int(row.get("top_n", 1) or 1),
-                                "main_reason": main_reason,
-                            }
-                        )
-                else:
-                    for sig in (signals or []):
-                        breakdown = getattr(sig, "scoring_v2", None)
-                        if isinstance(breakdown, ScoringV2Breakdown):
-                            b = breakdown.to_dict()
-                        elif isinstance(breakdown, dict):
-                            b = dict(breakdown)
-                        else:
-                            continue
-                        reasons = b.get("reason_codes", [])
-                        if isinstance(reasons, list) and reasons:
-                            main_reason = str(reasons[0])
-                        else:
-                            main_reason = "OK"
-                        rank_position = getattr(sig, "rank_position", None)
-                        if rank_position is None:
-                            rank_position = b.get("rank_position")
-                        try:
-                            rank_position = int(rank_position) if rank_position is not None else None
-                        except Exception:
-                            rank_position = None
-                        scoring_v2_rows.append(
-                            {
-                                "timestamp": _to_iso(bar_time),
-                                "symbol": symbol,
-                                "direction": str(getattr(sig, "direction", "")).upper(),
-                                "quality": float(b.get("quality_score_0_100", 0.0) or 0.0),
-                                "confidence": float(b.get("confidence_0_1", 0.0) or 0.0),
-                                "final_rank_score": float(b.get("final_rank_score_0_100", 0.0) or 0.0),
-                                "rank_position": rank_position,
-                                "selected": True,
-                                "drop_reason": "",
-                                "shadow_selected": False,
-                                "selection_decision_reason": "Top1 selected",
-                                "selection_scope": "PER_SYMBOL",
-                                "top_n": 1,
-                                "main_reason": main_reason,
-                            }
-                        )
-                monitoring_row = selection_diag.get("monitoring", {}) if isinstance(selection_diag, dict) else {}
-                if isinstance(monitoring_row, dict) and bool(selection_diag.get("monitoring_enabled", True)):
-                    scoring_v2_monitoring_rows.append(
-                        {
-                            "timestamp": _to_iso(bar_time),
-                            "total_candidates": int(monitoring_row.get("total_candidates", len(signals)) or 0),
-                            "legacy_accept_count": int(monitoring_row.get("legacy_accept_count", len(signals)) or 0),
-                            "v2_selected_count": int(monitoring_row.get("v2_selected_count", len(signals)) or 0),
-                            "shadow_mode": bool(monitoring_row.get("shadow_mode", False)),
-                            "production_enabled_effective": bool(
-                                monitoring_row.get("production_enabled_effective", False)
-                            ),
-                            "fallback_triggered": bool(monitoring_row.get("fallback_triggered", False)),
-                            "v2_error_count": int(monitoring_row.get("v2_error_count", 0) or 0),
-                            "rollout_guard_enabled": bool(monitoring_row.get("rollout_guard_enabled", False)),
-                            "rollout_guard_forced_shadow": bool(
-                                monitoring_row.get("rollout_guard_forced_shadow", False)
-                            ),
-                            "rollout_guard_reason": str(monitoring_row.get("rollout_guard_reason", "OFF")),
-                            "rollout_cycles": int(monitoring_row.get("rollout_cycles", 0) or 0),
-                            "rollout_v2_selected": int(monitoring_row.get("rollout_v2_selected", 0) or 0),
-                            "rollout_fallback_count": int(monitoring_row.get("rollout_fallback_count", 0) or 0),
-                        }
-                    )
-                try:
-                    news_diag = getattr(signal_generator_mod, "LAST_NEWS_FILTER_STATUS", {}) or {}
-                    if isinstance(news_diag, dict):
-                        reason_code = str(news_diag.get("reason") or "").strip().upper()
-                        disabled = (not bool(news_diag.get("enabled", True))) or (reason_code == "NEWS_FILTER_DISABLED")
-                        if disabled:
-                            runtime_stats["news_filter_disabled_count"] = int(
-                                runtime_stats.get("news_filter_disabled_count", 0)
-                            ) + 1
-                        else:
-                            if bool(news_diag.get("cache_hit", False)):
-                                runtime_stats["news_cache_hits"] = int(runtime_stats.get("news_cache_hits", 0)) + 1
-                            if bool(news_diag.get("cache_miss", False)):
-                                runtime_stats["news_cache_misses"] = int(runtime_stats.get("news_cache_misses", 0)) + 1
-                            if bool(news_diag.get("fetch_failure", False)):
-                                runtime_stats["news_fetch_failures"] = int(runtime_stats.get("news_fetch_failures", 0)) + 1
-                            if bool(news_diag.get("unavailable", False)) and (
-                                bool(news_diag.get("cache_miss", False)) or bool(news_diag.get("fetch_failure", False))
-                            ):
-                                runtime_stats["news_filter_unavailable_count"] = int(
-                                    runtime_stats.get("news_filter_unavailable_count", 0)
-                                ) + 1
-                            if bool(news_diag.get("blocked", False)):
-                                runtime_stats["news_filter_blocks_count"] = int(
-                                    runtime_stats.get("news_filter_blocks_count", 0)
-                                ) + 1
-                except Exception:
-                    record_exception(
-                        "backtest.run_backtest.run_backtest",
-                        operation="aggregate_news_diagnostics",
-                        logger=logging.getLogger(__name__),
-                        symbol=symbol,
-                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
-                        recoverable=True,
-                    )
-                try:
-                    sweep_diag = getattr(signal_generator_mod, "LAST_SWEEP_DIAGNOSTICS", {}) or {}
-                    for side_key in ("buy", "sell"):
-                        side_diag = sweep_diag.get(side_key, {}) if isinstance(sweep_diag, dict) else {}
-                        counters = side_diag.get("counters", {}) if isinstance(side_diag, dict) else {}
-                        rejected = side_diag.get("rejected_reasons", {}) if isinstance(side_diag, dict) else {}
-                        found = int(counters.get("sweep_candidates_found", 0) or 0)
-                        runtime_stats["sweep_candidates_found"] += found
-                        if side_key == "buy":
-                            runtime_stats["sweep_candidates_buy_found"] += found
-                        else:
-                            runtime_stats["sweep_candidates_sell_found"] += found
-                        if isinstance(rejected, dict):
-                            histo = runtime_stats.get("sweep_candidates_rejected_reason", {})
-                            for code, val in rejected.items():
-                                try:
-                                    histo[str(code)] = int(histo.get(str(code), 0)) + int(val or 0)
-                                except Exception:
-                                    record_exception(
-                                        "backtest.run_backtest.run_backtest",
-                                        operation="aggregate_sweep_rejected_reason_item",
-                                        logger=logging.getLogger(__name__),
-                                        symbol=symbol,
-                                        recoverable=True,
-                                        extra={"code": code, "value": val},
-                                    )
-                                    continue
-                            runtime_stats["sweep_candidates_rejected_reason"] = histo
-                except Exception:
-                    record_exception(
-                        "backtest.run_backtest.run_backtest",
-                        operation="aggregate_sweep_diagnostics",
-                        logger=logging.getLogger(__name__),
-                        symbol=symbol,
-                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
-                        recoverable=True,
-                    )
-                try:
-                    dxy_diag = getattr(signal_generator_mod, "LAST_DXY_CONTEXT_DIAGNOSTICS", {}) or {}
-                    if isinstance(dxy_diag, dict):
-                        runtime_stats["dxy_unavailable_count"] = int(
-                            runtime_stats.get("dxy_unavailable_count", 0)
-                        ) + int(dxy_diag.get("dxy_unavailable_count", 0) or 0)
-                        applied_hist = runtime_stats.get("dxy_applied_count", {})
-                        src_hist = dxy_diag.get("dxy_applied_count", {}) if isinstance(dxy_diag, dict) else {}
-                        if isinstance(src_hist, dict):
-                            for sym_key, count in src_hist.items():
-                                try:
-                                    applied_hist[str(sym_key)] = int(applied_hist.get(str(sym_key), 0)) + int(count or 0)
-                                except Exception:
-                                    record_exception(
-                                        "backtest.run_backtest.run_backtest",
-                                        operation="aggregate_dxy_applied_item",
-                                        logger=logging.getLogger(__name__),
-                                        symbol=symbol,
-                                        recoverable=True,
-                                        extra={"sym_key": sym_key, "count": count},
-                                    )
-                                    continue
-                        runtime_stats["dxy_applied_count"] = applied_hist
-                except Exception:
-                    record_exception(
-                        "backtest.run_backtest.run_backtest",
-                        operation="aggregate_dxy_diagnostics",
-                        logger=logging.getLogger(__name__),
-                        symbol=symbol,
-                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
-                        recoverable=True,
-                    )
-                try:
-                    lf_diag = getattr(signal_generator_mod, "LAST_LIQUIDITY_FALLBACK_DIAGNOSTICS", {}) or {}
-                    if isinstance(lf_diag, dict):
-                        runtime_stats["liquidity_fallback_used_count"] = int(
-                            runtime_stats.get("liquidity_fallback_used_count", 0)
-                        ) + int(lf_diag.get("liquidity_fallback_used_count", 0) or 0)
-                        runtime_stats["liquidity_fallback_blocked_count"] = int(
-                            runtime_stats.get("liquidity_fallback_blocked_count", 0)
-                        ) + int(lf_diag.get("liquidity_fallback_blocked_count", 0) or 0)
-                        reason_hist = runtime_stats.get("liquidity_fallback_reasons", {})
-                        src_hist = lf_diag.get("liquidity_fallback_reasons", {})
-                        if isinstance(src_hist, dict):
-                            for code, val in src_hist.items():
-                                try:
-                                    reason_hist[str(code)] = int(reason_hist.get(str(code), 0)) + int(val or 0)
-                                except Exception:
-                                    record_exception(
-                                        "backtest.run_backtest.run_backtest",
-                                        operation="aggregate_liquidity_fallback_reason_item",
-                                        logger=logging.getLogger(__name__),
-                                        symbol=symbol,
-                                        recoverable=True,
-                                        extra={"code": code, "value": val},
-                                    )
-                                    continue
-                        runtime_stats["liquidity_fallback_reasons"] = reason_hist
-                except Exception:
-                    record_exception(
-                        "backtest.run_backtest.run_backtest",
-                        operation="aggregate_liquidity_fallback_diagnostics",
-                        logger=logging.getLogger(__name__),
-                        symbol=symbol,
-                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
-                        recoverable=True,
-                    )
-                try:
-                    sg_diag = getattr(signal_generator_mod, "LAST_STRATEGY_GATE_DIAGNOSTICS", {}) or {}
-                    if isinstance(sg_diag, dict):
-                        if bool(sg_diag.get("local_structure_gate_applied", False)):
-                            runtime_stats["local_structure_gate_applied_count"] = int(
-                                runtime_stats.get("local_structure_gate_applied_count", 0)
-                            ) + 1
-                        if bool(sg_diag.get("local_structure_gate_bypassed_due_to_mtf", False)):
-                            runtime_stats["local_structure_gate_bypassed_due_to_mtf_count"] = int(
-                                runtime_stats.get("local_structure_gate_bypassed_due_to_mtf_count", 0)
-                            ) + 1
-                        runtime_stats["local_score_gate_soft_pass_count"] = int(
-                            runtime_stats.get("local_score_gate_soft_pass_count", 0)
-                        ) + int(sg_diag.get("local_score_gate_soft_pass_count", 0) or 0)
-                        runtime_stats["local_score_gate_reject_count"] = int(
-                            runtime_stats.get("local_score_gate_reject_count", 0)
-                        ) + int(sg_diag.get("local_score_gate_reject_count", 0) or 0)
-                        runtime_stats["local_score_gate_soft_gap_block_count"] = int(
-                            runtime_stats.get("local_score_gate_soft_gap_block_count", 0)
-                        ) + int(sg_diag.get("local_score_gate_soft_gap_block_count", 0) or 0)
-                        runtime_stats["local_score_gate_soft_context_block_count"] = int(
-                            runtime_stats.get("local_score_gate_soft_context_block_count", 0)
-                        ) + int(sg_diag.get("local_score_gate_soft_context_block_count", 0) or 0)
-                        runtime_stats["buy_rehab_reject_count"] = int(
-                            runtime_stats.get("buy_rehab_reject_count", 0)
-                        ) + int(sg_diag.get("buy_rehab_reject_count", 0) or 0)
-                        buy_rehab_hist = runtime_stats.get("buy_rehab_reasons", {})
-                        src_buy_hist = sg_diag.get("buy_rehab_reasons", {})
-                        if isinstance(src_buy_hist, dict):
-                            for code, val in src_buy_hist.items():
-                                try:
-                                    buy_rehab_hist[str(code)] = int(buy_rehab_hist.get(str(code), 0)) + int(val or 0)
-                                except Exception:
-                                    record_exception(
-                                        "backtest.run_backtest.run_backtest",
-                                        operation="aggregate_buy_rehab_reason_item",
-                                        logger=logging.getLogger(__name__),
-                                        symbol=symbol,
-                                        recoverable=True,
-                                        extra={"code": code, "value": val},
-                                    )
-                                    continue
-                        runtime_stats["buy_rehab_reasons"] = buy_rehab_hist
-                        if bool(sg_diag.get("local_score_dynamic_threshold_enabled", False)):
-                            runtime_stats["local_score_dynamic_threshold_applied_count"] = int(
-                                runtime_stats.get("local_score_dynamic_threshold_applied_count", 0)
-                            ) + 1
-                            rg = str(sg_diag.get("local_score_threshold_regime", "UNKNOWN")).upper()
-                            rg_hist = runtime_stats.get("local_score_dynamic_threshold_regime_counts", {})
-                            rg_hist[rg] = int(rg_hist.get(rg, 0)) + 1
-                            runtime_stats["local_score_dynamic_threshold_regime_counts"] = rg_hist
-                except Exception:
-                    record_exception(
-                        "backtest.run_backtest.run_backtest",
-                        operation="aggregate_strategy_gate_diagnostics",
-                        logger=logging.getLogger(__name__),
-                        symbol=symbol,
-                        timeframe=str(bundle.get("entry_tf") or primary_timeframe),
-                        recoverable=True,
-                    )
+                # Legacy signal-generator diagnostics removed; blueprint-only path uses separate counters.
                 entry_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
                 atr_for_dedup = atr_from_frame(hist, period=atr_window)
                 dedup_state = signal_dedup_state_by_symbol.setdefault(symbol, {})
@@ -4349,8 +4017,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         equity_path = os.path.join(run_dir, "equity_curve.csv")
         symbol_path = os.path.join(run_dir, "symbol_performance.csv")
         management_path = os.path.join(run_dir, "management_events.csv")
-        scoring_v2_path = os.path.join(run_dir, "scoring_v2.csv")
-        scoring_v2_monitoring_path = os.path.join(run_dir, "scoring_v2_monitoring.csv")
         trade_execution_audit_path = os.path.join(run_dir, "trade_execution_audit.csv")
         collision_report_path = os.path.join(run_dir, "collision_report.csv")
         collision_sensitivity_path = os.path.join(run_dir, "collision_sensitivity.csv")
@@ -4364,8 +4030,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         equity_df.to_csv(equity_path, index=False)
         pd.DataFrame(report.get("symbol_performance", [])).to_csv(symbol_path, index=False)
         pd.DataFrame(broker.management_events).to_csv(management_path, index=False)
-        pd.DataFrame(scoring_v2_rows).to_csv(scoring_v2_path, index=False)
-        pd.DataFrame(scoring_v2_monitoring_rows).to_csv(scoring_v2_monitoring_path, index=False)
         audit_df = pd.DataFrame(trade_execution_audit_rows)
         audit_df.to_csv(trade_execution_audit_path, index=False)
         with open(oos_summary_path, "w", encoding="utf-8") as f:
@@ -4468,8 +4132,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "equity_path": equity_path,
             "symbol_path": symbol_path,
             "management_path": management_path,
-            "scoring_v2_path": scoring_v2_path,
-            "scoring_v2_monitoring_path": scoring_v2_monitoring_path,
             "trade_execution_audit_path": trade_execution_audit_path,
             "trade_execution_audit_summary_path": audit_summary_path,
             "collision_report_path": collision_report_path,

@@ -42,7 +42,7 @@ from core.mtf_utils import (
     prefetch_symbol_timeframes,
 )
 from core.symbol_profiles import apply_symbol_profile
-from ai_engine.volatility_analyzer import analyze_volatility
+from core.volatility_analyzer import analyze_volatility
 
 
 def main():

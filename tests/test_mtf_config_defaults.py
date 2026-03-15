@@ -33,20 +33,11 @@ def test_itee_defaults_safe_off():
     assert cfg.exclude_last_candle is True
 
 
-def test_strategy_local_score_gate_skip_default():
+def test_strategy_gate_defaults():
     cfg = config_loader.StrategyConfig()
-    assert cfg.local_score_gate_skip_when_context_available is False
-    assert cfg.local_score_soft_pass_max_gap == 100.0
-    assert cfg.local_score_soft_pass_min_context_final_score == 0.0
-    assert cfg.local_score_soft_pass_require_context_allowed is True
-    assert cfg.local_score_dynamic_threshold_enabled is False
-    assert cfg.local_score_threshold_adjust_quiet == 0
-    assert cfg.local_score_threshold_adjust_normal == 0
-    assert cfg.local_score_threshold_adjust_volatile == 0
-    assert cfg.local_score_threshold_adjust_extreme == 0
-    assert cfg.buy_rehab_enabled is False
-    assert cfg.buy_rehab_require_local_bullish_state is True
-    assert cfg.buy_rehab_require_volume_confirmation is False
-    assert cfg.buy_rehab_require_displacement is False
-    assert cfg.buy_rehab_min_displacement_ratio == 0.0
-    assert cfg.buy_rehab_min_context_score == 0.0
+    assert cfg.rr_quality_guard_enabled is False
+    assert cfg.min_rr_quality_floor == 0.0
+    assert cfg.signal_dedup_enabled is False
+    assert cfg.signal_dedup_cooldown_bars == 12
+    assert cfg.setup_invalidation_enabled is False
+    assert cfg.setup_invalidation_move_atr_mult == 1.5
