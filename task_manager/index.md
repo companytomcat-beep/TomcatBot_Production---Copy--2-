@@ -1,5 +1,4 @@
-﻿# Task Index
-
+# Task Index
 | ID | Title | Status | Priority | Dependencies | File |
 |---|---|---|---|---|---|
 | TASK-0001 | ?????? ????? ??? ????? | done | ???? | [] | task_manager/done/TASK-0001-setup-task-manager-2026-03-12_08-42-23.md |
@@ -30,16 +29,25 @@
 | TASK-0122 | Review backtest path and identify slowdown causes | done | high | [] | task_manager/done/TASK-0122-backtest-path-review-and-slowdown-analysis-2026-03-13_04-39-21.md |
 | TASK-0123 | Analyze optimization impact on live engine vs backtest | done | high | [TASK-0122] | task_manager/done/TASK-0123-live-vs-backtest-optimization-impact-analysis-2026-03-13_06-58-46.md |
 | TASK-0124 | Optimize shared runtime speed across live engine and backtest | done | high | [TASK-0122, TASK-0123] | task_manager/done/TASK-0124-optimize-shared-runtime-speed-live-and-backtest-2026-03-13_07-11-50.md |
-| TASK-0125 | Remove legacy scoring path and AI config/code without changing active blueprint behavior | in_progress | high | [] | task_manager/in_progress/TASK-0125-remove-legacy-scoring-and-ai-config-path-2026-03-14_01-09-58.md |
+| TASK-0125 | Remove legacy scoring path and AI config/code without changing active blueprint behavior | done | high | [] | task_manager/done/TASK-0125-remove-legacy-scoring-and-ai-config-path-2026-03-14_01-09-58.md |
 | TASK-0126 | Explain Codex skills | done | low | [] | task_manager/done/TASK-0126-explain-codex-skills-2026-03-15_02-58-26.md |
 | TASK-0127 | Build internal technical-analysis reference pack for base calculations | todo | high | [] | task_manager/todo/TASK-0127-technical-analysis-reference-pack-2026-03-15_06-09-58.md |
+| TASK-0128 | ????? ????? ?????????? ?? ?????? ?????? ? ?????? ????? ? ????? | done | medium | [] | task_manager/done/TASK-0128-mt5-expert-feasibility-2026-03-15_07-25-43.md |
+| TASK-0129 | Review task manager and report current status | done | low | [] | task_manager/done/TASK-0129-task-manager-review-report-2026-03-15_07-57-02.md |
+| TASK-0130 | Close TASK-0125 if complete and confirm TASK-0129 priority | done | low | [TASK-0125, TASK-0129] | task_manager/done/TASK-0130-close-task-0125-and-confirm-task-0129-priority-2026-03-15_08-02-31.md |
+| TASK-0131 | Complete remaining cleanup for TASK-0125 | done | high | [TASK-0125] | task_manager/done/TASK-0131-complete-task-0125-cleanup-2026-03-15_08-08-00.md |
+| TASK-0132 | Plan war-window backtests and choose first symbol for per-symbol calibration | done | high | [TASK-0100, TASK-0102] | task_manager/done/TASK-0132-war-window-symbol-calibration-plan-2026-03-15_08-20-37.md |
+| TASK-0133 | Freeze war backtest windows in UTC profile | done | high | [TASK-0132] | task_manager/done/TASK-0133-freeze-war-windows-utc-2026-03-15_08-32-54.md |
+| TASK-0134 | Add exact date-range inputs and window id to backtest | done | critical | [TASK-0133] | task_manager/done/TASK-0134-add-exact-backtest-date-range-2026-03-15_08-32-54.md |
+| TASK-0135 | Run USDJPY baseline and shock backtests | done | critical | [TASK-0134] | task_manager/done/TASK-0135-run-usdjpy-baseline-and-shock-backtests-2026-03-15_08-32-54.md |
+| TASK-0136 | Build manual USDJPY profile from fixed-window review | todo | high | [TASK-0135] | task_manager/todo/TASK-0136-build-manual-usdjpy-profile-from-war-review-2026-03-15_08-32-54.md |
+| TASK-0137 | Fix effective timeframe contract when blueprint is enabled | todo | critical | [TASK-0118, TASK-0134] | task_manager/todo/TASK-0137-fix-blueprint-timeframe-contract-2026-03-15_08-59-34.md |
+| TASK-0138 | Remove legacy mtf_enabled option from config contract | done | critical | [TASK-0137] | task_manager/done/TASK-0138-remove-legacy-mtf-enabled-option-2026-03-15_09-00-58.md |
+| TASK-0139 | Resume USDJPY war-window backtests after timeframe cleanup | done | critical | [TASK-0135, TASK-0138] | task_manager/done/TASK-0139-resume-usdjpy-war-window-backtests-2026-03-15_10-10-28.md |
+| TASK-0140 | Debug USDJPY shock-window signal rejections and hidden bugs | done | critical | [TASK-0135, TASK-0138, TASK-0139] | task_manager/done/TASK-0140-debug-usdjpy-shock-window-rejections-2026-03-15_10-44-25.md |
+| TASK-0141 | Review USDJPY shock-window trade count and profit-factor realism | done | high | [TASK-0140] | task_manager/done/TASK-0141-review-usdjpy-shock-window-stat-realism-2026-03-15_11-46-18.md |
+| TASK-0142 | Raise safe lot cap and set RR floor to one | done | high | [TASK-0140, TASK-0141] | task_manager/done/TASK-0142-raise-safe-lot-cap-and-set-rr-floor-to-one-2026-03-15_11-57-08.md |
+| TASK-0143 | Find shock-window trade throughput bottleneck | done | critical | [TASK-0140, TASK-0142] | task_manager/done/TASK-0143-find-shock-window-trade-throughput-bottleneck-2026-03-15_12-10-03.md |
+| TASK-0144 | Run USDJPY pre-war 20-day backtest | in_progress | high | [TASK-0134, TASK-0142, TASK-0143] | task_manager/in_progress/TASK-0144-run-usdjpy-prewar-20d-backtest-2026-03-15_12-41-31.md |
 
-Last Updated: 2026-03-15 06:09:58
-
-
-
-
-
-
-
-
+Last Updated: 2026-03-15 12:41:31

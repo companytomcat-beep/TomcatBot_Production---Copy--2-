@@ -13,11 +13,31 @@ def test_mtf_config_defaults():
     cfg = {}
     tf_cfg = config_loader.resolve_timeframes(cfg)
 
-    assert tf_cfg["mtf_enabled"] is False
+    assert "mtf_enabled" not in tf_cfg
     assert tf_cfg["trend_tf"] == "H4"
     assert tf_cfg["confirm_tf"] == "H1"
     assert tf_cfg["confirm_tf_enabled"] is False
     assert tf_cfg["entry_tf"] == "M15"
+
+
+def test_blueprint_forces_effective_timeframe_contract():
+    cfg = {
+        "strategy": {
+            "trend_tf": "D1",
+            "confirm_tf": "H4",
+            "confirm_tf_enabled": False,
+            "entry_tf": "H1",
+        },
+        "strategy_blueprint": {"enabled": True},
+    }
+    tf_cfg = config_loader.resolve_timeframes(cfg)
+
+    assert "mtf_enabled" not in tf_cfg
+    assert tf_cfg["trend_tf"] == "H4"
+    assert tf_cfg["confirm_tf"] == "H1"
+    assert tf_cfg["confirm_tf_enabled"] is True
+    assert tf_cfg["entry_tf"] == "M15"
+    assert tf_cfg["source"] == "BLUEPRINT_FIXED"
 
 
 def test_backtest_collision_policy_default():

@@ -126,3 +126,34 @@ def test_backtest_spread_override_points_are_used_for_fill():
     )
     # Symbol override has priority: 10 points => 0.0010 spread => half=0.0005
     assert broker_sym_override.compute_entry_fill_price(SYMBOL, "BUY", 1.2000) == pytest.approx(1.2005)
+
+
+def test_live_snapshot_spread_is_ignored_without_backtest_override():
+    info = _base_symbol_info(spread_price=0.0004)
+    info[SYMBOL]["spread_source"] = "live_snapshot"
+
+    broker = BacktestBroker(
+        symbol_info=info,
+        initial_balance=10000.0,
+    )
+
+    spread_meta = broker.get_backtest_spread_inputs(SYMBOL)
+    assert spread_meta["spread_source"] == "ignored_live_snapshot"
+    assert broker.compute_entry_fill_price(SYMBOL, "BUY", 1.2000) == pytest.approx(1.2000)
+    assert broker.compute_entry_fill_price(SYMBOL, "SELL", 1.2000) == pytest.approx(1.2000)
+
+
+def test_backtest_spread_override_wins_over_live_snapshot_spread():
+    info = _base_symbol_info(spread_price=0.0004)
+    info[SYMBOL]["spread_source"] = "live_snapshot"
+
+    broker = BacktestBroker(
+        symbol_info=info,
+        initial_balance=10000.0,
+        spread_points_by_symbol={SYMBOL: 10.0},
+    )
+
+    spread_meta = broker.get_backtest_spread_inputs(SYMBOL)
+    assert spread_meta["spread_source"] == "backtest_symbol_override"
+    assert broker.compute_entry_fill_price(SYMBOL, "BUY", 1.2000) == pytest.approx(1.2005)
+    assert broker.compute_entry_fill_price(SYMBOL, "SELL", 1.2000) == pytest.approx(1.1995)

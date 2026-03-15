@@ -108,6 +108,38 @@ def serialize_signal_key(key: Tuple[str, str, str, str, int]) -> str:
     return "|".join([str(x) for x in key])
 
 
+def _resolve_signal_id(signal: Any) -> Optional[str]:
+    raw = getattr(signal, "signal_id", None)
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    return val or None
+
+
+def _make_dedup_key(
+    signal: Any,
+    *,
+    symbol: Optional[str],
+    entry_tf: str,
+    atr_value: float,
+    bucket_atr_mult: float = 0.25,
+) -> Tuple[Any, ...]:
+    signal_id = _resolve_signal_id(signal)
+    if signal_id:
+        sym = str(symbol or getattr(signal, "symbol", "") or "").strip().upper()
+        direction = _resolve_direction(signal)
+        tf = str(entry_tf or "").strip().upper() or "UNKNOWN_TF"
+        setup_type = _resolve_setup_type(signal)
+        return ("SIGID", sym, direction, tf, setup_type, signal_id)
+    return make_signal_key(
+        signal,
+        symbol=symbol,
+        entry_tf=entry_tf,
+        atr_value=atr_value,
+        bucket_atr_mult=bucket_atr_mult,
+    )
+
+
 def apply_signal_dedup(
     signals: Iterable[Any],
     *,
@@ -115,7 +147,7 @@ def apply_signal_dedup(
     entry_tf: str,
     current_bar_index: int,
     atr_value: float,
-    state: Dict[Tuple[str, str, str, str, int], int],
+    state: Dict[Tuple[Any, ...], int],
     enabled: bool,
     cooldown_bars: int = 12,
     bucket_atr_mult: float = 0.25,
@@ -129,7 +161,7 @@ def apply_signal_dedup(
     cd = max(1, int(cooldown_bars))
     bar_idx = int(current_bar_index)
     for sig in (signals or []):
-        key = make_signal_key(
+        key = _make_dedup_key(
             sig,
             symbol=symbol,
             entry_tf=entry_tf,
@@ -173,14 +205,13 @@ def get_setup_invalidation_reason(
     atr_value: float,
     max_move_atr_mult: float,
     trend_state: Optional[str],
-    mtf_enabled: bool,
     enabled: bool,
 ) -> Optional[str]:
     """Return invalidation reason code when setup is stale, otherwise None."""
     if not enabled:
         return None
 
-    if mtf_enabled and _is_opposite_trend(direction, str(trend_state or "")):
+    if _is_opposite_trend(direction, str(trend_state or "")):
         return INVALIDATION_REASON_OPPOSITE_TREND
 
     entry = _safe_float(setup_entry)

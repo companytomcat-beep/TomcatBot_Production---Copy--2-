@@ -33,7 +33,6 @@ strategy_blueprint:
   ghost_coherence_hard_block: false
 
 strategy:
-  mtf_enabled: true
   trend_tf: H4
   confirm_tf: H1
   confirm_tf_enabled: true

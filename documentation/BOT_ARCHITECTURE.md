@@ -319,8 +319,8 @@ safety:
 ```
 project/
 ├── main.py                           # Entry point
-├── signal_layer.py                   # SMC signal generation
-├── ai_engine.py                      # Analysis logic
+├── core/strategy_blueprint/          # Active blueprint signal runtime
+├── analytic_layers/                  # Technical analysis helpers
 ├── database_manager.py               # Trade storage
 ├── data_engine.py                    # Price feed management
 │

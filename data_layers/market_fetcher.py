@@ -131,8 +131,8 @@ def ensure_volume(df: pd.DataFrame, symbol: str = None, engine: Optional[Any] = 
             try:
                 tr_std = float(tr.std()) if not tr.empty else 0.0
                 tr_mean = float(tr.mean()) if not tr.empty else 0.0
-                    if tr_mean > 0 and tr_std > 3.0 * tr_mean:
-                        logger.warning('EXTREME volatility detected for %s', symbol)
+                if tr_mean > 0 and tr_std > 3.0 * tr_mean:
+                    logger.warning('EXTREME volatility detected for %s', symbol)
             except Exception:
                 pass
         except Exception:

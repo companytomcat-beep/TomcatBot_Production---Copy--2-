@@ -42,7 +42,6 @@ class DummyEngine:
 def test_mtf_data_fetch_smoke():
     cfg = {
         "strategy": {
-            "mtf_enabled": True,
             "trend_tf": "H4",
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
@@ -51,7 +50,7 @@ def test_mtf_data_fetch_smoke():
     }
     bundle = load_symbol_mtf_data(ROOT, "EURUSD", DummyEngine(), cfg)
 
-    assert bundle["mtf_enabled"] is True
+    assert "mtf_enabled" not in bundle
     assert bundle["entry_tf"] == "M15"
     assert not bundle["df_entry"].empty
     assert not bundle["df_trend"].empty
@@ -76,22 +75,20 @@ def test_mtf_data_fetch_smoke():
     assert (aligned["trend_time"] <= aligned["time"]).all()
 
 
-def test_mtf_disabled_uses_single_timeframe():
+def test_confirm_timeframe_can_be_disabled():
     cfg = {
         "strategy": {
-            "mtf_enabled": False,
             "trend_tf": "H4",
             "confirm_tf": "H1",
-            "confirm_tf_enabled": True,
+            "confirm_tf_enabled": False,
             "entry_tf": "M15",
         }
     }
     bundle = load_symbol_mtf_data(ROOT, "EURUSD", DummyEngine(), cfg)
-    assert bundle["mtf_enabled"] is False
-    assert bundle["entry_tf"] == "H4"
+    assert "mtf_enabled" not in bundle
+    assert bundle["entry_tf"] == "M15"
     assert bundle["df_confirm"] is None
     assert not bundle["df_entry"].empty
     assert not bundle["df_trend"].empty
-    assert (bundle["df_entry"]["trend_state"] == "NEUTRAL").all()
-    assert (bundle["df_entry"]["entry_structure_state"] == "NEUTRAL").all()
-    assert (bundle["df_entry"]["entry_structure_event_type"] == "NONE").all()
+    assert "trend_state" in bundle["df_entry"].columns
+    assert "entry_structure_state" in bundle["df_entry"].columns

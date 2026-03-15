@@ -42,7 +42,6 @@ class CaptureEngine:
 def test_required_mtf_bars_requested_from_engine():
     cfg = {
         "strategy": {
-            "mtf_enabled": True,
             "trend_tf": "H4",
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
@@ -62,7 +61,7 @@ def test_required_mtf_bars_requested_from_engine():
     eng = CaptureEngine()
     bundle = load_symbol_mtf_data(ROOT, "EURUSD", eng, cfg)
 
-    assert bundle["mtf_enabled"] is True
+    assert "mtf_enabled" not in bundle
     assert bundle["bars_required"]["trend"] == expected["trend"]
     assert bundle["bars_required"]["confirm"] == expected["confirm"]
     assert bundle["bars_required"]["entry"] == expected["entry"]

@@ -19,4 +19,3 @@ strategy:
       risk:
         risk_percent: 0.5
         max_spread_points: 70
-

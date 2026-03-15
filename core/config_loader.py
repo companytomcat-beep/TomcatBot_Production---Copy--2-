@@ -95,8 +95,7 @@ class StrategyConfig(BaseModel):
             "EXTREME": "NONE",
         }
     )
-    # Multi-timeframe configuration (default to legacy single-TF behavior)
-    mtf_enabled: bool = False
+    # Effective strategy timeframe contract.
     trend_tf: str = "H4"
     confirm_tf: str = "H1"
     confirm_tf_enabled: bool = False
@@ -358,7 +357,6 @@ class ConfigLoader:
             'TELEGRAM_GROUP_ID',
             'TELEGRAM_CONF_THRESHOLD',
             'MAX_LOT_CAP',
-            'MIN_AI_SCORE',
             'ECONOMY_CALENDAR_URL',
         )
 
@@ -425,20 +423,37 @@ class ConfigLoader:
 
 config = ConfigLoader()
 
+BLUEPRINT_EFFECTIVE_TIMEFRAMES = {
+    "trend_tf": "H4",
+    "confirm_tf": "H1",
+    "confirm_tf_enabled": True,
+    "entry_tf": "M15",
+    "source": "BLUEPRINT_FIXED",
+}
+
+
+def _is_blueprint_primary_enabled(cfg: Dict[str, Any]) -> bool:
+    if not isinstance(cfg, dict):
+        return False
+    bp_cfg = cfg.get("strategy_blueprint", {})
+    return bool(isinstance(bp_cfg, dict) and bp_cfg.get("enabled", False))
+
+
 def resolve_timeframes(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Return normalized timeframe config with safe defaults."""
+    if _is_blueprint_primary_enabled(cfg):
+        return dict(BLUEPRINT_EFFECTIVE_TIMEFRAMES)
     strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
-    mtf_enabled = bool(strategy_cfg.get("mtf_enabled", False))
     confirm_tf_enabled = bool(strategy_cfg.get("confirm_tf_enabled", False))
     trend_tf = str(strategy_cfg.get("trend_tf", "H4")).upper()
     confirm_tf = str(strategy_cfg.get("confirm_tf", "H1")).upper()
     entry_tf = str(strategy_cfg.get("entry_tf", "M15")).upper()
     return {
-        "mtf_enabled": mtf_enabled,
         "trend_tf": trend_tf,
         "confirm_tf": confirm_tf,
         "confirm_tf_enabled": confirm_tf_enabled,
         "entry_tf": entry_tf,
+        "source": "STRATEGY",
     }
 
 
@@ -479,8 +494,8 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
         for name in ("itee", "avandra", "ghost_sl", "wall_hunter")
     }
 
-    mtf_enabled = bool(strategy_cfg.get("mtf_enabled", False))
-    confirm_tf_enabled = bool(strategy_cfg.get("confirm_tf_enabled", False))
+    effective_tf = resolve_timeframes(payload)
+    confirm_tf_enabled = bool(effective_tf.get("confirm_tf_enabled", False))
     news_filter_enabled = bool(strategy_cfg.get("news_filter_enabled", True))
     news_filter_fail_mode = str(strategy_cfg.get("news_filter_fail_mode", "ALLOW")).upper()
     direction_mode = str(strategy_cfg.get("direction_mode", "BOTH")).upper()
@@ -490,20 +505,31 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
         warnings.append("BLUEPRINT_MODULES_IGNORED_WHEN_BLUEPRINT_DISABLED")
     if blueprint_primary and any(standalone_modules.values()):
         warnings.append("STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED")
-    if (not mtf_enabled) and confirm_tf_enabled:
-        warnings.append("CONFIRM_TF_IGNORED_WHEN_MTF_DISABLED")
     if (not news_filter_enabled) and news_filter_fail_mode == "BLOCK":
         warnings.append("NEWS_FAIL_MODE_IGNORED_WHEN_FILTER_DISABLED")
+    if blueprint_primary:
+        raw_tf = {
+            "trend_tf": str(strategy_cfg.get("trend_tf", "H4")).upper(),
+            "confirm_tf": str(strategy_cfg.get("confirm_tf", "H1")).upper(),
+            "confirm_tf_enabled": bool(strategy_cfg.get("confirm_tf_enabled", False)),
+            "entry_tf": str(strategy_cfg.get("entry_tf", "M15")).upper(),
+        }
+        expected_tf = {
+            key: effective_tf.get(key)
+            for key in ("trend_tf", "confirm_tf", "confirm_tf_enabled", "entry_tf")
+        }
+        if raw_tf != expected_tf:
+            warnings.append("STRATEGY_TIMEFRAMES_IGNORED_WHEN_BLUEPRINT_ENABLED")
 
     return {
         "strategy_mode": "BLUEPRINT_PRIMARY" if blueprint_primary else "LEGACY_SIGNAL_LAYER",
         "blueprint_primary_enabled": blueprint_primary,
         "timeframes": {
-            "mtf_enabled": mtf_enabled,
-            "trend_tf": str(strategy_cfg.get("trend_tf", "H4")).upper(),
-            "confirm_tf": str(strategy_cfg.get("confirm_tf", "H1")).upper(),
+            "trend_tf": str(effective_tf.get("trend_tf", "H4")).upper(),
+            "confirm_tf": str(effective_tf.get("confirm_tf", "H1")).upper(),
             "confirm_tf_enabled": confirm_tf_enabled,
-            "entry_tf": str(strategy_cfg.get("entry_tf", "M15")).upper(),
+            "entry_tf": str(effective_tf.get("entry_tf", "M15")).upper(),
+            "source": str(effective_tf.get("source", "STRATEGY")),
         },
         "modules": {
             "blueprint_flags": blueprint_modules,
@@ -538,10 +564,10 @@ def render_config_contract_summary(contract: Dict[str, Any]) -> List[str]:
     w = c.get("warnings", []) if isinstance(c.get("warnings"), list) else []
     lines: List[str] = []
     lines.append(
-        "[CONFIG-CONTRACT] mode=%s mtf=%s trend=%s confirm=%s/%s entry=%s"
+        "[CONFIG-CONTRACT] mode=%s tf_source=%s trend=%s confirm=%s/%s entry=%s"
         % (
             str(c.get("strategy_mode", "UNKNOWN")),
-            str(bool(tf.get("mtf_enabled", False))).lower(),
+            str(tf.get("source", "UNKNOWN")),
             str(tf.get("trend_tf", "H4")),
             str(tf.get("confirm_tf", "H1")),
             str(bool(tf.get("confirm_tf_enabled", False))).lower(),

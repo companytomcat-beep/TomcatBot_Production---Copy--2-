@@ -72,8 +72,8 @@ TomcatBot_Production/
 │
 ├── config/              ← Trading configuration
 ├── core/                ← Orchestration & MT5
-├── signal_layers/       ← Signal generation
-├── ai_engine/           ← AI analysis
+├── signal_layers/       ← Legacy signal layer (retired)
+├── core/strategy_blueprint/ ← Active blueprint orchestration
 ├── analytic_layers/     ← Technical analysis
 ├── execution_layer/     ← Order execution
 ├── utils/               ← Shared utilities

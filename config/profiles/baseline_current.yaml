@@ -41,7 +41,6 @@ strategy:
   atr_window: 14
   swing_window: 5
   sell_signals_enabled: false
-  mtf_enabled: false
   trend_tf: H4
   confirm_tf: H1
   confirm_tf_enabled: false
@@ -54,7 +53,6 @@ strategy:
     ny:
     - 12
     - 21
-  score_threshold: 70
   signal_dedup_enabled: false
   signal_dedup_cooldown_bars: 12
   signal_dedup_atr_bucket_mult: 0.25
@@ -64,11 +62,6 @@ strategy:
   news_filter_fail_mode: ALLOW
   news_filter_window_minutes: 30
   backtest_disable_news_filter: true
-ai:
-  dxy_bias_enabled: false
-  dxy_bias_strength: 5.0
-  dxy_symbols_allowlist: []
-  dxy_bias: Neutral
 execution:
   partial_tp_pct: 0.5
   partial_rr: 2.0
@@ -102,4 +95,3 @@ secrets:
   TELEGRAM_GROUP_ID: ''
   TELEGRAM_CONF_THRESHOLD: ''
   MAX_LOT_CAP: ''
-  MIN_AI_SCORE: ''

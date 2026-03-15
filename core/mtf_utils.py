@@ -96,20 +96,16 @@ def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int
     """
     req: Dict[str, int] = {"D1": 0, "H4": 0, "H1": 0, "M15": 0}
     tf_cfg = config_loader.resolve_timeframes(cfg)
-    mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
     trend_tf = _normalize_timeframe(tf_cfg.get("trend_tf"), "H4")
     confirm_tf = _normalize_timeframe(tf_cfg.get("confirm_tf"), "H1")
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
     entry_tf = _normalize_timeframe(tf_cfg.get("entry_tf"), "M15")
     bars_required = compute_required_mtf_bar_counts(cfg)
 
-    if mtf_enabled:
-        req[trend_tf] = max(int(req.get(trend_tf, 0)), int(bars_required.get("trend", 0) or 0))
-        req[entry_tf] = max(int(req.get(entry_tf, 0)), int(bars_required.get("entry", 0) or 0))
-        if confirm_enabled:
-            req[confirm_tf] = max(int(req.get(confirm_tf, 0)), int(bars_required.get("confirm", 0) or 0))
-    else:
-        req[trend_tf] = max(int(req.get(trend_tf, 0)), int(bars_required.get("trend", 0) or 0))
+    req[trend_tf] = max(int(req.get(trend_tf, 0)), int(bars_required.get("trend", 0) or 0))
+    req[entry_tf] = max(int(req.get(entry_tf, 0)), int(bars_required.get("entry", 0) or 0))
+    if confirm_enabled:
+        req[confirm_tf] = max(int(req.get(confirm_tf, 0)), int(bars_required.get("confirm", 0) or 0))
 
     if isinstance(cfg, dict):
         bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg.get("strategy_blueprint", {}), dict) else {}
@@ -989,8 +985,8 @@ def _liquidity_context_confirms_signal(sig: Any, df_entry: Optional[pd.DataFrame
     return bool(result.get("ok", False))
 
 
-def filter_signals_by_trend(signals: List[Any], df_entry: Optional[pd.DataFrame], mtf_enabled: bool) -> List[Any]:
-    """Apply MTF trend-bias gate + entry-structure + liquidity-context confirmation.
+def filter_signals_by_trend(signals: List[Any], df_entry: Optional[pd.DataFrame]) -> List[Any]:
+    """Apply trend-bias gate + entry-structure + liquidity-context confirmation.
 
     - BUY allowed only when signal-aligned trend_state == BULLISH
     - SELL allowed only when signal-aligned trend_state == BEARISH
@@ -998,9 +994,6 @@ def filter_signals_by_trend(signals: List[Any], df_entry: Optional[pd.DataFrame]
     - If enabled, entry TF BOS/CHOCH confirmation must be present in recent bars.
     - If enabled, entry TF liquidity context (proximity + recent sweep) must confirm.
     """
-    if not mtf_enabled:
-        return list(signals or [])
-
     try:
         cfg = config_loader.config.load() or {}
     except Exception:
@@ -1108,9 +1101,8 @@ def load_symbol_mtf_data(
     *,
     preloaded_by_tf: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> Dict[str, Any]:
-    """Load per-symbol dataframes for legacy single-TF or MTF modes."""
+    """Load per-symbol dataframes for the effective multi-timeframe contract."""
     tf_cfg = config_loader.resolve_timeframes(cfg)
-    mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
     trend_tf = _normalize_timeframe(tf_cfg.get("trend_tf"), "H4")
     confirm_tf = _normalize_timeframe(tf_cfg.get("confirm_tf"), "H1")
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
@@ -1141,28 +1133,6 @@ def load_symbol_mtf_data(
             incremental=incremental_enabled,
         )
 
-    if not mtf_enabled:
-        df_primary = _load_or_preloaded(trend_tf, "trend")
-        if isinstance(df_primary, pd.DataFrame) and not df_primary.empty:
-            df_primary = df_primary.copy()
-            df_primary["trend_state"] = "NEUTRAL"
-            df_primary["trend_time"] = pd.NaT
-            df_primary["entry_structure_state"] = "NEUTRAL"
-            df_primary["entry_structure_event_type"] = "NONE"
-            df_primary["entry_structure_event_direction"] = "NEUTRAL"
-        return {
-            "mtf_enabled": False,
-            "trend_tf": trend_tf,
-            "confirm_tf": confirm_tf,
-            "confirm_tf_enabled": False,
-            "entry_tf": trend_tf,
-            "primary_tf": trend_tf,
-            "df_trend": df_primary,
-            "df_confirm": None,
-            "df_entry": df_primary,
-            "bars_required": bars_required,
-        }
-
     df_trend = _load_or_preloaded(trend_tf, "trend")
     df_entry = _load_or_preloaded(entry_tf, "entry")
     df_confirm = (
@@ -1181,7 +1151,6 @@ def load_symbol_mtf_data(
         )
 
     return {
-        "mtf_enabled": True,
         "trend_tf": trend_tf,
         "confirm_tf": confirm_tf,
         "confirm_tf_enabled": confirm_enabled,

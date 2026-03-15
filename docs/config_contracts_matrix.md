@@ -10,8 +10,8 @@
 | استراتژی اصلی | `strategy_blueprint.enabled` | اگر `true` باشد، مسیر اصلی سیگنال از بلوپرینت می‌آید. |
 | ماژول‌های بلوپرینت | `modules.*.enabled` | فقط وقتی اثر دارند که بلوپرینت فعال باشد. |
 | ناظرهای مستقل | `itee.enabled` / `avandra.enabled` / `ghost_sl.enabled` / `wall_hunter.enabled` | فقط وقتی بلوپرینت خاموش است به‌عنوان ناظر اجرا می‌شوند. |
-| چندتایم‌فریم | `strategy.mtf_enabled` | فعال‌سازی مسیر چندتایم‌فریم. |
-| تایید تایم میانی | `strategy.confirm_tf_enabled` | فقط وقتی `mtf_enabled=true` اثر دارد. |
+| قرارداد تایم‌فریم | `strategy.trend_tf` / `strategy.confirm_tf` / `strategy.entry_tf` | تعریف بازه‌های موثر روند، تایید و ورود. |
+| تایید تایم میانی | `strategy.confirm_tf_enabled` | روشن یا خاموش کردن بازه تایید میانی در قرارداد فعلی. |
 | فروش | `strategy.sell_signals_enabled` | فعال‌سازی سمت فروش؛ مستقل از MTF. |
 | جهت کلی | `strategy.direction_mode` | محدودکننده نهایی جهت (`BOTH/BUY_ONLY/SELL_ONLY/NONE`). |
 | امتیازدهی V2 | `strategy.scoring_v2_selection_enabled` | دروازه اصلی V2. |
@@ -28,22 +28,19 @@
 2. **بلوپرینت روشن + فلگ ناظر مستقل روشن**
 کد هشدار: `STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED`
 
-3. **MTF خاموش + تایید تایم میانی روشن**
-کد هشدار: `CONFIRM_TF_IGNORED_WHEN_MTF_DISABLED`
-
-4. **Production V2 روشن + Selection V2 خاموش**
+3. **Production V2 روشن + Selection V2 خاموش**
 کد هشدار: `SCORING_V2_PRODUCTION_IGNORED_WHEN_SELECTION_DISABLED`
 
-5. **Production V2 روشن + Shadow V2 روشن**
+4. **Production V2 روشن + Shadow V2 روشن**
 کد هشدار: `SCORING_V2_SHADOW_OVERRIDES_PRODUCTION_EXECUTION`
 
-6. **فیلتر خبر خاموش + Fail Mode روی BLOCK**
+5. **فیلتر خبر خاموش + Fail Mode روی BLOCK**
 کد هشدار: `NEWS_FAIL_MODE_IGNORED_WHEN_FILTER_DISABLED`
 
-7. **فروش روشن + جهت فقط خرید**
+6. **فروش روشن + جهت فقط خرید**
 کد هشدار: `SELL_ENABLED_BUT_DIRECTION_MODE_BUY_ONLY`
 
-8. **فروش خاموش + جهت فقط فروش**
+7. **فروش خاموش + جهت فقط فروش**
 کد هشدار: `SELL_ONLY_DIRECTION_WITH_SELL_DISABLED`
 
 ## خروجی لاگ شروع

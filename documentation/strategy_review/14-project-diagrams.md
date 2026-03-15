@@ -476,8 +476,6 @@ mindmap
       safe_rollback_protocol.md
       scan_fix_taskboard.md
       scoring_system_discovery_report.md
-      scoring_v2_design.md
-      scoring_v2_vs_legacy_report.md
       session_symbol_round3_report.md
       shadow_live_divergence.md
       single_variable_protocol.md

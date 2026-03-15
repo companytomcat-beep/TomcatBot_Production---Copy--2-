@@ -33,12 +33,10 @@ baseline_pack:
       lookback_days: 90
 
   backtest:
-    timeframe: H4
-    mtf_enabled: true
+    timeframe: M15
     trend_tf: H4
     confirm_tf: H1
     entry_tf: M15
     initial_balance: 10000
     dry_run_orders: true
     report_tag: BASELINE_PACK_STANDARD_V1
-

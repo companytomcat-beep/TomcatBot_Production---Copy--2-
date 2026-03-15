@@ -75,7 +75,6 @@ def test_setup_invalidation_reasons_minimal():
         atr_value=0.0010,
         max_move_atr_mult=1.5,
         trend_state="BEARISH",
-        mtf_enabled=True,
         enabled=True,
     )
     assert reason_trend == INVALIDATION_REASON_OPPOSITE_TREND
@@ -87,7 +86,59 @@ def test_setup_invalidation_reasons_minimal():
         atr_value=0.0010,
         max_move_atr_mult=1.5,
         trend_state="BULLISH",
-        mtf_enabled=True,
         enabled=True,
     )
     assert reason_move == INVALIDATION_REASON_MOVE_AWAY
+
+
+def test_signal_dedup_uses_signal_id_when_present():
+    state = {}
+    sig1 = _sig(symbol="USDJPY", direction="sell", entry=157.10, setup_type="BLUEPRINT", setup_level=157.10)
+    sig2 = _sig(symbol="USDJPY", direction="sell", entry=157.12, setup_type="BLUEPRINT", setup_level=157.12)
+    sig3 = _sig(symbol="USDJPY", direction="sell", entry=157.15, setup_type="BLUEPRINT", setup_level=157.15)
+    setattr(sig1, "signal_id", "bp-usdjpy-1-sell")
+    setattr(sig2, "signal_id", "bp-usdjpy-2-sell")
+    setattr(sig3, "signal_id", "bp-usdjpy-2-sell")
+
+    accepted1, blocked1 = apply_signal_dedup(
+        [sig1],
+        symbol="USDJPY",
+        entry_tf="M15",
+        current_bar_index=100,
+        atr_value=0.10,
+        state=state,
+        enabled=True,
+        cooldown_bars=12,
+        bucket_atr_mult=0.25,
+    )
+    assert len(accepted1) == 1
+    assert len(blocked1) == 0
+
+    accepted2, blocked2 = apply_signal_dedup(
+        [sig2],
+        symbol="USDJPY",
+        entry_tf="M15",
+        current_bar_index=101,
+        atr_value=0.10,
+        state=state,
+        enabled=True,
+        cooldown_bars=12,
+        bucket_atr_mult=0.25,
+    )
+    assert len(accepted2) == 1
+    assert len(blocked2) == 0
+
+    accepted3, blocked3 = apply_signal_dedup(
+        [sig3],
+        symbol="USDJPY",
+        entry_tf="M15",
+        current_bar_index=102,
+        atr_value=0.10,
+        state=state,
+        enabled=True,
+        cooldown_bars=12,
+        bucket_atr_mult=0.25,
+    )
+    assert len(accepted3) == 0
+    assert len(blocked3) == 1
+    assert blocked3[0]["reason"] == DEDUP_REASON_COOLDOWN

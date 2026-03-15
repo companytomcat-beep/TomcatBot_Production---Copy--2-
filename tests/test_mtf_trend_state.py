@@ -66,28 +66,6 @@ def test_attach_trend_state_no_lookahead():
     assert (aligned["trend_time"] <= aligned["time"]).all()
 
 
-def test_mtf_disabled_defaults_neutral_state():
-    cfg = {
-        "strategy": {
-            "mtf_enabled": False,
-            "trend_tf": "H4",
-            "confirm_tf": "H1",
-            "confirm_tf_enabled": True,
-            "entry_tf": "M15",
-        }
-    }
-    bundle = load_symbol_mtf_data(ROOT, "EURUSD", DummyEngine(), cfg)
-    assert bundle["mtf_enabled"] is False
-    assert "trend_state" in bundle["df_entry"].columns
-    assert (bundle["df_entry"]["trend_state"] == "NEUTRAL").all()
-    assert "entry_structure_state" in bundle["df_entry"].columns
-    assert "entry_structure_event_type" in bundle["df_entry"].columns
-    assert "entry_structure_event_direction" in bundle["df_entry"].columns
-    assert (bundle["df_entry"]["entry_structure_state"] == "NEUTRAL").all()
-    assert (bundle["df_entry"]["entry_structure_event_type"] == "NONE").all()
-    assert (bundle["df_entry"]["entry_structure_event_direction"] == "NEUTRAL").all()
-
-
 def test_filter_signals_by_trend_uses_signal_aligned_state():
     df_entry = pd.DataFrame(
         {
@@ -115,7 +93,7 @@ def test_filter_signals_by_trend_uses_signal_aligned_state():
                 "liquidity_context_enabled": False,
             }
         }
-        out = filter_signals_by_trend(signals, df_entry, mtf_enabled=True)
+        out = filter_signals_by_trend(signals, df_entry)
     finally:
         config_loader.config._loaded = old_loaded
         config_loader.config._data = old_data
@@ -251,7 +229,7 @@ def test_entry_structure_confirmation_gate_blocks_unconfirmed_signals():
                 "liquidity_context_enabled": False,
             }
         }
-        out = filter_signals_by_trend(signals, df_entry, mtf_enabled=True)
+        out = filter_signals_by_trend(signals, df_entry)
     finally:
         config_loader.config._loaded = old_loaded
         config_loader.config._data = old_data
@@ -305,7 +283,7 @@ def test_liquidity_context_blocks_midrange_entry():
                 "liquidity_require_equal_level": True,
             }
         }
-        out = filter_signals_by_trend(sigs, df_entry, mtf_enabled=True)
+        out = filter_signals_by_trend(sigs, df_entry)
     finally:
         config_loader.config._loaded = old_loaded
         config_loader.config._data = old_data
@@ -361,7 +339,7 @@ def test_liquidity_context_allows_near_recent_sweep():
                 "liquidity_eq_atr_multiplier": 0.5,
             }
         }
-        out = filter_signals_by_trend(sigs, df_entry, mtf_enabled=True)
+        out = filter_signals_by_trend(sigs, df_entry)
     finally:
         config_loader.config._loaded = old_loaded
         config_loader.config._data = old_data
@@ -436,8 +414,8 @@ def test_liquidity_context_incremental_stability_on_overlap():
                 "liquidity_eq_atr_multiplier": 0.5,
             }
         }
-        out_a = filter_signals_by_trend([sig], base_df, mtf_enabled=True)
-        out_b = filter_signals_by_trend([sig], extended_df, mtf_enabled=True)
+        out_a = filter_signals_by_trend([sig], base_df)
+        out_b = filter_signals_by_trend([sig], extended_df)
     finally:
         config_loader.config._loaded = old_loaded
         config_loader.config._data = old_data

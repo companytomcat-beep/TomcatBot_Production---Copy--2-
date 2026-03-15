@@ -31,4 +31,3 @@ dashboard_alerts:
       severity: medium
       runbook: docs/runbooks/OOS_PF_LOW.md
       message: "کیفیت خارج از نمونه ضعیف است."
-

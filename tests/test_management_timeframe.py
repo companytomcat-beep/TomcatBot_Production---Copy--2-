@@ -1,10 +1,9 @@
 import main as main_mod
 
 
-def test_management_timeframe_follows_entry_tf_when_mtf_enabled():
+def test_management_timeframe_follows_entry_tf():
     cfg = {
         "strategy": {
-            "mtf_enabled": True,
             "trend_tf": "H4",
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
@@ -14,12 +13,14 @@ def test_management_timeframe_follows_entry_tf_when_mtf_enabled():
     assert main_mod._resolve_management_timeframe(cfg) == "M15"
 
 
-def test_management_timeframe_legacy_single_tf_uses_trend_tf():
+def test_management_timeframe_uses_blueprint_effective_entry_tf():
     cfg = {
         "strategy": {
-            "mtf_enabled": False,
-            "trend_tf": "H4",
-            "entry_tf": "M15",
-        }
+            "trend_tf": "D1",
+            "confirm_tf": "H4",
+            "confirm_tf_enabled": False,
+            "entry_tf": "H1",
+        },
+        "strategy_blueprint": {"enabled": True},
     }
-    assert main_mod._resolve_management_timeframe(cfg) == "H4"
+    assert main_mod._resolve_management_timeframe(cfg) == "M15"

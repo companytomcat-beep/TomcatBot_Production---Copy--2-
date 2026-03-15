@@ -338,6 +338,16 @@ def _coerce_positive_float(value: Any, default: float = 0.0) -> float:
         return float(default)
 
 
+def _coerce_non_negative_float(value: Any) -> Optional[float]:
+    try:
+        v = float(value)
+        if not math.isfinite(v) or v < 0:
+            return None
+        return float(v)
+    except Exception:
+        return None
+
+
 def _normalize_symbol_cost_map(raw: Any) -> Dict[str, float]:
     if not isinstance(raw, dict):
         return {}
@@ -354,6 +364,66 @@ def _normalize_symbol_cost_map(raw: Any) -> Dict[str, float]:
         except Exception:
             continue
     return out
+
+
+def _resolve_backtest_spread_inputs(
+    *,
+    symbol: str,
+    symbol_meta: Optional[Dict[str, Any]],
+    spread_points_default: float = 0.0,
+    spread_points_by_symbol: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    info = symbol_meta if isinstance(symbol_meta, dict) else {}
+    sym_u = str(symbol or "").strip().upper()
+    point = _coerce_non_negative_float(info.get("point"))
+    tick_size = _coerce_non_negative_float(info.get("tick_size"))
+    unit = point if point is not None and point > 0 else tick_size
+    cfg_map = spread_points_by_symbol if isinstance(spread_points_by_symbol, dict) else {}
+
+    if sym_u and sym_u in cfg_map:
+        points = _coerce_non_negative_float(cfg_map.get(sym_u))
+        if points is not None:
+            spread_price = float(points * unit) if unit is not None and unit > 0 else None
+            return {
+                "spread_price": spread_price,
+                "spread_points": float(points),
+                "spread_source": "backtest_symbol_override",
+            }
+
+    default_points = _coerce_non_negative_float(spread_points_default)
+    if default_points is not None and default_points > 0:
+        spread_price = float(default_points * unit) if unit is not None and unit > 0 else None
+        return {
+            "spread_price": spread_price,
+            "spread_points": float(default_points),
+            "spread_source": "backtest_default",
+        }
+
+    spread_source = str(info.get("spread_source") or "").strip().lower()
+    if spread_source == "live_snapshot":
+        return {
+            "spread_price": None,
+            "spread_points": None,
+            "spread_source": "ignored_live_snapshot",
+        }
+
+    spread_price = _coerce_non_negative_float(info.get("spread_price"))
+    spread_points = _coerce_non_negative_float(info.get("spread_points"))
+    if spread_points is None and spread_price is not None:
+        spread_points = _coerce_non_negative_float(
+            spread_price_to_points(
+                spread_price,
+                point=point,
+                tick_size=tick_size,
+            )
+        )
+    if spread_price is None and spread_points is not None and unit is not None and unit > 0:
+        spread_price = float(spread_points * unit)
+    return {
+        "spread_price": spread_price,
+        "spread_points": spread_points,
+        "spread_source": spread_source or "symbol_info",
+    }
 
 
 def _build_guardian_position_from_open_position(pos: Dict[str, Any]) -> Dict[str, Any]:
@@ -460,36 +530,18 @@ class BacktestBroker:
     def gap_exit_take_profit_count(self) -> int:
         return int(self._gap_exit_counts.get("TP", 0))
 
+    def get_backtest_spread_inputs(self, symbol: str) -> Dict[str, Any]:
+        return _resolve_backtest_spread_inputs(
+            symbol=symbol,
+            symbol_meta=self.symbol_info.get(symbol, {}) or {},
+            spread_points_default=self._spread_points_default,
+            spread_points_by_symbol=self._spread_points_by_symbol,
+        )
+
     def _spread_price(self, symbol: str) -> float:
-        info = self.symbol_info.get(symbol, {}) or {}
-        sym_u = str(symbol or "").strip().upper()
-        if sym_u:
-            try:
-                if sym_u in self._spread_points_by_symbol:
-                    points = float(self._spread_points_by_symbol[sym_u])
-                    point = info.get("point")
-                    if point is not None and float(point) > 0 and points >= 0:
-                        return float(points) * float(point)
-                if self._spread_points_default > 0:
-                    point = info.get("point")
-                    if point is not None and float(point) > 0:
-                        return float(self._spread_points_default) * float(point)
-            except Exception:
-                pass
-        try:
-            spread_price = info.get("spread_price")
-            if spread_price is not None and math.isfinite(float(spread_price)) and float(spread_price) >= 0:
-                return float(spread_price)
-        except Exception:
-            pass
-        try:
-            spread_points = info.get("spread_points")
-            point = info.get("point")
-            if spread_points is not None and point is not None:
-                return max(0.0, float(spread_points) * float(point))
-        except Exception:
-            pass
-        return 0.0
+        spread_meta = self.get_backtest_spread_inputs(symbol)
+        spread_price = spread_meta.get("spread_price")
+        return float(spread_price) if spread_price is not None else 0.0
 
     def _half_spread(self, symbol: str) -> float:
         return float(self._spread_price(symbol)) * 0.5
@@ -1281,6 +1333,87 @@ def _safe_run_id(raw: Any) -> str:
     return cleaned[:96]
 
 
+def _parse_utc_range_input(raw: Any, *, field_name: str, end_of_day_for_date: bool) -> datetime:
+    txt = str(raw or "").strip()
+    if not txt:
+        raise ValueError(f"Missing {field_name}")
+    date_only = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", txt))
+    try:
+        if date_only:
+            base = datetime.strptime(txt, "%Y-%m-%d")
+            if end_of_day_for_date:
+                base = base.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return base.replace(tzinfo=timezone.utc)
+        parsed = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"Invalid {field_name}: {txt}") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    else:
+        parsed = parsed.astimezone(timezone.utc)
+    return parsed
+
+
+def _resolve_requested_backtest_range(args: argparse.Namespace) -> Dict[str, Any]:
+    start_raw = str(getattr(args, "start", "") or "").strip()
+    end_raw = str(getattr(args, "end", "") or "").strip()
+    label_raw = str(getattr(args, "label", "") or "").strip()
+    window_id_raw = str(getattr(args, "window_id", "") or "").strip()
+    exact_requested = bool(start_raw or end_raw)
+    if exact_requested:
+        if not start_raw or not end_raw:
+            raise ValueError("Both --start and --end are required when using exact date range.")
+        start_utc = _parse_utc_range_input(start_raw, field_name="--start", end_of_day_for_date=False)
+        end_utc = _parse_utc_range_input(end_raw, field_name="--end", end_of_day_for_date=True)
+        if start_utc > end_utc:
+            raise ValueError("--start must be earlier than or equal to --end.")
+        inclusive_days = max(1, int((end_utc.date() - start_utc.date()).days) + 1)
+        return {
+            "start_utc": start_utc,
+            "end_utc": end_utc,
+            "days_effective": inclusive_days,
+            "range_unit": "day",
+            "range_value": inclusive_days,
+            "range_source": "exact",
+            "window_id": _safe_run_id(window_id_raw or label_raw),
+            "window_label": label_raw,
+        }
+
+    end_utc = datetime.now(timezone.utc)
+    days_arg = getattr(args, "days", None)
+    days_effective: Optional[int] = None
+    try:
+        if days_arg is not None and str(days_arg).strip() != "":
+            days_effective = max(1, int(days_arg))
+    except Exception:
+        days_effective = None
+    if days_effective is not None:
+        start_utc = end_utc - timedelta(days=int(days_effective))
+        return {
+            "start_utc": start_utc,
+            "end_utc": end_utc,
+            "days_effective": int(days_effective),
+            "range_unit": "day",
+            "range_value": int(days_effective),
+            "range_source": "relative_days",
+            "window_id": _safe_run_id(window_id_raw or label_raw),
+            "window_label": label_raw,
+        }
+
+    months_effective = max(1, int(getattr(args, "months", 1) or 1))
+    start_utc = end_utc - timedelta(days=int(months_effective * 30))
+    return {
+        "start_utc": start_utc,
+        "end_utc": end_utc,
+        "days_effective": None,
+        "range_unit": "month",
+        "range_value": int(months_effective),
+        "range_source": "relative_months",
+        "window_id": _safe_run_id(window_id_raw or label_raw),
+        "window_label": label_raw,
+    }
+
+
 def _position_unrealized_r_at_price(pos: Dict[str, Any], current_price: float) -> Optional[float]:
     try:
         entry = float(pos.get("entry_price"))
@@ -1424,6 +1557,7 @@ def _fetch_symbol_info(symbol: str) -> Dict[str, Any]:
             "freeze_level_points": None,
             "stops_level_price": None,
             "freeze_level_price": None,
+            "spread_source": "missing",
         }
     contract = getattr(info, "trade_contract_size", None) or getattr(info, "contract_size", None)
     point = getattr(info, "point", None)
@@ -1465,6 +1599,7 @@ def _fetch_symbol_info(symbol: str) -> Dict[str, Any]:
         "freeze_level_points": float(freeze_level_points) if freeze_level_points is not None else None,
         "stops_level_price": float(stops_level_price) if stops_level_price is not None else None,
         "freeze_level_price": float(freeze_level_price) if freeze_level_price is not None else None,
+        "spread_source": "live_snapshot",
     }
 
 
@@ -1561,16 +1696,15 @@ def _build_symbol_frames(
     Dict[str, Dict[str, pd.DataFrame]],
     Dict[str, int],
 ]:
-    """Fetch symbol data for legacy single-TF mode or MTF mode.
+    """Fetch symbol data for the effective multi-timeframe contract.
 
     Returns:
-      - symbol_frames: {symbol: {"df_entry","df_trend","df_confirm","entry_tf","trend_tf","confirm_tf","mtf_enabled"}}
+      - symbol_frames: {symbol: {"df_entry","df_trend","df_confirm","entry_tf","trend_tf","confirm_tf"}}
       - symbol_info: per-symbol broker metadata
       - primary_timeframe: timeframe used for entry processing/timeline
       - shared_tf_data: {timeframe: {symbol: dataframe}}
       - unified_tf_requirements: resolved bars requested per timeframe
     """
-    mtf_enabled = bool(tf_cfg.get("mtf_enabled", False))
     trend_tf = str(tf_cfg.get("trend_tf") or "H4").upper()
     confirm_tf = str(tf_cfg.get("confirm_tf") or "H1").upper()
     confirm_enabled = bool(tf_cfg.get("confirm_tf_enabled", False))
@@ -1582,8 +1716,13 @@ def _build_symbol_frames(
     merged_info: Dict[str, Dict[str, Any]] = {}
     unique_timeframes: List[str] = list(dict.fromkeys([str(tf).upper() for tf in unified_tf_requirements.keys()]))
     if not unique_timeframes:
-        unique_timeframes = [trend_tf]
-        unified_tf_requirements = {trend_tf: int(bars_required.get("trend", 0) or 0)}
+        unique_timeframes = list(dict.fromkeys([trend_tf, entry_tf] + ([confirm_tf] if confirm_enabled else [])))
+        unified_tf_requirements = {
+            trend_tf: int(bars_required.get("trend", 0) or 0),
+            entry_tf: int(bars_required.get("entry", 0) or 0),
+        }
+        if confirm_enabled:
+            unified_tf_requirements[confirm_tf] = int(bars_required.get("confirm", 0) or 0)
 
     for tf in unique_timeframes:
         required_for_tf = int(unified_tf_requirements.get(tf, 0) or 0)
@@ -1599,25 +1738,6 @@ def _build_symbol_frames(
         for symbol, info in sym_info.items():
             if symbol not in merged_info:
                 merged_info[symbol] = info
-
-    if not mtf_enabled:
-        symbol_frames: Dict[str, Dict[str, Any]] = {}
-        for symbol in symbols:
-            df = tf_data.get(trend_tf, {}).get(symbol)
-            if df is None or df.empty:
-                continue
-            symbol_frames[symbol] = {
-                "mtf_enabled": False,
-                "trend_tf": trend_tf,
-                "confirm_tf": confirm_tf,
-                "confirm_tf_enabled": False,
-                "entry_tf": trend_tf,
-                "df_trend": df,
-                "df_confirm": None,
-                "df_entry": df,
-                "bars_required": bars_required,
-            }
-        return symbol_frames, merged_info, trend_tf, tf_data, unified_tf_requirements
 
     symbol_frames = {}
     for symbol in symbols:
@@ -1639,7 +1759,6 @@ def _build_symbol_frames(
             confirm_tf_enabled=confirm_enabled,
         )
         symbol_frames[symbol] = {
-            "mtf_enabled": True,
             "trend_tf": trend_tf,
             "confirm_tf": confirm_tf,
             "confirm_tf_enabled": confirm_enabled,
@@ -2213,12 +2332,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
     cfg_path = os.path.abspath(os.path.expanduser(cfg_path_raw)) if cfg_path_raw else None
     cfg = config_loader.config.load(cfg_path) or {}
     tf_cfg = config_loader.resolve_timeframes(cfg)
-    if not bool(tf_cfg.get("mtf_enabled", False)):
-        if not args.timeframe:
-            args.timeframe = str(tf_cfg.get("trend_tf") or "H4")
-        args.timeframe = str(args.timeframe).upper()
-    else:
-        args.timeframe = str(tf_cfg.get("entry_tf") or "M15").upper()
+    args.timeframe = str(tf_cfg.get("entry_tf") or "M15").upper()
 
     symbols = args.symbols.split(",") if args.symbols else list(cfg.get("symbols", []))
     symbols = [s.strip().upper() for s in symbols if str(s).strip()]
@@ -2234,23 +2348,15 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         account = mt5.account_info()
         account_balance = float(getattr(account, "balance", 0.0)) if account is not None else 0.0
 
-        end_utc = datetime.now(timezone.utc)
-        days_arg = getattr(args, "days", None)
-        days_effective: Optional[int] = None
-        try:
-            if days_arg is not None and str(days_arg).strip() != "":
-                days_effective = max(1, int(days_arg))
-        except Exception:
-            days_effective = None
-        if days_effective is not None:
-            start_utc = end_utc - timedelta(days=int(days_effective))
-            range_unit_effective = "day"
-            range_value_effective = int(days_effective)
-        else:
-            months_effective = max(1, int(getattr(args, "months", 1) or 1))
-            start_utc = end_utc - timedelta(days=int(months_effective * 30))
-            range_unit_effective = "month"
-            range_value_effective = int(months_effective)
+        range_info = _resolve_requested_backtest_range(args)
+        start_utc = range_info["start_utc"]
+        end_utc = range_info["end_utc"]
+        days_effective = range_info["days_effective"]
+        range_unit_effective = str(range_info["range_unit"])
+        range_value_effective = int(range_info["range_value"])
+        range_source_effective = str(range_info["range_source"])
+        window_id_effective = str(range_info.get("window_id") or "")
+        window_label_effective = str(range_info.get("window_label") or "")
         run_id = _safe_run_id(getattr(args, "run_id", ""))
         if not run_id:
             run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -2313,9 +2419,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         )
 
         fetch_tf_cfg = dict(tf_cfg)
-        if not bool(fetch_tf_cfg.get("mtf_enabled", False)):
-            fetch_tf_cfg["trend_tf"] = args.timeframe
-        mtf_enabled = bool(fetch_tf_cfg.get("mtf_enabled", False))
         report_progress(8.0, "fetch", "Fetching historical candles")
         build_frames_out = _build_symbol_frames(
             symbols=symbols,
@@ -2848,13 +2951,12 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     inv_reason = get_setup_invalidation_reason(
                         direction=side,
                         setup_entry=float(order.signal_entry),
-                        current_price=float(open_price),
-                        atr_value=float(atr_for_setup_invalidation),
-                        max_move_atr_mult=float(setup_invalidation_move_atr_mult_symbol),
-                        trend_state=trend_state_now,
-                        mtf_enabled=bool(mtf_enabled),
-                        enabled=bool(setup_invalidation_enabled_symbol and setup_invalidation_apply_market_symbol),
-                    )
+                    current_price=float(open_price),
+                    atr_value=float(atr_for_setup_invalidation),
+                    max_move_atr_mult=float(setup_invalidation_move_atr_mult_symbol),
+                    trend_state=trend_state_now,
+                    enabled=bool(setup_invalidation_enabled_symbol and setup_invalidation_apply_market_symbol),
+                )
                     if inv_reason:
                         runtime_stats["setups_invalidated_count"] += 1
                         inv_hist = runtime_stats.get("invalidation_reasons", {})
@@ -2894,6 +2996,23 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         dup_sym = runtime_stats.get("orders_skipped_duplicate_open_by_symbol", {})
                         dup_sym[str(symbol)] = int(dup_sym.get(str(symbol), 0) or 0) + 1
                         runtime_stats["orders_skipped_duplicate_open_by_symbol"] = dup_sym
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "ORDER_BLOCK",
+                                "event_type": "ORDER_BLOCK",
+                                "reason": "OPEN_POSITION_SAME_SIDE_LIMIT",
+                                "direction": side,
+                                "detail": json.dumps(
+                                    {
+                                        "open_same_side_count": int(open_same_side_count),
+                                        "limit": int(max_same_symbol_side_positions),
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        )
                         continue
                     if open_same_side_count > 0 and int(max_same_symbol_side_positions) > 1:
                         if bool(scale_in_require_existing_profit):
@@ -2998,14 +3117,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         cfg_min_stop_price = None
                     broker_stop_price = sym_meta.get("stops_level_price")
                     freeze_level_price = sym_meta.get("freeze_level_price")
-                    spread_price = sym_meta.get("spread_price")
-                    spread_points = sym_meta.get("spread_points")
-                    if spread_points is None:
-                        spread_points = spread_price_to_points(
-                            spread_price,
-                            point=point,
-                            tick_size=tick_size,
-                        )
+                    spread_meta = broker.get_backtest_spread_inputs(symbol)
+                    spread_price = spread_meta.get("spread_price")
+                    spread_points = spread_meta.get("spread_points")
                     max_spread_points_cfg = resolve_max_spread_points(
                         symbol,
                         risk_cfg_symbol,
@@ -3690,6 +3804,23 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
                         by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
                         runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "SIGNAL_BLOCK",
+                                "event_type": "SIGNAL_BLOCK",
+                                "reason": "OPEN_POSITION_SAME_SIDE_LIMIT",
+                                "direction": side,
+                                "detail": json.dumps(
+                                    {
+                                        "open_same_side_count": int(open_same_side_count),
+                                        "limit": int(max_same_symbol_side_positions),
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        )
                         continue
                     if open_same_side_count > 0 and int(max_same_symbol_side_positions) > 1:
                         if bool(scale_in_require_existing_profit):
@@ -3705,11 +3836,30 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 reason_hist["OPEN_POSITION_SCALEIN_NOT_IN_PROFIT"] = int(
                                     reason_hist.get("OPEN_POSITION_SCALEIN_NOT_IN_PROFIT", 0)
                                 ) + 1
-                                runtime_stats["duplicate_signal_block_reasons"] = reason_hist
-                                by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
-                                by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
-                                runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
-                                continue
+                            runtime_stats["duplicate_signal_block_reasons"] = reason_hist
+                            by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
+                            by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
+                            runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "SIGNAL_BLOCK",
+                                    "event_type": "SIGNAL_BLOCK",
+                                    "reason": "OPEN_POSITION_SCALEIN_NOT_IN_PROFIT",
+                                    "direction": side,
+                                    "detail": json.dumps(
+                                        {
+                                            "best_unrealized_r": float(best_unrealized_r)
+                                            if best_unrealized_r is not None
+                                            else None,
+                                            "required_unrealized_r": float(scale_in_min_unrealized_r),
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                }
+                            )
+                            continue
                         sig_confidence = float(getattr(sig, "confidence_score", 0.0) or 0.0)
                         if sig_confidence < float(scale_in_min_confidence):
                             runtime_stats["duplicate_signal_blocks"] += 1
@@ -3721,6 +3871,23 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
                             by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
                             runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "SIGNAL_BLOCK",
+                                    "event_type": "SIGNAL_BLOCK",
+                                    "reason": "OPEN_POSITION_SCALEIN_LOW_CONFIDENCE",
+                                    "direction": side,
+                                    "detail": json.dumps(
+                                        {
+                                            "signal_confidence": float(sig_confidence),
+                                            "min_confidence": float(scale_in_min_confidence),
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                }
+                            )
                             continue
                         latest_entry_bar_index: Optional[int] = None
                         for _p in open_same_side_positions:
@@ -3743,6 +3910,24 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
                             by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
                             runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "SIGNAL_BLOCK",
+                                    "event_type": "SIGNAL_BLOCK",
+                                    "reason": "OPEN_POSITION_SCALEIN_COOLDOWN",
+                                    "direction": side,
+                                    "detail": json.dumps(
+                                        {
+                                            "latest_entry_bar_index": int(latest_entry_bar_index),
+                                            "current_bar_index": int(idx),
+                                            "min_bars_since_last_entry": int(scale_in_min_bars_since_last_entry),
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                }
+                            )
                             continue
                     pending_same_side_count = sum(
                         1 for o in list(pending_orders) if str(o.symbol) == str(symbol) and str(o.side).upper() == str(side).upper()
@@ -3757,6 +3942,23 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
                         by_symbol[str(symbol)] = int(by_symbol.get(str(symbol), 0) or 0) + 1
                         runtime_stats["duplicate_signal_blocks_by_symbol"] = by_symbol
+                        broker.management_events.append(
+                            {
+                                "time": _to_iso(bar_time),
+                                "symbol": symbol,
+                                "event": "SIGNAL_BLOCK",
+                                "event_type": "SIGNAL_BLOCK",
+                                "reason": "PENDING_ORDER_SAME_SIDE_LIMIT",
+                                "direction": side,
+                                "detail": json.dumps(
+                                    {
+                                        "pending_same_side_count": int(pending_same_side_count),
+                                        "limit": int(max_pending_same_symbol_side_orders),
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        )
                         continue
                     signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_symbol)
                     pr_ok, pr_reason, pr_ctx = evaluate_portfolio_risk(
@@ -3826,6 +4028,26 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             rr_key = f"SCHEDULE_{str(rr_reason_sched)}"
                             rr_hist[rr_key] = int(rr_hist.get(rr_key, 0)) + 1
                             runtime_stats["rr_quality_reasons"] = rr_hist
+                            broker.management_events.append(
+                                {
+                                    "time": _to_iso(bar_time),
+                                    "symbol": symbol,
+                                    "event": "RR_QUALITY_BLOCK",
+                                    "event_type": "RR_QUALITY_BLOCK",
+                                    "reason": rr_key,
+                                    "direction": side,
+                                    "detail": json.dumps(
+                                        {
+                                            "rr_ratio": float(rr_now_sched or 0.0),
+                                            "rr_floor": float(min_rr_quality_floor_symbol),
+                                            "signal_entry": float(sig_entry),
+                                            "signal_sl": float(sig_sl),
+                                            "signal_tp": float(sig_tp),
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                }
+                            )
                             if signal_log_enabled:
                                 emit_signal_event(
                                     logging.getLogger(__name__),
@@ -3962,20 +4184,20 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "days": int(days_effective) if days_effective is not None else None,
             "range_unit": str(range_unit_effective),
             "range_value": int(range_value_effective),
+            "range_source": str(range_source_effective),
             "timeframe": primary_timeframe,
-            "mtf_enabled": bool(mtf_enabled),
             "trend_tf": str(fetch_tf_cfg.get("trend_tf") or primary_timeframe).upper(),
             "confirm_tf": str(fetch_tf_cfg.get("confirm_tf") or "H1").upper(),
             "confirm_tf_enabled": bool(fetch_tf_cfg.get("confirm_tf_enabled", False)),
-            "entry_tf": str(
-                (fetch_tf_cfg.get("entry_tf") if bool(mtf_enabled) else primary_timeframe) or primary_timeframe
-            ).upper(),
+            "entry_tf": str(fetch_tf_cfg.get("entry_tf") or primary_timeframe).upper(),
             "news_filter_enabled_effective": bool((cfg.get("strategy", {}) if isinstance(cfg, dict) else {}).get("news_filter_enabled", True)),
             "backtest_disable_news_filter": bool((cfg.get("strategy", {}) if isinstance(cfg, dict) else {}).get("backtest_disable_news_filter", True)),
             "symbols_requested": symbols,
             "symbols_with_data": list(symbol_frames.keys()),
             "start_utc": start_utc.isoformat(),
             "end_utc": end_utc.isoformat(),
+            "window_id": window_id_effective or None,
+            "window_label": window_label_effective or None,
             "initial_balance": float(initial_balance),
             "final_balance": float(broker.balance),
             "open_positions_end": int(len(broker.open_positions)),
@@ -4183,6 +4405,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TomcatBot real-data MT5 backtest runner")
     parser.add_argument("--months", type=int, default=3, help="How many months of historical data to fetch (default: 3)")
     parser.add_argument("--days", type=int, default=None, help="Optional explicit day range; when set, overrides --months")
+    parser.add_argument("--start", type=str, default="", help="Exact UTC start date/date-time; overrides --days/--months when paired with --end")
+    parser.add_argument("--end", type=str, default="", help="Exact UTC end date/date-time; overrides --days/--months when paired with --start")
+    parser.add_argument("--window-id", type=str, default="", help="Stable identifier for the evaluated date window")
+    parser.add_argument("--label", type=str, default="", help="Human-readable label for the evaluated date window")
     parser.add_argument("--timeframe", type=str, default=None, choices=sorted(TIMEFRAME_MAP.keys()), help="Backtest timeframe")
     parser.add_argument("--symbols", type=str, default="", help="Comma-separated symbols override (default: config symbols)")
     parser.add_argument("--initial-balance", type=float, default=None, help="Optional initial balance override")

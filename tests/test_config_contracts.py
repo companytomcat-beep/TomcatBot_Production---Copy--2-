@@ -4,7 +4,6 @@ from core import config_loader
 def _base_cfg() -> dict:
     return {
         "strategy": {
-            "mtf_enabled": True,
             "confirm_tf_enabled": False,
             "trend_tf": "H4",
             "confirm_tf": "H1",
@@ -47,12 +46,10 @@ def test_standalone_flags_warn_when_blueprint_enabled() -> None:
     assert out["modules"]["effective_standalone_observers"]["itee"] is False
 
 
-def test_confirm_tf_warns_when_mtf_disabled() -> None:
+def test_timeframe_contract_omits_legacy_mtf_flag() -> None:
     cfg = _base_cfg()
-    cfg["strategy"]["mtf_enabled"] = False
-    cfg["strategy"]["confirm_tf_enabled"] = True
     out = config_loader.resolve_config_contracts(cfg)
-    assert "CONFIRM_TF_IGNORED_WHEN_MTF_DISABLED" in out["warnings"]
+    assert "mtf_enabled" not in out["timeframes"]
 
 
 def test_news_fail_mode_warning_when_filter_disabled() -> None:
@@ -61,6 +58,23 @@ def test_news_fail_mode_warning_when_filter_disabled() -> None:
     cfg["strategy"]["news_filter_fail_mode"] = "BLOCK"
     out = config_loader.resolve_config_contracts(cfg)
     assert "NEWS_FAIL_MODE_IGNORED_WHEN_FILTER_DISABLED" in out["warnings"]
+
+
+def test_blueprint_timeframes_override_legacy_strategy_timeframes() -> None:
+    cfg = _base_cfg()
+    cfg["strategy_blueprint"]["enabled"] = True
+    cfg["strategy"]["trend_tf"] = "D1"
+    cfg["strategy"]["confirm_tf"] = "H4"
+    cfg["strategy"]["confirm_tf_enabled"] = False
+    cfg["strategy"]["entry_tf"] = "H1"
+    out = config_loader.resolve_config_contracts(cfg)
+    assert "mtf_enabled" not in out["timeframes"]
+    assert out["timeframes"]["trend_tf"] == "H4"
+    assert out["timeframes"]["confirm_tf"] == "H1"
+    assert out["timeframes"]["confirm_tf_enabled"] is True
+    assert out["timeframes"]["entry_tf"] == "M15"
+    assert out["timeframes"]["source"] == "BLUEPRINT_FIXED"
+    assert "STRATEGY_TIMEFRAMES_IGNORED_WHEN_BLUEPRINT_ENABLED" in out["warnings"]
 
 
 def test_render_summary_lines_shape() -> None:

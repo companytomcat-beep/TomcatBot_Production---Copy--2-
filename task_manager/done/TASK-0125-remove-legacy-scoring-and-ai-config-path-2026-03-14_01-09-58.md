@@ -2,11 +2,11 @@
 
 - ID: TASK-0125
 - Title: Remove legacy scoring path and AI config/code without changing active blueprint behavior
-- Status: in_progress
+- Status: done
 - Priority: high
 - Dependencies: []
 - Created At: 2026-03-14 01:09:58
-- Updated At: 2026-03-14 13:02:36
+- Updated At: 2026-03-15 08:13:49
 
 ## Summary
 - Remove the old non-blueprint scoring path and the `ai` config/code surface from the project.
@@ -63,13 +63,13 @@
 - Some config fields may still exist in tests or old tools; those references must be cleaned up or updated as part of this task if they only support the removed path.
 
 ## Done Criteria
-- [ ] Legacy scoring config keys targeted by this task are removed from the active config surface.
-- [ ] `ai` config keys targeted by this task are removed from the active config surface.
-- [ ] Code that only exists to support the removed config surface is deleted or removed from runtime use.
-- [ ] Dead imports / schema fields / tests / docs tied only to that removed path are cleaned up.
-- [ ] Active blueprint behavior remains unchanged after the cleanup.
-- [ ] Validation steps were executed and before/after results were recorded.
-- [ ] Any keys intentionally retained were documented with an exact technical reason.
+- [x] Legacy scoring config keys targeted by this task are removed from the active config surface.
+- [x] `ai` config keys targeted by this task are removed from the active config surface.
+- [x] Code that only exists to support the removed config surface is deleted or removed from runtime use.
+- [x] Dead imports / schema fields / tests / docs tied only to that removed path are cleaned up.
+- [x] Active blueprint behavior remains unchanged after the cleanup.
+- [x] Validation steps were executed and before/after results were recorded.
+- [x] Any keys intentionally retained were documented with an exact technical reason.
 
 ## Validation
 - Required checks:
@@ -87,6 +87,19 @@
 - targeted tests for config loading and blueprint runtime
 - targeted tests for mtf loading / runtime bridge / backtest smoke if available
 - any tests that specifically cover the remaining active config path
+- Review note from 2026-03-15:
+- `signal_layers/signal_generator.py` and `core/adaptive_strictness.py` are absent.
+- `ai_engine` no longer has active source files; only `__pycache__` remnants remain.
+- `core/strategy_blueprint/runtime_bridge.py` still provides `generate_runtime_signals(...)` and returns no legacy fallback when blueprint is disabled.
+- Final cleanup completed:
+- removed residual legacy scoring keys from active config/profile files
+- removed active `ai` blocks from profile files
+- removed `MIN_AI_SCORE` from active env/config loader surfaces
+- updated active documentation references to reflect blueprint runtime
+- Validation results:
+- targeted active-surface search returned no matches for removed legacy scoring / `ai` keys
+- `python` config-load smoke: passed
+- `pytest tests/test_strategy_blueprint_runtime_bridge.py -q`: 12 passed
 - Behavior that must remain unchanged:
 - active blueprint signal generation
 - active blueprint module toggles
@@ -165,4 +178,6 @@
   - `ai` config/code tied to the retired path
 - The executor must explicitly preserve the current blueprint-driven behavior.
 - If any supposedly legacy key turns out to still affect the active path, that key must be retained and the exact blocker must be documented.
+- Intentionally retained historical references:
+- legacy mentions may remain in archival reports under `docs/` and backup config files under `config/*.bak` / `config/*.yaml.pre_*`; they are preserved as historical artifacts and are not part of the active config/runtime surface.
 

@@ -1,0 +1,49 @@
+baseline_pack:
+  name: us_iran_war_windows_v1
+  timezone: UTC
+  notes: >
+    Fixed-date evaluation pack for symbol-by-symbol war-window calibration.
+    All symbols must use the same UTC windows for reproducible comparisons.
+
+  anchor_event:
+    name: us_iran_war_start
+    start_utc: 2026-02-28T00:00:00Z
+    source_note: Shared project reference for the first shock day.
+
+  symbols:
+    - EURUSD
+    - GBPUSD
+    - USDJPY
+    - USDCHF
+    - USDCAD
+    - AUDUSD
+    - NZDUSD
+    - EURJPY
+    - GBPJPY
+    - AUDJPY
+    - XAUUSD
+    - XAGUSD
+    - BTCUSD
+    - ETHUSD
+    - US500
+
+  windows:
+    - id: PRE_WAR_2M
+      label: pre_war_2m
+      start: 2025-12-28
+      end: 2026-02-27
+      purpose: Stable baseline before the war shock.
+    - id: SHOCK_16D
+      label: war_shock_16d
+      start: 2026-02-28
+      end: 2026-03-15
+      purpose: First 16 UTC days from the war start anchor.
+
+  backtest:
+    timeframe: M15
+    trend_tf: H4
+    confirm_tf: H1
+    entry_tf: M15
+    initial_balance: 10000
+    dry_run_orders: true
+    report_tag: WAR_WINDOW_PACK_V1

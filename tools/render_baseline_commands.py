@@ -7,7 +7,7 @@ for manual or automated runs.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -24,6 +24,20 @@ def _load_yaml(path: Path) -> Dict[str, Any]:
 
 def _to_iso(d: datetime) -> str:
     return d.strftime("%Y-%m-%d")
+
+
+def _coerce_date(value: Any, *, field_name: str) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError(f"Missing {field_name}")
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+    except ValueError as exc:
+        raise ValueError(f"Invalid {field_name}: {raw}") from exc
 
 
 def _normalize_symbols(raw: Any) -> List[str]:
@@ -46,7 +60,7 @@ def render_commands(profile_path: Path, *, ref_date: datetime | None = None) -> 
     symbols = _normalize_symbols(node.get("symbols"))
     windows = node.get("windows", [])
     bt = node.get("backtest", {}) if isinstance(node.get("backtest"), dict) else {}
-    timeframe = str(bt.get("timeframe", "H4")).upper()
+    timeframe = str(bt.get("entry_tf") or bt.get("timeframe", "M15")).upper()
     initial_balance = float(bt.get("initial_balance", 10000))
 
     if not symbols:
@@ -60,19 +74,35 @@ def render_commands(profile_path: Path, *, ref_date: datetime | None = None) -> 
         if not isinstance(w, dict):
             continue
         lookback_days = int(w.get("lookback_days", 0) or 0)
-        label = str(w.get("label", "") or f"w{lookback_days}")
-        if lookback_days <= 0:
-            continue
-        start = now_utc - timedelta(days=lookback_days)
-        end = now_utc
+        label = str(w.get("label", "") or (f"w{lookback_days}" if lookback_days > 0 else "window"))
+        start_raw = w.get("start") or w.get("start_date") or w.get("start_utc")
+        end_raw = w.get("end") or w.get("end_date") or w.get("end_utc")
+        if start_raw is not None and end_raw is not None:
+            start = datetime.combine(
+                _coerce_date(start_raw, field_name=f"windows[{label}].start"),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
+            end = datetime.combine(
+                _coerce_date(end_raw, field_name=f"windows[{label}].end"),
+                datetime.min.time(),
+                tzinfo=timezone.utc,
+            )
+        else:
+            if lookback_days <= 0:
+                continue
+            start = now_utc - timedelta(days=lookback_days)
+            end = now_utc
+        window_id = str(w.get("id", "") or "").strip()
         cmd = (
             "python backtest/run_backtest.py "
             f"--symbols \"{','.join(symbols)}\" "
             f"--timeframe {timeframe} "
             f"--start {_to_iso(start)} "
             f"--end {_to_iso(end)} "
-            f"--initial-balance {initial_balance:.2f} "
-            f"--label {label}"
+            f"{f'--window-id {window_id} ' if window_id else ''}"
+            f"{f'--label {label} ' if label else ''}"
+            f"--initial-balance {initial_balance:.2f}"
         )
         commands.append(cmd)
     return commands
@@ -97,4 +127,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

@@ -12,7 +12,7 @@
 2. **دریافت داده (تک‌تایم/چند‌تایم)**
    - فایل: `core/mtf_utils.py`
    - تابع کلیدی: `load_symbol_mtf_data(...)`
-   - اگر `strategy.mtf_enabled=true`:
+  - قرارداد تایم‌فریم همیشه از `trend_tf` / `confirm_tf` / `entry_tf` خوانده می‌شود:
      - روند: `trend_tf`
      - تایید: `confirm_tf` (در صورت فعال بودن)
      - ورود: `entry_tf`
@@ -121,8 +121,10 @@
 ## 3) قابلیت سوییچ (ON/OFF) فیچرها
 
 ### 3.1) سوییچ‌های موجود قبلی (نمونه)
-- `strategy.mtf_enabled`
 - `strategy.confirm_tf_enabled`
+- `strategy.trend_tf`
+- `strategy.confirm_tf`
+- `strategy.entry_tf`
 - `strategy.sell_signals_enabled`
 - `strategy.signal_dedup_enabled`
 - `strategy.setup_invalidation_enabled`
@@ -182,4 +184,3 @@
   - کالیبراسیون سخت‌گیری
   - همسان‌سازی پروفایل اجرا بین حالت‌ها
   - پایش عددی لایه‌به‌لایه باشد.
-

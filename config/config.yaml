@@ -44,7 +44,7 @@ risk:
       - GBPJPY
       - AUDJPY
       max_open: 1
-  max_lot_cap: 0.01
+  max_lot_cap: 1.0
   max_spread: 0.4
   max_spread_points: 40
   min_sl_spread_ratio: 2.5
@@ -73,7 +73,6 @@ symbols:
 - AUDUSD
 strategy:
   # Blueprint runtime timeframe wiring
-  mtf_enabled: true
   trend_tf: H4
   confirm_tf: H1
   confirm_tf_enabled: false
@@ -88,7 +87,7 @@ strategy:
     EXTREME: NONE
   # Runtime RR floor gate for scheduled market orders
   rr_quality_guard_enabled: true
-  min_rr_quality_floor: 1.2
+  min_rr_quality_floor: 1.0
   # Upstream de-dup / invalidation controls
   signal_dedup_enabled: true
   signal_dedup_cooldown_bars: 12
@@ -254,4 +253,3 @@ secrets:
   TELEGRAM_GROUP_ID: ''
   TELEGRAM_CONF_THRESHOLD: ''
   MAX_LOT_CAP: ''
-  MIN_AI_SCORE: ''

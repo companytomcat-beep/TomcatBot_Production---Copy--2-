@@ -252,9 +252,7 @@ def _resolve_scan_timeframe(cfg: dict) -> str:
 def _resolve_management_timeframe(cfg: dict) -> str:
     try:
         tf_cfg = config_loader.resolve_timeframes(cfg)
-        if bool(tf_cfg.get("mtf_enabled", False)):
-            return str(tf_cfg.get("entry_tf") or "M15").upper()
-        return str(tf_cfg.get("trend_tf") or "H4").upper()
+        return str(tf_cfg.get("entry_tf") or "M15").upper()
     except Exception:
         record_exception(
             "main._resolve_management_timeframe",
@@ -770,7 +768,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             risk_percent_cfg = _resolve_risk_percent(cfg_local)
             max_open_trades = _resolve_max_open_trades(cfg_local)
             scan_tf = _resolve_scan_timeframe(cfg_local)
-            mtf_enabled = bool(config_loader.resolve_timeframes(cfg_local).get("mtf_enabled", False))
             strategy_cfg = cfg_local.get('strategy', {}) if isinstance(cfg_local, dict) else {}
             dedup_enabled = bool(strategy_cfg.get('signal_dedup_enabled', False))
             dedup_cooldown_bars = max(1, int(strategy_cfg.get('signal_dedup_cooldown_bars', 12)))
@@ -820,7 +817,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             risk_percent_cfg = 1.0
             max_open_trades = 5
             scan_tf = "H4"
-            mtf_enabled = False
             dedup_enabled = False
             dedup_cooldown_bars = 12
             dedup_bucket_atr_mult = 0.25
@@ -2603,7 +2599,14 @@ def main() -> None:
         try:
             tf_cfg = config_loader.resolve_timeframes(cfg)
             blueprint_enabled = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
-            logging.info('[INIT] Strategy=BLUEPRINT_ONLY enabled=%s mtf_enabled=%s', blueprint_enabled, bool(tf_cfg.get('mtf_enabled', False)))
+            logging.info(
+                '[INIT] Strategy=BLUEPRINT_ONLY enabled=%s trend=%s confirm=%s/%s entry=%s',
+                blueprint_enabled,
+                str(tf_cfg.get('trend_tf') or 'H4').upper(),
+                str(tf_cfg.get('confirm_tf') or 'H1').upper(),
+                bool(tf_cfg.get('confirm_tf_enabled', False)),
+                str(tf_cfg.get('entry_tf') or 'M15').upper(),
+            )
             try:
                 contract = config_loader.resolve_config_contracts(cfg if isinstance(cfg, dict) else {})
                 for line in config_loader.render_config_contract_summary(contract):

@@ -28,7 +28,6 @@ def _mk_df(rows: int, start: datetime, step_minutes: int) -> pd.DataFrame:
 def test_compute_unified_timeframe_requirements_respects_module_needs():
     cfg = {
         "strategy": {
-            "mtf_enabled": True,
             "trend_tf": "H4",
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
@@ -59,7 +58,6 @@ def test_load_symbol_mtf_data_uses_preloaded_frames_without_engine_fetch():
 
     cfg = {
         "strategy": {
-            "mtf_enabled": True,
             "trend_tf": "H4",
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
@@ -87,7 +85,7 @@ def test_load_symbol_mtf_data_uses_preloaded_frames_without_engine_fetch():
         cfg,
         preloaded_by_tf=preloaded,
     )
-    assert out["mtf_enabled"] is True
+    assert "mtf_enabled" not in out
     assert out["df_entry"] is not None and not out["df_entry"].empty
     assert out["df_trend"] is not None and not out["df_trend"].empty
     assert out["df_confirm"] is not None and not out["df_confirm"].empty
@@ -98,7 +96,6 @@ def test_load_symbol_mtf_data_uses_preloaded_frames_without_engine_fetch():
 def test_compute_unified_timeframe_requirements_respects_blueprint_module_toggles():
     cfg = {
         "strategy": {
-            "mtf_enabled": False,
             "trend_tf": "H4",
         },
         "strategy_blueprint": {"enabled": True},
