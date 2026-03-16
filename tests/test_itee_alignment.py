@@ -73,6 +73,28 @@ def test_weekend_boundary_gap_is_tolerated():
     assert len(out) == 2
 
 
+def test_h4_christmas_closure_gap_is_tolerated():
+    dec24 = int(datetime(2025, 12, 24, 16, 0, tzinfo=timezone.utc).timestamp())
+    dec26 = int(datetime(2025, 12, 26, 0, 0, tzinfo=timezone.utc).timestamp())
+    rows = [
+        Candle(timestamp=dec24, open=1.0, high=1.1, low=0.9, close=1.0, volume=100.0),
+        Candle(timestamp=dec26, open=1.02, high=1.12, low=0.92, close=1.01, volume=110.0),
+    ]
+    out = normalize_timeframe(rows, "H4", min_candles=2, exclude_last_candle=False, analysis_window=10)
+    assert len(out) == 2
+
+
+def test_h4_new_year_closure_gap_is_tolerated():
+    dec31 = int(datetime(2025, 12, 31, 20, 0, tzinfo=timezone.utc).timestamp())
+    jan2 = int(datetime(2026, 1, 2, 0, 0, tzinfo=timezone.utc).timestamp())
+    rows = [
+        Candle(timestamp=dec31, open=1.0, high=1.1, low=0.9, close=1.0, volume=100.0),
+        Candle(timestamp=jan2, open=1.02, high=1.12, low=0.92, close=1.01, volume=110.0),
+    ]
+    out = normalize_timeframe(rows, "H4", min_candles=2, exclude_last_candle=False, analysis_window=10)
+    assert len(out) == 2
+
+
 def test_topdown_mapping_counts():
     start = 1700006400
     d1 = _series(start, "D1", 5)
@@ -104,5 +126,26 @@ def test_topdown_mapping_tolerates_weekend_bucket_missing():
     ]
     h4 = _series(start, "H4", 6)
     h1 = _series(start, "H1", 24)
+    mapping = build_topdown_mapping(d1, h4, h1)
+    assert mapping
+
+
+def test_topdown_mapping_tolerates_year_end_bucket_missing():
+    start = int(datetime(2025, 12, 24, 0, 0, tzinfo=timezone.utc).timestamp())
+    d1 = [
+        Candle(timestamp=start, open=1.0, high=1.1, low=0.9, close=1.0, volume=100.0),
+        Candle(timestamp=int(datetime(2025, 12, 25, 0, 0, tzinfo=timezone.utc).timestamp()), open=1.01, high=1.11, low=0.91, close=1.02, volume=120.0),
+    ]
+    h4_full = _series(start, "H4", 8)
+    h4 = [c for c in h4_full if int(c.timestamp) not in {int(datetime(2025, 12, 24, 20, 0, tzinfo=timezone.utc).timestamp()), int(datetime(2025, 12, 25, 0, 0, tzinfo=timezone.utc).timestamp())}]
+    h1_full = _series(start, "H1", 48)
+    blocked_hours = {
+        int(datetime(2025, 12, 24, 20, 0, tzinfo=timezone.utc).timestamp()),
+        int(datetime(2025, 12, 24, 21, 0, tzinfo=timezone.utc).timestamp()),
+        int(datetime(2025, 12, 24, 22, 0, tzinfo=timezone.utc).timestamp()),
+        int(datetime(2025, 12, 24, 23, 0, tzinfo=timezone.utc).timestamp()),
+        int(datetime(2025, 12, 25, 0, 0, tzinfo=timezone.utc).timestamp()),
+    }
+    h1 = [c for c in h1_full if int(c.timestamp) not in blocked_hours]
     mapping = build_topdown_mapping(d1, h4, h1)
     assert mapping

@@ -93,6 +93,40 @@ def test_validation_allows_h1_weekly_market_reopen_gap():
     validate_data_bundle(bundle, analysis_window_bars=3)
 
 
+def test_validation_allows_h4_christmas_closure_gap():
+    dec24 = int(datetime(2025, 12, 24, 16, 0, tzinfo=timezone.utc).timestamp())
+    dec26 = int(datetime(2025, 12, 26, 0, 0, tzinfo=timezone.utc).timestamp())
+    dec26_later = int(datetime(2025, 12, 26, 4, 0, tzinfo=timezone.utc).timestamp())
+    seq = [
+        Candle(ts_utc=dec24, open=157.0, high=157.2, low=156.8, close=157.1, volume=100),
+        Candle(ts_utc=dec26, open=157.1, high=157.3, low=156.9, close=157.2, volume=120),
+        Candle(ts_utc=dec26_later, open=157.2, high=157.4, low=157.0, close=157.25, volume=130),
+    ]
+    bundle = DataBundle(
+        asset="USDJPY",
+        timeframes={"H4": seq},
+        meta=DataBundleMeta(tick_size=0.001, exclude_last_unclosed=False),
+    )
+    validate_data_bundle(bundle, analysis_window_bars=3)
+
+
+def test_validation_allows_h4_new_year_closure_gap():
+    dec31 = int(datetime(2025, 12, 31, 20, 0, tzinfo=timezone.utc).timestamp())
+    jan2 = int(datetime(2026, 1, 2, 0, 0, tzinfo=timezone.utc).timestamp())
+    jan2_later = int(datetime(2026, 1, 2, 4, 0, tzinfo=timezone.utc).timestamp())
+    seq = [
+        Candle(ts_utc=dec31, open=157.0, high=157.2, low=156.8, close=157.1, volume=100),
+        Candle(ts_utc=jan2, open=157.1, high=157.3, low=156.9, close=157.2, volume=120),
+        Candle(ts_utc=jan2_later, open=157.2, high=157.4, low=157.0, close=157.25, volume=130),
+    ]
+    bundle = DataBundle(
+        asset="USDJPY",
+        timeframes={"H4": seq},
+        meta=DataBundleMeta(tick_size=0.001, exclude_last_unclosed=False),
+    )
+    validate_data_bundle(bundle, analysis_window_bars=3)
+
+
 def test_validation_allows_m15_midnight_maintenance_gap():
     t0 = int(datetime(2026, 2, 24, 23, 45, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(2026, 2, 25, 1, 0, tzinfo=timezone.utc).timestamp())

@@ -40,6 +40,21 @@ def _check_tail_gaps(tf: str, candles: List[Candle], tf_seconds: int, analysis_w
         prev = ts
 
 
+def _is_year_end_holiday_bucket(probe: datetime) -> bool:
+    month = int(probe.month)
+    day = int(probe.day)
+    hour = int(probe.hour)
+    if month == 12 and day == 24 and hour >= 20:
+        return True
+    if month == 12 and day == 25:
+        return True
+    if month == 12 and day == 31 and hour >= 20:
+        return True
+    if month == 1 and day == 1:
+        return True
+    return False
+
+
 def _is_market_closed_calendar_gap(prev_ts: int, cur_ts: int, tf_seconds: int) -> bool:
     if int(tf_seconds) <= 0 or int(cur_ts) <= int(prev_ts):
         return False
@@ -56,6 +71,9 @@ def _is_market_closed_calendar_gap(prev_ts: int, cur_ts: int, tf_seconds: int) -
         hr = probe.hour
         minute = probe.minute
         if wd >= 5:
+            probe += timedelta(seconds=int(tf_seconds))
+            continue
+        if _is_year_end_holiday_bucket(probe):
             probe += timedelta(seconds=int(tf_seconds))
             continue
         if (wd == 4 and hr >= 21) or (wd == 0 and hr <= 3):

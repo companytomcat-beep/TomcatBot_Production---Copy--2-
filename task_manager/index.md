@@ -48,6 +48,8 @@
 | TASK-0141 | Review USDJPY shock-window trade count and profit-factor realism | done | high | [TASK-0140] | task_manager/done/TASK-0141-review-usdjpy-shock-window-stat-realism-2026-03-15_11-46-18.md |
 | TASK-0142 | Raise safe lot cap and set RR floor to one | done | high | [TASK-0140, TASK-0141] | task_manager/done/TASK-0142-raise-safe-lot-cap-and-set-rr-floor-to-one-2026-03-15_11-57-08.md |
 | TASK-0143 | Find shock-window trade throughput bottleneck | done | critical | [TASK-0140, TASK-0142] | task_manager/done/TASK-0143-find-shock-window-trade-throughput-bottleneck-2026-03-15_12-10-03.md |
-| TASK-0144 | Run USDJPY pre-war 20-day backtest | in_progress | high | [TASK-0134, TASK-0142, TASK-0143] | task_manager/in_progress/TASK-0144-run-usdjpy-prewar-20d-backtest-2026-03-15_12-41-31.md |
+| TASK-0144 | Run USDJPY pre-war 20-day backtest | done | high | [TASK-0134, TASK-0142, TASK-0143] | task_manager/done/TASK-0144-run-usdjpy-prewar-20d-backtest-2026-03-15_12-41-31.md |
+| TASK-0145 | Audit pre-war 20-day opportunities and trades | done | high | [TASK-0144] | task_manager/done/TASK-0145-audit-prewar-20d-opportunities-and-trades-2026-03-15_13-22-10.md |
+| TASK-0146 | Fix blueprint and ITEE holiday-gap bugs | done | critical | [TASK-0144, TASK-0145] | task_manager/done/TASK-0146-fix-blueprint-and-itee-holiday-gap-bugs-2026-03-15_13-28-57.md |
 
-Last Updated: 2026-03-15 12:41:31
+Last Updated: 2026-03-15 13:47:59

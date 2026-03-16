@@ -25,6 +25,21 @@ class AlignmentResult:
     mapping: List[Dict[str, Any]]
 
 
+def _is_year_end_holiday_bucket(dt: datetime) -> bool:
+    month = int(dt.month)
+    day = int(dt.day)
+    hour = int(dt.hour)
+    if month == 12 and day == 24 and hour >= 20:
+        return True
+    if month == 12 and day == 25:
+        return True
+    if month == 12 and day == 31 and hour >= 20:
+        return True
+    if month == 1 and day == 1:
+        return True
+    return False
+
+
 def _coerce_candles(raw: Sequence[Any]) -> List[Candle]:
     out = [Candle.from_obj(item) for item in raw]
     out = sorted(out, key=lambda c: int(c.timestamp))
@@ -67,6 +82,9 @@ def _is_tolerable_calendar_gap(prev_ts: int, cur_ts: int, step: int) -> bool:
         if wd >= 5:
             ts += int(step)
             continue
+        if _is_year_end_holiday_bucket(dt):
+            ts += int(step)
+            continue
         if (wd == 4 and hr >= 21) or (wd == 0 and hr <= 3):
             edge_count += 1
             if edge_count > 6:
@@ -87,6 +105,8 @@ def _is_tolerable_bucket_missing(ts: int, *, tf: str) -> bool:
     wd = dt.weekday()
     hr = dt.hour
     if wd >= 5:
+        return True
+    if _is_year_end_holiday_bucket(dt):
         return True
     if (wd == 4 and hr >= 21) or (wd == 0 and hr <= 3):
         return True

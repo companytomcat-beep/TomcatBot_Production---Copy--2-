@@ -1,16 +1,16 @@
 # Trade Execution Audit Summary
 
-- Run ID: `usdjpy_shock_16d_blockaudit_20260315_1238`
-- Run directory: `backtest/output\usdjpy_shock_16d_blockaudit_20260315_1238`
-- Rows (executed trades audited): `22`
+- Run ID: `usdjpy_prewar_20d_gapfix2_20260315_1340`
+- Run directory: `backtest/output\usdjpy_prewar_20d_gapfix2_20260315_1340`
+- Rows (executed trades audited): `17`
 
 ## Required Metrics
 
-- mean sl_distance_pips: `15.940909`
-- median sl_distance_pips: `11.050000`
-- min sl_distance_pips: `3.000000`
+- mean sl_distance_pips: `22.235294`
+- median sl_distance_pips: `16.200000`
+- min sl_distance_pips: `2.600000`
 
-- mean tp_distance_pips: `48.645455`
+- mean tp_distance_pips: `64.241176`
 
 - mean spread_at_entry: `nan`
 
