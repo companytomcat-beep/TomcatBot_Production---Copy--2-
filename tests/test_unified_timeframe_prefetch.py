@@ -32,14 +32,23 @@ def test_compute_unified_timeframe_requirements_respects_module_needs():
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
             "entry_tf": "M15",
-            "trend_fetch_bars": 100,
-            "confirm_fetch_bars": 120,
-            "entry_fetch_bars": 140,
+            "entry_structure_confirm_enabled": True,
+            "entry_structure_confirm_lookback_bars": 6,
+            "liquidity_context_enabled": True,
+            "liquidity_context_lookback_bars": 160,
+            "liquidity_sweep_lookback_bars": 24,
         },
-        "itee": {"enabled": True, "recommended_candles": 500, "min_candles": 200},
-        "avandra": {"enabled": True, "recommended_candles": 450},
-        "ghost_sl": {"enabled": True, "recommended_candles": 120},
-        "wall_hunter": {"enabled": True, "recommended_candles": 320},
+        "strategy_blueprint": {"enabled": True},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": True},
+        },
+        "itee": {"recommended_candles": 500, "min_candles": 200},
+        "avandra": {"recommended_candles": 450},
+        "ghost_sl": {"recommended_candles": 120},
+        "wall_hunter": {"recommended_candles": 320},
     }
     req = compute_unified_timeframe_requirements(cfg)
     assert req["D1"] == 500
@@ -62,9 +71,8 @@ def test_load_symbol_mtf_data_uses_preloaded_frames_without_engine_fetch():
             "confirm_tf": "H1",
             "confirm_tf_enabled": True,
             "entry_tf": "M15",
-            "trend_fetch_bars": 80,
-            "confirm_fetch_bars": 70,
-            "entry_fetch_bars": 90,
+            "entry_structure_confirm_enabled": True,
+            "entry_structure_confirm_lookback_bars": 6,
         },
         "execution": {
             "signal_use_closed_bars_only": True,
@@ -105,13 +113,54 @@ def test_compute_unified_timeframe_requirements_respects_blueprint_module_toggle
             "ghost_sl": {"enabled": True},
             "wall_hunter": {"enabled": True},
         },
-        "itee": {"enabled": False, "recommended_candles": 500, "min_candles": 200},
-        "avandra": {"enabled": False, "recommended_candles": 500},
-        "ghost_sl": {"enabled": False, "recommended_candles": 120},
-        "wall_hunter": {"enabled": False, "recommended_candles": 320},
+        "itee": {"recommended_candles": 500, "min_candles": 200},
+        "avandra": {"recommended_candles": 500},
+        "ghost_sl": {"recommended_candles": 120},
+        "wall_hunter": {"recommended_candles": 320},
     }
     req = compute_unified_timeframe_requirements(cfg)
     assert req["D1"] == 500
     assert req["H4"] == 500
     assert req["H1"] == 500
     assert req["M15"] == 500
+
+
+def test_load_symbol_mtf_data_keeps_unified_blueprint_depth() -> None:
+    cfg = {
+        "strategy": {
+            "trend_tf": "H4",
+            "confirm_tf": "H1",
+            "confirm_tf_enabled": True,
+            "entry_tf": "M15",
+        },
+        "strategy_blueprint": {"enabled": True},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": True},
+        },
+        "itee": {"recommended_candles": 500, "min_candles": 200},
+        "avandra": {"recommended_candles": 500},
+        "ghost_sl": {"recommended_candles": 120},
+        "wall_hunter": {"recommended_candles": 320},
+    }
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    preloaded = {
+        "D1": _mk_df(500, start, 1440),
+        "H4": _mk_df(500, start, 240),
+        "H1": _mk_df(500, start, 60),
+        "M15": _mk_df(500, start, 15),
+    }
+
+    out = load_symbol_mtf_data(
+        ROOT,
+        "USDJPY",
+        engine=None,
+        cfg=cfg,
+        preloaded_by_tf=preloaded,
+    )
+
+    assert len(out["df_trend"]) == 500
+    assert len(out["df_confirm"]) == 500
+    assert len(out["df_entry"]) == 500

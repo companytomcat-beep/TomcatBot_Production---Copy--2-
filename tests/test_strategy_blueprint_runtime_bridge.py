@@ -1,5 +1,6 @@
 import os
 import sys
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -201,7 +202,13 @@ def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch
         "M15": _mk_df(120, start, 15, 1.0900),
     }
     cfg = {
-        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False},
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "itee_soft_entry_enabled": False,
+            "state_soft_entry_enabled": False,
+        },
         "modules": {
             "itee": {"enabled": True},
             "avandra": {"enabled": True},
@@ -414,6 +421,279 @@ def test_generate_blueprint_signals_chooses_tp_that_meets_rr_floor(monkeypatch):
     assert setup is not None
     assert len(signals) == 1
     assert abs(signals[0].tp - 1.1040) < 1e-9
+
+
+def test_generate_blueprint_signals_reuses_itee_result_when_higher_timeframes_do_not_change(monkeypatch):
+    rb._ITEE_RUNTIME_CACHE.clear()
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "stage_trace_enabled": True,
+            "runtime_profile_enabled": True,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+    calls = {"itee": 0}
+
+    def fake_itee(*args, **kwargs):
+        calls["itee"] += 1
+        return _itee_result(entry_ready=True)
+
+    monkeypatch.setattr(rb, "analyze_itee", fake_itee)
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals_1, _ = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf={
+            "D1": frames["D1"],
+            "H4": frames["H4"],
+            "H1": frames["H1"],
+            "M15": frames["M15"].iloc[:100].copy(),
+        },
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+    diag_1 = rb.snapshot_blueprint_diagnostics()
+
+    signals_2, _ = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf={
+            "D1": frames["D1"],
+            "H4": frames["H4"],
+            "H1": frames["H1"],
+            "M15": frames["M15"].iloc[:101].copy(),
+        },
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+    diag_2 = rb.snapshot_blueprint_diagnostics()
+
+    assert len(signals_1) == 1
+    assert len(signals_2) == 1
+    assert calls["itee"] == 1
+    assert diag_1.get("itee_cache_hit") is False
+    assert diag_2.get("itee_cache_hit") is True
+
+
+def test_generate_blueprint_signals_passes_runtime_candles_directly_to_avandra(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+    seen = {}
+
+    def fake_avandra(asset, h4, h1, m15, **kwargs):
+        seen["asset"] = asset
+        seen["h4_type"] = type(h4[0]).__name__
+        seen["m15_type"] = type(m15[0]).__name__
+        seen["h4_ts"] = getattr(h4[0], "ts_utc", None)
+        seen["m15_ts"] = getattr(m15[-1], "ts_utc", None)
+        assert isinstance(h4[0], rb.Candle)
+        assert isinstance(h1[0], rb.Candle)
+        assert isinstance(m15[0], rb.Candle)
+        return _avandra_result()
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", fake_avandra)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    assert seen["asset"] == "EURUSD"
+    assert seen["h4_type"] == "Candle"
+    assert seen["m15_type"] == "Candle"
+    assert int(seen["h4_ts"]) > 0
+    assert int(seen["m15_ts"]) > 0
+
+
+def test_build_data_bundle_reuses_cached_timeframe_conversions(monkeypatch):
+    rb._BUNDLE_TF_CACHE.clear()
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {"strategy_blueprint": {"enabled": True}}
+    calls = {"count": 0}
+    original = rb._frame_to_bundle_candles
+
+    def wrapped(frame):
+        calls["count"] += 1
+        return original(frame)
+
+    monkeypatch.setattr(rb, "_frame_to_bundle_candles", wrapped)
+
+    bundle_1 = rb.build_data_bundle(symbol="EURUSD", frames_by_tf=frames, cfg=cfg, symbol_info={"point": 0.0001, "digits": 5})
+    bundle_2 = rb.build_data_bundle(
+        symbol="EURUSD",
+        frames_by_tf={key: value.copy() for key, value in frames.items()},
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5},
+    )
+
+    assert set(bundle_1.timeframes.keys()) == {"H4", "H1", "M15"}
+    assert set(bundle_2.timeframes.keys()) == {"H4", "H1", "M15"}
+    assert calls["count"] == 3
+
+
+def test_generate_blueprint_signals_keeps_rejection_logs_out_of_info_by_default(monkeypatch, caplog):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=False))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    with caplog.at_level("INFO"):
+        signals, setup = rb.generate_blueprint_signals(
+            symbol="EURUSD",
+            frames_by_tf=frames,
+            cfg=cfg,
+            symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+            logger=logging.getLogger("blueprint-test-default-info"),
+        )
+
+    assert setup is not None
+    assert signals == []
+    assert not any("no-signal: itee entry gate blocked" in rec.getMessage() for rec in caplog.records)
+
+
+def test_generate_blueprint_signals_can_promote_rejection_logs_to_info(monkeypatch, caplog):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "verbose_decision_logs": True,
+            "itee_soft_entry_enabled": False,
+            "state_soft_entry_enabled": False,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=False))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    with caplog.at_level("INFO"):
+        signals, setup = rb.generate_blueprint_signals(
+            symbol="EURUSD",
+            frames_by_tf=frames,
+            cfg=cfg,
+            symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+            logger=logging.getLogger("blueprint-test-verbose-info"),
+        )
+
+    assert setup is not None
+    assert signals == []
+    assert any("no-signal: itee entry gate blocked" in rec.getMessage() for rec in caplog.records)
+
+
+def test_generate_blueprint_signals_keeps_accept_logs_out_of_info_by_default(monkeypatch, caplog):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "verbose_decision_logs": False,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    with caplog.at_level("INFO"):
+        signals, setup = rb.generate_blueprint_signals(
+            symbol="EURUSD",
+            frames_by_tf=frames,
+            cfg=cfg,
+            symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+            logger=logging.getLogger("blueprint-test-accept-default"),
+        )
+
+    assert setup is not None
+    assert len(signals) == 1
+    assert not any("signal=SELL" in rec.getMessage() or "signal=BUY" in rec.getMessage() for rec in caplog.records)
 
 
 def test_augment_tp_candidates_with_wall_targets_appends_unique_values():

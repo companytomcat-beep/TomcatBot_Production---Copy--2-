@@ -36,6 +36,10 @@ from .state_machine import STATE_EXECUTE_READY
 
 
 LAST_BLUEPRINT_DIAGNOSTICS: Dict[str, Any] = {}
+_ITEE_RUNTIME_CACHE: Dict[Tuple[Any, ...], Tuple[Optional[ITEEResult], ITEEResultStub]] = {}
+_ITEE_RUNTIME_CACHE_MAX = 4096
+_BUNDLE_TF_CACHE: Dict[Tuple[Any, ...], Tuple[Candle, ...]] = {}
+_BUNDLE_TF_CACHE_MAX = 16384
 
 
 def is_primary_strategy_enabled(cfg: Dict[str, Any]) -> bool:
@@ -58,6 +62,88 @@ def _set_blueprint_diag(**kwargs: Any) -> None:
 
 def snapshot_blueprint_diagnostics() -> Dict[str, Any]:
     return dict(LAST_BLUEPRINT_DIAGNOSTICS)
+
+
+def _candle_ts(raw: Any) -> int:
+    try:
+        val = getattr(raw, "ts_utc", None)
+        if val is None:
+            val = getattr(raw, "timestamp", None)
+        return int(val or 0)
+    except Exception:
+        return 0
+
+
+def _candle_close(raw: Any) -> float:
+    try:
+        return float(getattr(raw, "close", 0.0) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _tf_cache_signature(candles: List[Any]) -> Tuple[int, int, int, float]:
+    if not candles:
+        return (0, 0, 0, 0.0)
+    first = candles[0]
+    last = candles[-1]
+    return (
+        int(len(candles)),
+        int(_candle_ts(first)),
+        int(_candle_ts(last)),
+        float(_candle_close(last)),
+    )
+
+
+def _itee_cache_key(
+    *,
+    bundle: DataBundle,
+    min_candles: int,
+    analysis_window: int,
+    d1_candles: List[Any],
+    h4_candles: List[Any],
+    h1_candles: List[Any],
+) -> Tuple[Any, ...]:
+    return (
+        str(bundle.asset),
+        int(id(analyze_itee)),
+        int(min_candles),
+        int(analysis_window),
+        _tf_cache_signature(d1_candles),
+        _tf_cache_signature(h4_candles),
+        _tf_cache_signature(h1_candles),
+    )
+
+
+def _itee_cache_get(key: Tuple[Any, ...]) -> Optional[Tuple[Optional[ITEEResult], ITEEResultStub]]:
+    cached = _ITEE_RUNTIME_CACHE.get(key)
+    if cached is None:
+        return None
+    _ITEE_RUNTIME_CACHE.pop(key, None)
+    _ITEE_RUNTIME_CACHE[key] = cached
+    return cached
+
+
+def _itee_cache_put(key: Tuple[Any, ...], value: Tuple[Optional[ITEEResult], ITEEResultStub]) -> None:
+    _ITEE_RUNTIME_CACHE[key] = value
+    while len(_ITEE_RUNTIME_CACHE) > int(_ITEE_RUNTIME_CACHE_MAX):
+        oldest = next(iter(_ITEE_RUNTIME_CACHE))
+        _ITEE_RUNTIME_CACHE.pop(oldest, None)
+
+
+def _bundle_tf_cache_get(key: Tuple[Any, ...]) -> Optional[Tuple[Candle, ...]]:
+    cached = _BUNDLE_TF_CACHE.get(key)
+    if cached is None:
+        return None
+    _BUNDLE_TF_CACHE.pop(key, None)
+    _BUNDLE_TF_CACHE[key] = cached
+    return cached
+
+
+def _bundle_tf_cache_put(key: Tuple[Any, ...], candles: List[Candle]) -> None:
+    _BUNDLE_TF_CACHE[key] = tuple(candles)
+    while len(_BUNDLE_TF_CACHE) > int(_BUNDLE_TF_CACHE_MAX):
+        oldest = next(iter(_BUNDLE_TF_CACHE))
+        _BUNDLE_TF_CACHE.pop(oldest, None)
 
 
 def _setup_diag_payload(setup: Optional[Any]) -> Dict[str, Any]:
@@ -125,6 +211,40 @@ def _frame_with_time(df: Optional[pd.DataFrame]) -> pd.DataFrame:
         out = out.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
     out.attrs["_rb_time_normalized"] = True
     return out
+
+
+def _frame_cache_signature(df: Optional[pd.DataFrame], tf: str) -> Tuple[Any, ...]:
+    src = _frame_with_time(df)
+    if src.empty or "time" not in src.columns:
+        return (_norm_timeframe(tf), 0, 0, 0, 0.0, 0.0)
+    try:
+        first_ts = int(pd.Timestamp(src["time"].iat[0]).timestamp())
+        last_ts = int(pd.Timestamp(src["time"].iat[-1]).timestamp())
+    except Exception:
+        first_ts = 0
+        last_ts = 0
+    try:
+        first_close = float(src["close"].iat[0])
+    except Exception:
+        first_close = 0.0
+    try:
+        last_close = float(src["close"].iat[-1])
+    except Exception:
+        last_close = 0.0
+    return (
+        _norm_timeframe(tf),
+        int(len(src)),
+        int(first_ts),
+        int(last_ts),
+        float(first_close),
+        float(last_close),
+    )
+
+
+def _decision_log_method(cfg: Dict[str, Any], logger: logging.Logger) -> Any:
+    src = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    verbose = bool(isinstance(src, dict) and src.get("verbose_decision_logs", False))
+    return logger.info if verbose else logger.debug
 
 
 def _expected_tf_seconds(tf: str) -> int:
@@ -347,9 +467,18 @@ def build_data_bundle(
 ) -> DataBundle:
     tf_map: Dict[str, List[Candle]] = {}
     for tf, frame in (frames_by_tf or {}).items():
-        candles = _frame_to_bundle_candles(_fill_minor_gaps_frame(frame, str(tf)))
+        tf_key = _norm_timeframe(tf)
+        normalized = _frame_with_time(frame)
+        cache_key = _frame_cache_signature(normalized, tf_key)
+        cached = _bundle_tf_cache_get(cache_key)
+        if cached is not None:
+            candles = list(cached)
+        else:
+            candles = _frame_to_bundle_candles(_fill_minor_gaps_frame(normalized, tf_key))
+            if candles:
+                _bundle_tf_cache_put(cache_key, candles)
         if candles:
-            tf_map[_norm_timeframe(tf)] = candles
+            tf_map[tf_key] = candles
     meta = DataBundleMeta(
         tick_size=_infer_tick_size(symbol_info, cfg),
         pip_size=_infer_pip_size(symbol, symbol_info, cfg),
@@ -747,20 +876,40 @@ def _build_runners(
     wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}
 
     def run_itee(bundle: DataBundle) -> ITEEResultStub:
-        d1 = _module_dicts(list(bundle.timeframes.get("D1", [])))
-        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
-        h1 = _module_dicts(list(bundle.timeframes.get("H1", [])))
-        if not d1 or not h4 or not h1:
+        min_candles = max(10, int((itee_cfg or {}).get("min_candles", 200)))
+        analysis_window = max(10, int((itee_cfg or {}).get("analysis_window", 200)))
+        d1_candles = list(bundle.timeframes.get("D1", []))
+        h4_candles = list(bundle.timeframes.get("H4", []))
+        h1_candles = list(bundle.timeframes.get("H1", []))
+        if not d1_candles or not h4_candles or not h1_candles:
+            actual_results["itee_cache_hit"] = False
             actual_results["itee"] = None
             return _actual_itee_to_stub(None)
+        cache_key = _itee_cache_key(
+            bundle=bundle,
+            min_candles=min_candles,
+            analysis_window=analysis_window,
+            d1_candles=d1_candles,
+            h4_candles=h4_candles,
+            h1_candles=h1_candles,
+        )
+        cached = _itee_cache_get(cache_key)
+        if cached is not None:
+            cached_actual, cached_stub = cached
+            actual_results["itee_cache_hit"] = True
+            actual_results["itee"] = cached_actual
+            return cached_stub
+        d1 = _module_dicts(d1_candles)
+        h4 = _module_dicts(h4_candles)
+        h1 = _module_dicts(h1_candles)
         try:
             actual = analyze_itee(
                 d1,
                 h4,
                 h1,
-                min_candles=max(10, int((itee_cfg or {}).get("min_candles", 200))),
+                min_candles=min_candles,
                 exclude_last_candle=False,
-                analysis_window=max(10, int((itee_cfg or {}).get("analysis_window", 200))),
+                analysis_window=analysis_window,
             )
         except Exception:
             record_exception(
@@ -770,15 +919,19 @@ def _build_runners(
                 timeframe="H4",
                 recoverable=True,
             )
+            actual_results["itee_cache_hit"] = False
             actual_results["itee"] = None
             return _actual_itee_to_stub(None)
+        stub = _actual_itee_to_stub(actual)
+        _itee_cache_put(cache_key, (actual, stub))
+        actual_results["itee_cache_hit"] = False
         actual_results["itee"] = actual
-        return _actual_itee_to_stub(actual)
+        return stub
 
     def run_avandra(bundle: DataBundle) -> AvandraResultStub:
-        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
-        h1 = _module_dicts(list(bundle.timeframes.get("H1", [])))
-        m15 = _module_dicts(list(bundle.timeframes.get("M15", [])))
+        h4 = bundle.timeframes.get("H4", []) or []
+        h1 = bundle.timeframes.get("H1", []) or []
+        m15 = bundle.timeframes.get("M15", []) or []
         if not h4 or not h1 or not m15:
             actual_results["avandra"] = None
             return _actual_avandra_to_stub(None)
@@ -893,7 +1046,9 @@ def generate_blueprint_signals(
     bar_time: Optional[Any] = None,
 ) -> Tuple[List[Signal], Optional[Any]]:
     lg = logger or logging.getLogger(__name__)
+    decision_log = _decision_log_method(cfg, lg)
     started = time.perf_counter()
+    actual_results: Dict[str, Any] = {}
 
     def emit_diag(**kwargs: Any) -> None:
         payload = _setup_diag_payload(kwargs.get("setup"))
@@ -901,6 +1056,7 @@ def generate_blueprint_signals(
         kwargs.setdefault("stage_trace", payload.get("stage_trace", []))
         kwargs.setdefault("stage_timing_ms", payload.get("stage_timing_ms", {}))
         kwargs.setdefault("generation_elapsed_ms", round((time.perf_counter() - started) * 1000.0, 3))
+        kwargs.setdefault("itee_cache_hit", bool(actual_results.get("itee_cache_hit", False)))
         kwargs.setdefault(
             "bar_time",
             (
@@ -938,7 +1094,6 @@ def generate_blueprint_signals(
         )
         return [], None
 
-    actual_results: Dict[str, Any] = {}
     runners = _build_runners(cfg, actual_results=actual_results)
     try:
         setup = run_blueprint(bundle, runners, cfg, logger=lg)
@@ -990,14 +1145,14 @@ def generate_blueprint_signals(
                 reasons=list(getattr(setup, "reasons", []) or []),
                 setup=setup,
             )
-            lg.info(
+            decision_log(
                 "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
                 symbol,
                 entry_reason,
                 getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
             )
             return [], setup
-        lg.info(
+        decision_log(
             "[BLUEPRINT] symbol=%s soft-bypass itee gate reason=%s avandra_score=%s",
             symbol,
             entry_reason,
@@ -1016,13 +1171,13 @@ def generate_blueprint_signals(
                 reasons=list(getattr(setup, "reasons", []) or []),
                 setup=setup,
             )
-            lg.info(
+            decision_log(
                 "[BLUEPRINT] symbol=%s no-signal: ghost coherence blocked side=%s",
                 symbol,
                 getattr(setup, "side", "NONE"),
             )
             return [], setup
-        lg.info(
+        decision_log(
             "[BLUEPRINT] symbol=%s soft-bypass ghost coherence side=%s",
             symbol,
             getattr(setup, "side", "NONE"),
@@ -1034,7 +1189,7 @@ def generate_blueprint_signals(
             setup=setup,
             actual_avandra=actual_avandra,
         ):
-            lg.info(
+            decision_log(
                 "[BLUEPRINT] symbol=%s soft-bypass state gate state=%s avandra_score=%s",
                 symbol,
                 str(setup.state),
@@ -1059,7 +1214,7 @@ def generate_blueprint_signals(
                 reasons=list(getattr(setup, "reasons", []) or []),
                 setup=setup,
             )
-            lg.info(
+            decision_log(
                 "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s avandra_status=%s avandra_score=%s avandra_side=%s avandra_reason=%s",
                 symbol,
                 setup.state,
@@ -1093,7 +1248,7 @@ def generate_blueprint_signals(
         tp=tp1,
     )
     if repaired:
-        lg.info(
+        decision_log(
             "[BLUEPRINT] symbol=%s repaired levels side=%s entry=%s sl=%s tp1=%s",
             symbol,
             side,
@@ -1112,7 +1267,7 @@ def generate_blueprint_signals(
             reasons=list(getattr(setup, "reasons", []) or []),
             setup=setup,
         )
-        lg.info(
+        decision_log(
             "[BLUEPRINT] symbol=%s no-signal: incomplete levels side=%s entry=%s sl=%s tp1=%s",
             symbol,
             side,
@@ -1181,7 +1336,7 @@ def generate_blueprint_signals(
         setup=setup,
     )
 
-    lg.info(
+    decision_log(
         "[BLUEPRINT] symbol=%s signal=%s entry=%.5f sl=%.5f tp1=%.5f score=%.1f size_factor=%.2f",
         symbol,
         side,

@@ -19,10 +19,10 @@ def _base_cfg() -> dict:
             "ghost_sl": {"enabled": False},
             "wall_hunter": {"enabled": False},
         },
-        "itee": {"enabled": False},
-        "avandra": {"enabled": False},
-        "ghost_sl": {"enabled": False},
-        "wall_hunter": {"enabled": False},
+        "itee": {},
+        "avandra": {},
+        "ghost_sl": {},
+        "wall_hunter": {},
         "execution": {"time_mgmt_enabled": False, "dry_run_orders": False},
         "risk": {"portfolio_risk_enabled": False, "currency_exposure_enabled": True, "correlation_guard_enabled": False},
     }
@@ -37,13 +37,13 @@ def test_blueprint_module_flags_warn_when_blueprint_disabled() -> None:
     assert out["modules"]["effective_blueprint_modules"]["itee"] is False
 
 
-def test_standalone_flags_warn_when_blueprint_enabled() -> None:
+def test_legacy_enable_flags_warn_when_present() -> None:
     cfg = _base_cfg()
     cfg["strategy_blueprint"]["enabled"] = True
     cfg["itee"]["enabled"] = True
     out = config_loader.resolve_config_contracts(cfg)
-    assert "STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED" in out["warnings"]
-    assert out["modules"]["effective_standalone_observers"]["itee"] is False
+    assert "LEGACY_MODULE_ENABLE_FLAGS_IGNORED" in out["warnings"]
+    assert out["modules"]["legacy_enable_flags_present"]["itee"] is True
 
 
 def test_timeframe_contract_omits_legacy_mtf_flag() -> None:
@@ -75,6 +75,7 @@ def test_blueprint_timeframes_override_legacy_strategy_timeframes() -> None:
     assert out["timeframes"]["entry_tf"] == "M15"
     assert out["timeframes"]["source"] == "BLUEPRINT_FIXED"
     assert "STRATEGY_TIMEFRAMES_IGNORED_WHEN_BLUEPRINT_ENABLED" in out["warnings"]
+    assert out["strategy_mode"] == "BLUEPRINT_4MODULE"
 
 
 def test_render_summary_lines_shape() -> None:

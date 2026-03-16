@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from core.avandra_v9.engine import analyze_avandra
 from core.avandra_v9.models import POIZone
@@ -185,3 +186,56 @@ def test_avandra_golden_fixture_score_and_levels(monkeypatch):
     sweep_high = 1.08650
     eps = float(data["metrics"]["sweep_eps"])
     assert float(data["execution"]["sl"]) > (sweep_high + eps)
+
+
+def test_analyze_avandra_accepts_attribute_style_candles(monkeypatch):
+    h4 = [SimpleNamespace(ts_utc=row["timestamp"], **{k: v for k, v in row.items() if k != "timestamp"}) for row in _build_h4_fixture()]
+    h1 = [SimpleNamespace(ts_utc=row["timestamp"], **{k: v for k, v in row.items() if k != "timestamp"}) for row in _build_h1_fixture()]
+    m15 = [SimpleNamespace(ts_utc=row["timestamp"], **{k: v for k, v in row.items() if k != "timestamp"}) for row in _build_m15_fixture()]
+
+    def _stub_resolve_poi(*_args, **_kwargs):
+        zone = POIZone(top=1.0850, bottom=1.0846, tf="M15", kind="OB_FVG", direction="SELL")
+        return {
+            "selected": zone,
+            "h1_zone": zone,
+            "m15_zone": zone,
+            "confluence": True,
+            "confluence_points": 5.0,
+        }
+
+    def _stub_asia_core(*_args, **_kwargs):
+        return {
+            "ok": True,
+            "day_tehran": "2026-02-26",
+            "count": 22,
+            "core_high": 1.0854,
+            "core_low": 1.0846,
+            "core_mid": 1.0850,
+            "asia_high": 1.0858,
+            "asia_low": 1.0842,
+        }
+
+    def _stub_sweep(*_args, **_kwargs):
+        return SweepResult(
+            valid=True,
+            side="SELL",
+            sweep_index=52,
+            liquidity_swept=1.0865,
+            sweep_high=1.0865,
+            sweep_low=1.0849,
+            reference_high=1.0858,
+            reference_low=1.0842,
+            epsilon=0.00007,
+            eqh_bonus_applied=False,
+            component_points=20.0,
+            reason="SWEEP_ABOVE_RECLAIM_FAIL",
+        )
+
+    monkeypatch.setattr("core.avandra_v9.engine.resolve_poi", _stub_resolve_poi)
+    monkeypatch.setattr("core.avandra_v9.engine.compute_asia_liquidity_core", _stub_asia_core)
+    monkeypatch.setattr("core.avandra_v9.engine.detect_sweep", _stub_sweep)
+
+    res = analyze_avandra("EURUSD", h4, h1, m15, exclude_last_candle=False)
+
+    assert res.execution.status == "SET-READY"
+    assert res.execution.side == "SELL"

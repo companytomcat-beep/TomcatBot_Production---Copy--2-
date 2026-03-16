@@ -22,17 +22,8 @@ from core.signal_dedup import apply_signal_dedup, atr_from_frame
 from core.portfolio_risk import evaluate_portfolio_risk
 from core.regime_gate import evaluate_regime_gate
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
-from core.itee.integration import is_enabled as is_itee_enabled
-from core.itee.integration import run_itee_observer
-from core.avandra_v9.integration import is_enabled as is_avandra_enabled
-from core.avandra_v9.integration import run_avandra_observer
-from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
-from core.sl_finder_ghost.integration import run_ghost_observer
-from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
-from core.wall_hunter.integration import run_wall_hunter_observer
 from core.strategy_blueprint.runtime_bridge import (
     generate_runtime_signals,
-    is_primary_strategy_enabled,
     signal_effective_risk_percent,
 )
 from execution_layer.dry_order_executor import execute_dry_order
@@ -59,7 +50,6 @@ def main():
 
     # Load config
     cfg = config_loader.config.load() or {}
-    mtf_enabled = bool(config_loader.resolve_timeframes(cfg).get('mtf_enabled', False))
     symbols = cfg.get('symbols', [])
     if not symbols:
         logging.warning('No symbols configured; exiting')
@@ -87,24 +77,6 @@ def main():
     signal_log_level = level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG)
     if signal_log_enabled:
         install_signal_console_coloring()
-    itee_enabled = bool(is_itee_enabled(cfg))
-    itee_recommended_candles = max(30, int((cfg.get("itee", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 500)))
-    avandra_enabled = bool(is_avandra_enabled(cfg))
-    avandra_recommended_candles = max(
-        40,
-        int((cfg.get("avandra", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 500)),
-    )
-    ghost_enabled = bool(is_ghost_enabled(cfg))
-    ghost_recommended_candles = max(
-        20,
-        int((cfg.get("ghost_sl", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 120)),
-    )
-    wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg))
-    wall_hunter_recommended_candles = max(
-        300,
-        int((cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}).get("recommended_candles", 320)),
-    )
-    blueprint_primary = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
     unified_tf_requirements = compute_unified_timeframe_requirements(cfg if isinstance(cfg, dict) else {})
     symbol_cfg_map = {
         str(sym).upper(): apply_symbol_profile(cfg if isinstance(cfg, dict) else {}, str(sym))
@@ -134,24 +106,6 @@ def main():
                 closed_only=bool(signal_use_closed_bars_only),
                 incremental=bool(incremental_enabled),
             )
-            shared_tf_frame_cache = {}
-
-            def _shared_tf_frame(tf_name: str, req_count: int):
-                tf_key = str(tf_name).upper()
-                cnt = max(1, int(req_count or 1))
-                cache_key = (tf_key, cnt)
-                if cache_key in shared_tf_frame_cache:
-                    return shared_tf_frame_cache[cache_key]
-                frame = shared_tf_frames.get(tf_key)
-                if frame is None or getattr(frame, "empty", True):
-                    shared_tf_frame_cache[cache_key] = None
-                    return None
-                if len(frame) > cnt:
-                    sliced = frame.tail(cnt).reset_index(drop=True).copy()
-                else:
-                    sliced = frame.copy()
-                shared_tf_frame_cache[cache_key] = sliced
-                return sliced
 
             bundle = load_symbol_mtf_data(
                 base_dir,
@@ -161,60 +115,6 @@ def main():
                 preloaded_by_tf=shared_tf_frames,
             )
             df_entry = bundle.get('df_entry')
-            df_trend = bundle.get('df_trend')
-            df_confirm = bundle.get('df_confirm')
-            pipeline_frames = {
-                'df_entry': df_entry,
-                'df_trend': df_trend,
-                'df_confirm': df_confirm,
-            }
-            _ = pipeline_frames
-            if itee_enabled and not blueprint_primary:
-                try:
-                    run_itee_observer(
-                        symbol=symbol,
-                        d1_df=_shared_tf_frame("D1", itee_recommended_candles),
-                        h4_df=_shared_tf_frame("H4", itee_recommended_candles),
-                        h1_df=_shared_tf_frame("H1", itee_recommended_candles),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-                except Exception:
-                    logging.exception('[ITEE] dry-run observer failed for %s', symbol)
-            if avandra_enabled and not blueprint_primary:
-                try:
-                    run_avandra_observer(
-                        symbol=symbol,
-                        h4_df=_shared_tf_frame("H4", avandra_recommended_candles),
-                        h1_df=_shared_tf_frame("H1", avandra_recommended_candles),
-                        m15_df=_shared_tf_frame("M15", avandra_recommended_candles),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-                except Exception:
-                    logging.exception('[AVANDRA] dry-run observer failed for %s', symbol)
-            if ghost_enabled and not blueprint_primary:
-                try:
-                    run_ghost_observer(
-                        symbol=symbol,
-                        h4_df=_shared_tf_frame("H4", ghost_recommended_candles),
-                        h1_df=_shared_tf_frame("H1", ghost_recommended_candles),
-                        m15_df=_shared_tf_frame("M15", ghost_recommended_candles),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-                except Exception:
-                    logging.exception('[GHOST] dry-run observer failed for %s', symbol)
-            if wall_hunter_enabled and not blueprint_primary:
-                try:
-                    run_wall_hunter_observer(
-                        symbol=symbol,
-                        h4_df=_shared_tf_frame("H4", wall_hunter_recommended_candles),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-                except Exception:
-                    logging.exception('[WALL_HUNTER] dry-run observer failed for %s', symbol)
             if df_entry is None or df_entry.empty:
                 logging.info('No data for %s; skipping', symbol)
                 continue

@@ -52,6 +52,21 @@ class Candle:
                 volume=float(raw[5]),
                 delta=None if delta_val is None else float(delta_val),
             )
+        ts = getattr(raw, "timestamp", None)
+        if ts is None:
+            ts = getattr(raw, "ts_utc", None)
+        if ts is not None and all(hasattr(raw, field) for field in ("open", "high", "low", "close")):
+            volume = getattr(raw, "volume", getattr(raw, "tick_volume", 0.0))
+            delta = getattr(raw, "delta", None)
+            return cls(
+                timestamp=int(ts),
+                open=float(getattr(raw, "open")),
+                high=float(getattr(raw, "high")),
+                low=float(getattr(raw, "low")),
+                close=float(getattr(raw, "close")),
+                volume=float(volume),
+                delta=None if delta is None else float(delta),
+            )
         raise AvandraDataError(f"Unsupported candle payload type: {type(raw).__name__}")
 
     def to_dict(self) -> Dict[str, Any]:
@@ -179,4 +194,3 @@ class AvandraResult:
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True)
-

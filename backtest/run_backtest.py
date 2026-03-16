@@ -76,17 +76,8 @@ from core.exception_hygiene import (
     record_exception,
     reset_exception_counters,
 )
-from core.itee.integration import is_enabled as is_itee_enabled
-from core.itee.integration import run_itee_observer
-from core.avandra_v9.integration import is_enabled as is_avandra_enabled
-from core.avandra_v9.integration import run_avandra_observer
-from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
-from core.sl_finder_ghost.integration import run_ghost_observer
-from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
-from core.wall_hunter.integration import run_wall_hunter_observer
 from core.strategy_blueprint.runtime_bridge import (
     generate_runtime_signals,
-    is_primary_strategy_enabled,
     signal_effective_risk_percent,
     slice_frames_to_time,
     snapshot_blueprint_diagnostics,
@@ -118,6 +109,95 @@ TIMEFRAME_MAP = {
     "H4": mt5.TIMEFRAME_H4,
     "D1": mt5.TIMEFRAME_D1,
 }
+
+
+def _compute_true_range_series(df: Optional[pd.DataFrame]) -> pd.Series:
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
+    try:
+        high = pd.to_numeric(df.get("high"), errors="coerce")
+        low = pd.to_numeric(df.get("low"), errors="coerce")
+        close = pd.to_numeric(df.get("close"), errors="coerce")
+        prev = close.shift(1)
+        return pd.concat(
+            [
+                (high - low).abs(),
+                (high - prev).abs(),
+                (low - prev).abs(),
+            ],
+            axis=1,
+        ).max(axis=1)
+    except Exception:
+        return pd.Series(dtype=float)
+
+
+def _compute_atr_series_from_tr(tr: pd.Series, period: int) -> pd.Series:
+    if tr is None or tr.empty:
+        return pd.Series(dtype=float)
+    return tr.rolling(window=max(2, int(period)), min_periods=1).mean()
+
+
+def _compute_regime_series_from_tr(tr: pd.Series, atr_series: pd.Series) -> pd.Series:
+    if tr is None or tr.empty or atr_series is None or atr_series.empty:
+        return pd.Series(dtype=object)
+    avg_atr = atr_series.expanding(min_periods=1).mean()
+    ratio = (atr_series / avg_atr.replace(0.0, pd.NA)).fillna(1.0)
+    tr_mean = tr.expanding(min_periods=1).mean()
+    tr_std = tr.expanding(min_periods=2).std(ddof=1).fillna(0.0)
+    regime = pd.Series("NORMAL", index=atr_series.index, dtype=object)
+    regime.loc[ratio < 0.7] = "QUIET"
+    regime.loc[ratio > 1.3] = "VOLATILE"
+    regime.loc[(tr_mean > 0) & (tr_std > (3.0 * tr_mean))] = "EXTREME"
+    return regime
+
+
+def _build_entry_runtime_metrics(df: Optional[pd.DataFrame]) -> Dict[str, Any]:
+    tr = _compute_true_range_series(df)
+    atr_default = _compute_atr_series_from_tr(tr, period=14)
+    return {
+        "tr": tr,
+        "atr_cache": {14: atr_default} if not atr_default.empty else {},
+        "regime_cache": {14: _compute_regime_series_from_tr(tr, atr_default)} if not atr_default.empty else {},
+    }
+
+
+def _bundle_runtime_atr(bundle: Dict[str, Any], idx: int, period: int) -> float:
+    metrics = bundle.get("runtime_metrics")
+    if not isinstance(metrics, dict):
+        return 0.0
+    atr_cache = metrics.setdefault("atr_cache", {})
+    period_key = max(2, int(period))
+    atr_series = atr_cache.get(period_key)
+    if atr_series is None:
+        atr_series = _compute_atr_series_from_tr(metrics.get("tr"), period=period_key)
+        atr_cache[period_key] = atr_series
+    try:
+        val = float(atr_series.iat[int(idx)])
+        return val if math.isfinite(val) and val > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _bundle_runtime_regime(bundle: Dict[str, Any], idx: int, *, atr_window: int = 14) -> str:
+    metrics = bundle.get("runtime_metrics")
+    if not isinstance(metrics, dict):
+        return "NORMAL"
+    regime_cache = metrics.setdefault("regime_cache", {})
+    window_key = max(2, int(atr_window))
+    regime_series = regime_cache.get(window_key)
+    if regime_series is None:
+        atr_series = metrics.setdefault("atr_cache", {}).get(window_key)
+        if atr_series is None:
+            atr_series = _compute_atr_series_from_tr(metrics.get("tr"), period=window_key)
+            metrics.setdefault("atr_cache", {})[window_key] = atr_series
+        regime_series = _compute_regime_series_from_tr(metrics.get("tr"), atr_series)
+        regime_cache[window_key] = regime_series
+    try:
+        raw = regime_series.iat[int(idx)]
+        val = str(raw).strip().upper()
+        return val if val else "NORMAL"
+    except Exception:
+        return "NORMAL"
 
 COLLISION_POLICY_SL_FIRST = "SL_FIRST"
 COLLISION_POLICY_TP_FIRST = "TP_FIRST"
@@ -1759,6 +1839,7 @@ def _build_symbol_frames(
             df_confirm=df_confirm,
             confirm_tf_enabled=confirm_enabled,
         )
+        df_entry_aligned = ensure_volume(df_entry_aligned, symbol=symbol, engine=None)
         symbol_frames[symbol] = {
             "trend_tf": trend_tf,
             "confirm_tf": confirm_tf,
@@ -1768,6 +1849,7 @@ def _build_symbol_frames(
             "df_confirm": df_confirm,
             "df_entry": df_entry_aligned,
             "bars_required": bars_required,
+            "runtime_metrics": _build_entry_runtime_metrics(df_entry_aligned),
         }
 
     return symbol_frames, merged_info, entry_tf, tf_data, unified_tf_requirements
@@ -2549,20 +2631,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "time_mgmt_max_loss_r_multiple": float(execution_cfg.get("time_mgmt_max_loss_r_multiple", 0.2)),
             "time_mgmt_min_progress_r": float(execution_cfg.get("time_mgmt_min_progress_r", 0.2)),
         }
+        verbose_management_logs = bool(execution_cfg.get("verbose_management_logs", False))
         strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
-        itee_cfg = cfg.get("itee", {}) if isinstance(cfg, dict) else {}
-        itee_enabled = bool(is_itee_enabled(cfg))
-        itee_recommended_candles = max(30, int((itee_cfg or {}).get("recommended_candles", 500)))
-        avandra_cfg = cfg.get("avandra", {}) if isinstance(cfg, dict) else {}
-        avandra_enabled = bool(is_avandra_enabled(cfg))
-        avandra_recommended_candles = max(40, int((avandra_cfg or {}).get("recommended_candles", 500)))
-        ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg, dict) else {}
-        ghost_enabled = bool(is_ghost_enabled(cfg))
-        ghost_recommended_candles = max(20, int((ghost_cfg or {}).get("recommended_candles", 120)))
-        wall_hunter_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg, dict) else {}
-        wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg))
-        wall_hunter_recommended_candles = max(300, int((wall_hunter_cfg or {}).get("recommended_candles", 320)))
-        blueprint_primary = bool(is_primary_strategy_enabled(cfg if isinstance(cfg, dict) else {}))
         backtest_disable_news_filter = bool(strategy_cfg.get("backtest_disable_news_filter", True))
         if backtest_disable_news_filter:
             strategy_cfg["news_filter_enabled"] = False
@@ -2589,6 +2659,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         backtest_cfg = cfg.get("backtest", {}) if isinstance(cfg, dict) else {}
         if not isinstance(backtest_cfg, dict):
             backtest_cfg = {}
+        post_backtest_analytics_enabled = bool(backtest_cfg.get("post_backtest_analytics_enabled", True))
+        if bool(getattr(args, "skip_post_backtest", False)):
+            post_backtest_analytics_enabled = False
         strategy_blueprint_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
         if not isinstance(strategy_blueprint_cfg, dict):
             strategy_blueprint_cfg = {}
@@ -2649,87 +2722,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             spread_points_default=spread_points_default_cfg,
             spread_points_by_symbol=spread_points_by_symbol_cfg,
         )
-
-        if itee_enabled and not blueprint_primary:
-            try:
-                for symbol in symbols:
-                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
-                    run_itee_observer(
-                        symbol=symbol,
-                        d1_df=shared_tf_data.get("D1", {}).get(symbol),
-                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
-                        h1_df=shared_tf_data.get("H1", {}).get(symbol),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-            except Exception as exc:
-                record_exception(
-                    "backtest.run_backtest.run_backtest",
-                    operation="itee_observer",
-                    logger=logging.getLogger(__name__),
-                    recoverable=True,
-                    exc=exc,
-                )
-
-        if avandra_enabled and not blueprint_primary:
-            try:
-                for symbol in symbols:
-                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
-                    run_avandra_observer(
-                        symbol=symbol,
-                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
-                        h1_df=shared_tf_data.get("H1", {}).get(symbol),
-                        m15_df=shared_tf_data.get("M15", {}).get(symbol),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-            except Exception as exc:
-                record_exception(
-                    "backtest.run_backtest.run_backtest",
-                    operation="avandra_observer",
-                    logger=logging.getLogger(__name__),
-                    recoverable=True,
-                    exc=exc,
-                )
-
-        if ghost_enabled and not blueprint_primary:
-            try:
-                for symbol in symbols:
-                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
-                    run_ghost_observer(
-                        symbol=symbol,
-                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
-                        h1_df=shared_tf_data.get("H1", {}).get(symbol),
-                        m15_df=shared_tf_data.get("M15", {}).get(symbol),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-            except Exception as exc:
-                record_exception(
-                    "backtest.run_backtest.run_backtest",
-                    operation="ghost_observer",
-                    logger=logging.getLogger(__name__),
-                    recoverable=True,
-                    exc=exc,
-                )
-        if wall_hunter_enabled and not blueprint_primary:
-            try:
-                for symbol in symbols:
-                    cfg_symbol = symbol_cfg_map.get(symbol, cfg if isinstance(cfg, dict) else {})
-                    run_wall_hunter_observer(
-                        symbol=symbol,
-                        h4_df=shared_tf_data.get("H4", {}).get(symbol),
-                        cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                        logger=logging.getLogger(__name__),
-                    )
-            except Exception as exc:
-                record_exception(
-                    "backtest.run_backtest.run_backtest",
-                    operation="wall_hunter_observer",
-                    logger=logging.getLogger(__name__),
-                    recoverable=True,
-                    exc=exc,
-                )
 
         time_index: Dict[datetime, List[Tuple[str, int]]] = {}
         for symbol in symbols:
@@ -2855,6 +2847,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "blueprint_generation_elapsed_ms_total": 0.0,
             "blueprint_generation_elapsed_ms_max": 0.0,
             "blueprint_generation_elapsed_ms_avg": 0.0,
+            "itee_cache_hits": 0,
+            "itee_cache_misses": 0,
         }
         symbol_runtime_cfg_cache: Dict[str, Dict[str, Any]] = {}
 
@@ -2983,6 +2977,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         )
                     ),
                 },
+                "verbose_management_logs_symbol": bool(
+                    execution_cfg_symbol.get("verbose_management_logs", verbose_management_logs)
+                ),
             }
             symbol_runtime_cfg_cache[sym_key] = runtime_cfg
             return runtime_cfg
@@ -3024,7 +3021,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 atr_window_symbol = int(sym_runtime_cfg["atr_window_symbol"])
                 risk_percent_symbol = float(sym_runtime_cfg["risk_percent_symbol"])
                 bar_open_mid = float(bar["open"])
-                atr_for_setup_invalidation = atr_from_frame(df.iloc[: idx + 1], period=atr_window_symbol)
+                atr_for_setup_invalidation = _bundle_runtime_atr(bundle, idx, period=atr_window_symbol)
                 trend_state_now = str(bar.get("trend_state", "NEUTRAL")).strip().upper()
                 due = [o for o in pending_orders if o.symbol == symbol and o.execute_time == bar_time]
                 if not due:
@@ -3649,6 +3646,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 trailing_start_rr_symbol = float(sym_runtime_cfg["trailing_start_rr_symbol"])
                 trailing_step_rr_symbol = float(sym_runtime_cfg["trailing_step_rr_symbol"])
                 time_mgmt_cfg_symbol = dict(sym_runtime_cfg["time_mgmt_cfg_symbol"])
+                verbose_management_logs_symbol = bool(sym_runtime_cfg["verbose_management_logs_symbol"])
                 runtime_stats["bars_processed"] += 1
                 processed_symbol_bars += 1
                 if processed_symbol_bars % 120 == 0 or processed_symbol_bars == total_symbol_bars:
@@ -3668,8 +3666,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 last_bar_index_by_symbol[symbol] = int(idx)
 
                 broker.process_bar(symbol=symbol, bar=bar, bar_time=bar_time, bar_index=idx)
-
-                hist = df.iloc[: idx + 1].copy()
+                hist = None
                 broker.set_bar_context(
                     symbol=symbol,
                     bar_time=bar_time,
@@ -3683,6 +3680,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     for p in broker.get_open_positions(symbol=symbol)
                 }
                 if sym_positions_before:
+                    hist = df.iloc[: idx + 1]
                     guardian_positions: List[Dict[str, Any]] = []
                     for p in broker.get_open_positions(symbol=symbol):
                         guardian_positions.append(_build_guardian_position_from_open_position(p))
@@ -3707,6 +3705,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         time_mgmt_cfg=time_mgmt_cfg_symbol,
                         management_timeframe=management_tf_for_symbol,
                         entry_timeframe=management_tf_for_symbol,
+                        verbose_management_logs=verbose_management_logs_symbol,
                     )
                     for up in updated:
                         ticket = str(up.get("position_ticket"))
@@ -3740,13 +3739,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 
                 if idx < 50:
                     continue
-                hist = ensure_volume(hist, symbol=symbol, engine=None)
-                pipeline_frames = {
-                    "df_entry": hist,
-                    "df_trend": bundle.get("df_trend"),
-                    "df_confirm": bundle.get("df_confirm"),
-                }
-                _ = pipeline_frames
                 symbol_frames_for_bar = {
                     tf_name: shared_tf_data.get(tf_name, {}).get(symbol)
                     for tf_name in ("D1", "H4", "H1", "M15")
@@ -3768,6 +3760,11 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     bp_diag = snapshot_blueprint_diagnostics() or {}
                     if bool(runtime_profile_enabled):
                         _accumulate_blueprint_stage_profile(runtime_stats, bp_diag)
+                    if "itee_cache_hit" in bp_diag:
+                        if bool(bp_diag.get("itee_cache_hit", False)):
+                            runtime_stats["itee_cache_hits"] = int(runtime_stats.get("itee_cache_hits", 0) or 0) + 1
+                        else:
+                            runtime_stats["itee_cache_misses"] = int(runtime_stats.get("itee_cache_misses", 0) or 0) + 1
                     if bool(stage_trace_enabled):
                         strategy_stage_trace_rows.extend(
                             build_stage_trace_rows(
@@ -3817,7 +3814,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     )
                 # Legacy signal-generator diagnostics removed; blueprint-only path uses separate counters.
                 entry_tf_for_symbol = str(bundle.get("entry_tf") or primary_timeframe).upper()
-                atr_for_dedup = atr_from_frame(hist, period=atr_window)
+                atr_for_dedup = _bundle_runtime_atr(bundle, idx, period=atr_window_symbol)
                 dedup_state = signal_dedup_state_by_symbol.setdefault(symbol, {})
                 signals, dedup_blocked = apply_signal_dedup(
                     signals,
@@ -3857,8 +3854,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     sig_gen_hist[str(_side)] = int(sig_gen_hist.get(str(_side), 0)) + 1
                 runtime_stats["signals_generated_by_side"] = sig_gen_hist
                 try:
-                    vol_info_now = analyze_volatility(hist) if len(hist) > 0 else {}
-                    regime_now = str((vol_info_now or {}).get("regime", "NORMAL")).upper()
+                    regime_now = _bundle_runtime_regime(bundle, idx, atr_window=14)
                 except Exception:
                     regime_now = "NORMAL"
 
@@ -4307,6 +4303,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "gap_exit_at_open": bool(gap_exit_at_open_cfg),
             "spread_points_default": float(spread_points_default_cfg),
             "spread_points_by_symbol": dict(spread_points_by_symbol_cfg),
+            "post_backtest_analytics_enabled": bool(post_backtest_analytics_enabled),
             "stage_trace_enabled": bool(stage_trace_enabled),
             "runtime_profile_enabled": bool(runtime_profile_enabled),
             "output_directory": run_dir,
@@ -4431,12 +4428,16 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 indent=2,
                 ensure_ascii=False,
             )
-        post_analytics = _run_post_backtest_analytics(
-            report_path=report_path,
-            run_dir=run_dir,
-            output_root=output_root,
-            logger=logging.getLogger(__name__),
-        )
+        if bool(post_backtest_analytics_enabled):
+            post_analytics = _run_post_backtest_analytics(
+                report_path=report_path,
+                run_dir=run_dir,
+                output_root=output_root,
+                logger=logging.getLogger(__name__),
+            )
+        else:
+            post_analytics = {"_skipped": True}
+            logging.info("[POST-BACKTEST] skipped by fast-iteration setting")
         report_progress(
             100.0,
             "completed",
@@ -4521,6 +4522,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--log-level", type=str, default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
     parser.add_argument("--stage-trace", action="store_true", help="Emit per-stage strategy trace rows into backtest output")
     parser.add_argument("--runtime-profile", action="store_true", help="Aggregate timing/profile stats for blueprint signal generation")
+    parser.add_argument("--skip-post-backtest", action="store_true", help="Skip post-backtest analytics subprocesses for faster debug loops")
     parser.add_argument("--oos-ratio", type=float, default=None, help="Out-of-sample ratio in (0,1). Default from config.backtest.oos_ratio or 0.3")
     parser.add_argument("--walk-forward-folds", type=int, default=None, help="Walk-forward fold count (>=2). Default from config.backtest.walk_forward_folds or 4")
     parser.add_argument(

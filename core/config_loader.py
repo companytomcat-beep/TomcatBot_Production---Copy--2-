@@ -155,6 +155,7 @@ class ExecutionConfig(BaseModel):
     time_mgmt_allow_loss_exit: bool = False
     time_mgmt_max_loss_r_multiple: float = 0.2
     time_mgmt_min_progress_r: float = 0.2
+    verbose_management_logs: bool = False
     # Incremental market-data mode (closed bars + rolling cache/history persistence).
     incremental_data_enabled: bool = False
     incremental_probe_bars: int = 6
@@ -209,6 +210,7 @@ class BacktestConfig(BaseModel):
     # Deterministic spread calibration for backtest execution.
     spread_points_default: float = 0.0
     spread_points_by_symbol: Dict[str, float] = Field(default_factory=dict)
+    post_backtest_analytics_enabled: bool = True
     # Optional multi-window evaluator profile (used by helper tooling).
     multi_window_eval_enabled: bool = False
     multi_window_eval_days: List[int] = Field(default_factory=lambda: [7, 14, 30])
@@ -216,7 +218,6 @@ class BacktestConfig(BaseModel):
 
 
 class ITEEConfig(BaseModel):
-    enabled: bool = False
     min_candles: int = 200
     recommended_candles: int = 500
     dump_json: bool = False
@@ -226,7 +227,6 @@ class ITEEConfig(BaseModel):
 
 
 class AvandraConfig(BaseModel):
-    enabled: bool = False
     tehran_offset_minutes: int = 210
     dump_json: bool = False
     dump_path: str = "backtest/output"
@@ -241,7 +241,6 @@ class AvandraConfig(BaseModel):
 
 
 class GhostSLConfig(BaseModel):
-    enabled: bool = False
     tick_size: Optional[float] = None
     dump_json: bool = False
     dump_path: str = "backtest/output"
@@ -250,7 +249,6 @@ class GhostSLConfig(BaseModel):
 
 
 class WallHunterConfig(BaseModel):
-    enabled: bool = False
     pip_size: Optional[float] = None
     pip_size_by_symbol: Dict[str, float] = Field(default_factory=dict)
     atr_mode: str = "TR"
@@ -275,6 +273,7 @@ class StrategyBlueprintConfig(BaseModel):
     dump_path: str = "backtest/output"
     min_size_factor: float = 0.25
     mode: str = "conservative"
+    verbose_decision_logs: bool = False
     # Optional soft bypass for strict ITEE entry gate (OFF by default).
     itee_soft_entry_enabled: bool = False
     itee_soft_entry_reasons: List[str] = Field(default_factory=lambda: ["D1_RANGE", "WAIT_H4_RANGE"])
@@ -423,6 +422,8 @@ class ConfigLoader:
 
 config = ConfigLoader()
 
+BLUEPRINT_MODULE_NAMES = ("itee", "avandra", "ghost_sl", "wall_hunter")
+
 BLUEPRINT_EFFECTIVE_TIMEFRAMES = {
     "trend_tf": "H4",
     "confirm_tf": "H1",
@@ -437,6 +438,33 @@ def _is_blueprint_primary_enabled(cfg: Dict[str, Any]) -> bool:
         return False
     bp_cfg = cfg.get("strategy_blueprint", {})
     return bool(isinstance(bp_cfg, dict) and bp_cfg.get("enabled", False))
+
+
+def resolve_blueprint_module_flags(cfg: Dict[str, Any]) -> Dict[str, bool]:
+    payload = cfg if isinstance(cfg, dict) else {}
+    modules_cfg = payload.get("modules", {}) if isinstance(payload.get("modules"), dict) else {}
+    return {
+        name: bool((modules_cfg.get(name) or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False
+        for name in BLUEPRINT_MODULE_NAMES
+    }
+
+
+def resolve_effective_blueprint_modules(cfg: Dict[str, Any]) -> Dict[str, bool]:
+    blueprint_enabled = _is_blueprint_primary_enabled(cfg)
+    configured_flags = resolve_blueprint_module_flags(cfg)
+    return {
+        name: bool(blueprint_enabled and configured_flags.get(name, False))
+        for name in BLUEPRINT_MODULE_NAMES
+    }
+
+
+def resolve_legacy_module_enable_flags(cfg: Dict[str, Any]) -> Dict[str, bool]:
+    payload = cfg if isinstance(cfg, dict) else {}
+    out: Dict[str, bool] = {}
+    for name in BLUEPRINT_MODULE_NAMES:
+        node = payload.get(name, {})
+        out[name] = bool(isinstance(node, dict) and "enabled" in node)
+    return out
 
 
 def resolve_timeframes(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -473,26 +501,9 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
     risk_cfg = payload.get("risk", {}) if isinstance(payload.get("risk"), dict) else {}
 
     blueprint_primary = bool(blueprint_cfg.get("enabled", False))
-    blueprint_modules = {
-        "itee": bool((modules_cfg.get("itee") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
-        "avandra": bool((modules_cfg.get("avandra") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
-        "ghost_sl": bool((modules_cfg.get("ghost_sl") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
-        "wall_hunter": bool((modules_cfg.get("wall_hunter") or {}).get("enabled", False)) if isinstance(modules_cfg, dict) else False,
-    }
-    standalone_modules = {
-        "itee": bool((payload.get("itee") or {}).get("enabled", False)) if isinstance(payload.get("itee"), dict) else False,
-        "avandra": bool((payload.get("avandra") or {}).get("enabled", False)) if isinstance(payload.get("avandra"), dict) else False,
-        "ghost_sl": bool((payload.get("ghost_sl") or {}).get("enabled", False)) if isinstance(payload.get("ghost_sl"), dict) else False,
-        "wall_hunter": bool((payload.get("wall_hunter") or {}).get("enabled", False)) if isinstance(payload.get("wall_hunter"), dict) else False,
-    }
-    module_effective = {
-        name: bool(blueprint_primary and blueprint_modules.get(name, False))
-        for name in ("itee", "avandra", "ghost_sl", "wall_hunter")
-    }
-    observer_effective = {
-        name: bool((not blueprint_primary) and standalone_modules.get(name, False))
-        for name in ("itee", "avandra", "ghost_sl", "wall_hunter")
-    }
+    blueprint_modules = resolve_blueprint_module_flags(payload)
+    module_effective = resolve_effective_blueprint_modules(payload)
+    legacy_enable_flags = resolve_legacy_module_enable_flags(payload)
 
     effective_tf = resolve_timeframes(payload)
     confirm_tf_enabled = bool(effective_tf.get("confirm_tf_enabled", False))
@@ -503,8 +514,8 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
     warnings: List[str] = []
     if (not blueprint_primary) and any(blueprint_modules.values()):
         warnings.append("BLUEPRINT_MODULES_IGNORED_WHEN_BLUEPRINT_DISABLED")
-    if blueprint_primary and any(standalone_modules.values()):
-        warnings.append("STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED")
+    if any(legacy_enable_flags.values()):
+        warnings.append("LEGACY_MODULE_ENABLE_FLAGS_IGNORED")
     if (not news_filter_enabled) and news_filter_fail_mode == "BLOCK":
         warnings.append("NEWS_FAIL_MODE_IGNORED_WHEN_FILTER_DISABLED")
     if blueprint_primary:
@@ -522,7 +533,7 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
             warnings.append("STRATEGY_TIMEFRAMES_IGNORED_WHEN_BLUEPRINT_ENABLED")
 
     return {
-        "strategy_mode": "BLUEPRINT_PRIMARY" if blueprint_primary else "LEGACY_SIGNAL_LAYER",
+        "strategy_mode": "BLUEPRINT_4MODULE" if blueprint_primary else "NO_ACTIVE_STRATEGY",
         "blueprint_primary_enabled": blueprint_primary,
         "timeframes": {
             "trend_tf": str(effective_tf.get("trend_tf", "H4")).upper(),
@@ -533,9 +544,8 @@ def resolve_config_contracts(cfg: Dict[str, Any]) -> Dict[str, Any]:
         },
         "modules": {
             "blueprint_flags": blueprint_modules,
-            "standalone_flags": standalone_modules,
             "effective_blueprint_modules": module_effective,
-            "effective_standalone_observers": observer_effective,
+            "legacy_enable_flags_present": legacy_enable_flags,
         },
         "gates": {
             "direction_mode": direction_mode,
@@ -575,10 +585,10 @@ def render_config_contract_summary(contract: Dict[str, Any]) -> List[str]:
         )
     )
     lines.append(
-        "[CONFIG-CONTRACT] modules effective_blueprint=%s effective_observers=%s"
+        "[CONFIG-CONTRACT] modules effective_blueprint=%s legacy_enable_flags=%s"
         % (
             str(mods.get("effective_blueprint_modules", {})),
-            str(mods.get("effective_standalone_observers", {})),
+            str(mods.get("legacy_enable_flags_present", {})),
         )
     )
     lines.append(
@@ -606,6 +616,7 @@ __all__ = [
     "config",
     "ConfigLoader",
     "_ConfigModel",
+    "BLUEPRINT_MODULE_NAMES",
     "RiskConfig",
     "StrategyConfig",
     "LoggingConfig",
@@ -619,4 +630,7 @@ __all__ = [
     "resolve_timeframes",
     "resolve_config_contracts",
     "render_config_contract_summary",
+    "resolve_blueprint_module_flags",
+    "resolve_effective_blueprint_modules",
+    "resolve_legacy_module_enable_flags",
 ]

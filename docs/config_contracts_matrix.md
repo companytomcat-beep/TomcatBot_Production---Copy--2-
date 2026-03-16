@@ -9,7 +9,7 @@
 |---|---|---|
 | استراتژی اصلی | `strategy_blueprint.enabled` | اگر `true` باشد، مسیر اصلی سیگنال از بلوپرینت می‌آید. |
 | ماژول‌های بلوپرینت | `modules.*.enabled` | فقط وقتی اثر دارند که بلوپرینت فعال باشد. |
-| ناظرهای مستقل | `itee.enabled` / `avandra.enabled` / `ghost_sl.enabled` / `wall_hunter.enabled` | فقط وقتی بلوپرینت خاموش است به‌عنوان ناظر اجرا می‌شوند. |
+| پارامترهای ماژول | `itee.*` / `avandra.*` / `ghost_sl.*` / `wall_hunter.*` | فقط بسته پارامتر هستند و فعال‌سازی‌شان از `modules.*.enabled` می‌آید. |
 | قرارداد تایم‌فریم | `strategy.trend_tf` / `strategy.confirm_tf` / `strategy.entry_tf` | تعریف بازه‌های موثر روند، تایید و ورود. |
 | تایید تایم میانی | `strategy.confirm_tf_enabled` | روشن یا خاموش کردن بازه تایید میانی در قرارداد فعلی. |
 | فروش | `strategy.sell_signals_enabled` | فعال‌سازی سمت فروش؛ مستقل از MTF. |
@@ -25,8 +25,8 @@
 1. **بلوپرینت خاموش + فلگ ماژول‌های بلوپرینت روشن**
 کد هشدار: `BLUEPRINT_MODULES_IGNORED_WHEN_BLUEPRINT_DISABLED`
 
-2. **بلوپرینت روشن + فلگ ناظر مستقل روشن**
-کد هشدار: `STANDALONE_MODULE_FLAGS_IGNORED_WHEN_BLUEPRINT_ENABLED`
+2. **وجود فلگ فعال‌سازی قدیمی داخل بخش پارامتر ماژول**
+کد هشدار: `LEGACY_MODULE_ENABLE_FLAGS_IGNORED`
 
 3. **Production V2 روشن + Selection V2 خاموش**
 کد هشدار: `SCORING_V2_PRODUCTION_IGNORED_WHEN_SELECTION_DISABLED`
@@ -68,7 +68,7 @@
 3. `strategy.scoring_v2_production_enabled: true`
 4. وضعیت `warnings` در لاگ شروع را چک کن (نباید هشدار بحرانی داشته باشد).
 
-### اجرای Legacy
-1. `strategy_blueprint.enabled: false`
-2. فلگ‌های `modules.*.enabled` را خاموش نگه دار.
-3. اگر ناظر مستقل لازم است، فقط از `itee.enabled`/`avandra.enabled`/`ghost_sl.enabled`/`wall_hunter.enabled` استفاده کن.
+### پاک‌سازی امن قرارداد
+1. فعال‌سازی ماژول را فقط در `modules.*.enabled` نگه دار.
+2. از گذاشتن `enabled` داخل `itee`/`avandra`/`ghost_sl`/`wall_hunter` خودداری کن.
+3. اگر هشداری در `warnings` با کد `LEGACY_MODULE_ENABLE_FLAGS_IGNORED` دیدی، آن پرچم قدیمی را از کانفیگ حذف کن.

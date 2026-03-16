@@ -52,5 +52,19 @@
 | TASK-0145 | Audit pre-war 20-day opportunities and trades | done | high | [TASK-0144] | task_manager/done/TASK-0145-audit-prewar-20d-opportunities-and-trades-2026-03-15_13-22-10.md |
 | TASK-0146 | Fix blueprint and ITEE holiday-gap bugs | done | critical | [TASK-0144, TASK-0145] | task_manager/done/TASK-0146-fix-blueprint-and-itee-holiday-gap-bugs-2026-03-15_13-28-57.md |
 | TASK-0147 | Build stage tracing and overnight backtest loop | todo | critical | [TASK-0134, TASK-0140, TASK-0143, TASK-0146] | task_manager/todo/TASK-0147-build-stage-tracing-and-overnight-backtest-loop-2026-03-15_18-08-35.md |
+| TASK-0148 | Optimize ITEE hot path for two-month backtests | done | critical | [TASK-0147] | task_manager/done/TASK-0148-optimize-itee-hot-path-for-two-month-backtests-2026-03-16_09-45-40.md |
+| TASK-0149 | Assess acceptable profit factor for the current trading bot | done | medium | [] | task_manager/done/TASK-0149-assess-acceptable-profit-factor-2026-03-16_09-52-53.md |
+| TASK-0150 | Assess reasonable single-symbol trade count for the current bot | done | medium | [] | task_manager/done/TASK-0150-assess-reasonable-single-symbol-trade-count-2026-03-16_10-01-39.md |
+| TASK-0151 | Optimize Avandra hot path for backtest runtime | done | critical | [TASK-0148] | task_manager/done/TASK-0151-optimize-avandra-hot-path-for-backtest-runtime-2026-03-16_10-02-49.md |
+| TASK-0152 | Estimate monthly USDJPY trades and opportunity count | done | medium | [] | task_manager/done/TASK-0152-estimate-usdjpy-monthly-trades-and-opportunities-2026-03-16_10-09-28.md |
+| TASK-0153 | Deep critical-path bug audit for runtime and backtest | todo | critical | [TASK-0146, TASK-0148, TASK-0151] | task_manager/todo/TASK-0153-deep-critical-path-bug-audit-2026-03-16_10-20-25.md |
+| TASK-0154 | Explain the meaning of opportunity cluster for USDJPY analysis | done | low | [] | task_manager/done/TASK-0154-explain-opportunity-cluster-meaning-2026-03-16_10-29-23.md |
+| TASK-0155 | Assess whether current USDJPY trade count behavior is natural | done | low | [] | task_manager/done/TASK-0155-assess-naturalness-of-usdjpy-trade-count-2026-03-16_10-32-52.md |
+| TASK-0156 | Optimize backtest main loop hot path | done | critical | [TASK-0151, TASK-0153] | task_manager/done/TASK-0156-optimize-backtest-main-loop-hot-path-2026-03-16_10-35-45.md |
+| TASK-0157 | Optimize runtime frame slicing | todo | critical | [TASK-0156] | task_manager/todo/TASK-0157-optimize-runtime-frame-slicing-2026-03-16_10-52-30.md |
+| TASK-0158 | Add fast iteration mode for backtests | done | critical | [TASK-0156, TASK-0157] | task_manager/done/TASK-0158-add-fast-iteration-mode-for-backtests-2026-03-16_11-22-10.md |
+| TASK-0159 | Run USDJPY pre-war one-month backtest and quality analysis | done | critical | [TASK-0134, TASK-0140, TASK-0146, TASK-0158] | task_manager/done/TASK-0159-run-usdjpy-prewar-1m-backtest-and-quality-analysis-2026-03-16_11-35-20.md |
+| TASK-0160 | Build strategy quality recovery plan | done | critical | [TASK-0140, TASK-0143, TASK-0146, TASK-0153, TASK-0159] | task_manager/done/TASK-0160-build-strategy-quality-recovery-plan-2026-03-16_12-05-10.md |
+| TASK-0161 | Clean active runtime and config from legacy strategy contamination | done | critical | [TASK-0159, TASK-0160] | task_manager/done/TASK-0161-clean-main-and-config-from-legacy-strategy-contamination-2026-03-16_12-30-30.md |
 
-Last Updated: 2026-03-15 18:26:17
+Last Updated: 2026-03-16 12:39:58

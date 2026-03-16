@@ -59,14 +59,6 @@ from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception, snapshot_exception_counters
 from core.runtime_control import read_control_state, write_control_state
-from core.itee.integration import is_enabled as is_itee_enabled
-from core.itee.integration import run_itee_observer
-from core.avandra_v9.integration import is_enabled as is_avandra_enabled
-from core.avandra_v9.integration import run_avandra_observer
-from core.sl_finder_ghost.integration import is_enabled as is_ghost_enabled
-from core.sl_finder_ghost.integration import run_ghost_observer
-from core.wall_hunter.integration import is_enabled as is_wall_hunter_enabled
-from core.wall_hunter.integration import run_wall_hunter_observer
 from core.strategy_blueprint.runtime_bridge import (
     generate_runtime_signals,
     is_primary_strategy_enabled,
@@ -777,24 +769,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             signal_log_level = level_from_name(logging_cfg.get('signal_detect_log_min_level', 'DEBUG'), default=logging.DEBUG)
             if signal_log_enabled:
                 install_signal_console_coloring()
-            itee_enabled = bool(is_itee_enabled(cfg_local))
-            itee_recommended_candles = max(30, int((cfg_local.get("itee", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 500)))
-            avandra_enabled = bool(is_avandra_enabled(cfg_local))
-            avandra_recommended_candles = max(
-                40,
-                int((cfg_local.get("avandra", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 500)),
-            )
-            ghost_enabled = bool(is_ghost_enabled(cfg_local))
-            ghost_recommended_candles = max(
-                20,
-                int((cfg_local.get("ghost_sl", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 120)),
-            )
-            wall_hunter_enabled = bool(is_wall_hunter_enabled(cfg_local))
-            wall_hunter_recommended_candles = max(
-                300,
-                int((cfg_local.get("wall_hunter", {}) if isinstance(cfg_local, dict) else {}).get("recommended_candles", 320)),
-            )
-            blueprint_primary = bool(is_primary_strategy_enabled(cfg_local if isinstance(cfg_local, dict) else {}))
             unified_tf_requirements = compute_unified_timeframe_requirements(
                 cfg_local if isinstance(cfg_local, dict) else {}
             )
@@ -822,15 +796,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
             dedup_bucket_atr_mult = 0.25
             signal_log_enabled = False
             signal_log_level = logging.DEBUG
-            itee_enabled = False
-            itee_recommended_candles = 500
-            avandra_enabled = False
-            avandra_recommended_candles = 500
-            ghost_enabled = False
-            ghost_recommended_candles = 120
-            wall_hunter_enabled = False
-            wall_hunter_recommended_candles = 320
-            blueprint_primary = False
             unified_tf_requirements = {"H4": 300, "H1": 300, "M15": 300, "D1": 300}
             symbol_cfg_map = {str(sym).upper(): (cfg_local if isinstance(cfg_local, dict) else {}) for sym in symbols}
 
@@ -946,24 +911,6 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     closed_only=bool(signal_use_closed_bars_only),
                     incremental=bool(incremental_enabled),
                 )
-                shared_tf_frame_cache: Dict[Tuple[str, int], Optional[Any]] = {}
-
-                def _shared_tf_frame(tf_name: str, req_count: int):
-                    tf_key = str(tf_name).upper()
-                    cnt = max(1, int(req_count or 1))
-                    cache_key = (tf_key, cnt)
-                    if cache_key in shared_tf_frame_cache:
-                        return shared_tf_frame_cache[cache_key]
-                    frame = shared_tf_frames.get(tf_key)
-                    if frame is None or getattr(frame, "empty", True):
-                        shared_tf_frame_cache[cache_key] = None
-                        return None
-                    if len(frame) > cnt:
-                        sliced = frame.tail(cnt).reset_index(drop=True).copy()
-                    else:
-                        sliced = frame.copy()
-                    shared_tf_frame_cache[cache_key] = sliced
-                    return sliced
 
                 bundle = load_symbol_mtf_data(
                     BASE_DIR,
@@ -973,91 +920,7 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                     preloaded_by_tf=shared_tf_frames,
                 )
                 df_entry = bundle.get('df_entry')
-                df_trend = bundle.get('df_trend')
-                df_confirm = bundle.get('df_confirm')
                 primary_tf = str(bundle.get('primary_tf') or scan_tf).upper()
-                pipeline_frames = {
-                    'df_entry': df_entry,
-                    'df_trend': df_trend,
-                    'df_confirm': df_confirm,
-                }
-                _ = pipeline_frames
-                if itee_enabled and not blueprint_primary:
-                    try:
-                        run_itee_observer(
-                            symbol=symbol,
-                            d1_df=_shared_tf_frame("D1", itee_recommended_candles),
-                            h4_df=_shared_tf_frame("H4", itee_recommended_candles),
-                            h1_df=_shared_tf_frame("H1", itee_recommended_candles),
-                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                            logger=logging.getLogger(__name__),
-                        )
-                    except Exception:
-                        record_exception(
-                            "main.run_cycle",
-                            operation="itee_observer",
-                            logger=logging.getLogger(__name__),
-                            symbol=symbol,
-                            timeframe=primary_tf,
-                            recoverable=True,
-                        )
-
-                if avandra_enabled and not blueprint_primary:
-                    try:
-                        run_avandra_observer(
-                            symbol=symbol,
-                            h4_df=_shared_tf_frame("H4", avandra_recommended_candles),
-                            h1_df=_shared_tf_frame("H1", avandra_recommended_candles),
-                            m15_df=_shared_tf_frame("M15", avandra_recommended_candles),
-                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                            logger=logging.getLogger(__name__),
-                        )
-                    except Exception:
-                        record_exception(
-                            "main.run_cycle",
-                            operation="avandra_observer",
-                            logger=logging.getLogger(__name__),
-                            symbol=symbol,
-                            timeframe=primary_tf,
-                            recoverable=True,
-                        )
-
-                if ghost_enabled and not blueprint_primary:
-                    try:
-                        run_ghost_observer(
-                            symbol=symbol,
-                            h4_df=_shared_tf_frame("H4", ghost_recommended_candles),
-                            h1_df=_shared_tf_frame("H1", ghost_recommended_candles),
-                            m15_df=_shared_tf_frame("M15", ghost_recommended_candles),
-                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                            logger=logging.getLogger(__name__),
-                        )
-                    except Exception:
-                        record_exception(
-                            "main.run_cycle",
-                            operation="ghost_observer",
-                            logger=logging.getLogger(__name__),
-                            symbol=symbol,
-                            timeframe=primary_tf,
-                            recoverable=True,
-                        )
-                if wall_hunter_enabled and not blueprint_primary:
-                    try:
-                        run_wall_hunter_observer(
-                            symbol=symbol,
-                            h4_df=_shared_tf_frame("H4", wall_hunter_recommended_candles),
-                            cfg=cfg_symbol if isinstance(cfg_symbol, dict) else {},
-                            logger=logging.getLogger(__name__),
-                        )
-                    except Exception:
-                        record_exception(
-                            "main.run_cycle",
-                            operation="wall_hunter_observer",
-                            logger=logging.getLogger(__name__),
-                            symbol=symbol,
-                            timeframe=primary_tf,
-                            recoverable=True,
-                        )
 
                 if df_entry is not None and len(df_entry) > 0:
                     df = df_entry
@@ -1124,28 +987,27 @@ def run_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -> int
                         logger=logging.getLogger(__name__),
                     )
                     try:
-                        sdiag = snapshot_blueprint_diagnostics() if blueprint_primary else {}
+                        sdiag = snapshot_blueprint_diagnostics() or {}
                         cycle_detected_signals += int(sdiag.get("detected_count", 0) or 0)
                         cycle_accepted_signals += int(sdiag.get("accepted_count", 0) or 0)
-                        if not blueprint_primary:
-                            rr_summary = update_reject_report(
-                                cfg_local if isinstance(cfg_local, dict) else {},
-                                state=_reject_report_state,
-                                symbol=symbol,
-                                signal_log_diag=sdiag,
+                        rr_summary = update_reject_report(
+                            cfg_local if isinstance(cfg_local, dict) else {},
+                            state=_reject_report_state,
+                            symbol=symbol,
+                            signal_log_diag=sdiag,
+                        )
+                        _reject_report_stats["updates"] = int(_reject_report_stats.get("updates", 0) or 0) + 1
+                        _reject_report_stats["last_reason"] = str(rr_summary.get("reason", "UNKNOWN"))
+                        if bool(rr_summary.get("flushed", False)):
+                            _reject_report_stats["flush_count"] = int(
+                                _reject_report_stats.get("flush_count", 0) or 0
+                            ) + 1
+                            _reject_report_stats["last_path"] = rr_summary.get("path")
+                            logging.info(
+                                "[REJECT-REPORT] flushed path=%s symbol=%s",
+                                rr_summary.get("path"),
+                                symbol,
                             )
-                            _reject_report_stats["updates"] = int(_reject_report_stats.get("updates", 0) or 0) + 1
-                            _reject_report_stats["last_reason"] = str(rr_summary.get("reason", "UNKNOWN"))
-                            if bool(rr_summary.get("flushed", False)):
-                                _reject_report_stats["flush_count"] = int(
-                                    _reject_report_stats.get("flush_count", 0) or 0
-                                ) + 1
-                                _reject_report_stats["last_path"] = rr_summary.get("path")
-                                logging.info(
-                                    "[REJECT-REPORT] flushed path=%s symbol=%s",
-                                    rr_summary.get("path"),
-                                    symbol,
-                                )
                     except Exception:
                         record_exception(
                             "main.run_cycle",
@@ -2189,6 +2051,7 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
             'time_mgmt_max_loss_r_multiple': float(execution_cfg.get('time_mgmt_max_loss_r_multiple', 0.2)),
             'time_mgmt_min_progress_r': float(execution_cfg.get('time_mgmt_min_progress_r', 0.2)),
         }
+        verbose_management_logs = bool(execution_cfg.get('verbose_management_logs', False))
         tf_cfg = config_loader.resolve_timeframes(cfg)
         entry_tf_cfg = str(tf_cfg.get('entry_tf') or 'M15').upper()
         management_tf = _resolve_management_timeframe(cfg)
@@ -2306,6 +2169,7 @@ def manage_active_trades(engine_obj: Any, verbose: bool = False) -> None:
                     time_mgmt_cfg=time_mgmt_cfg,
                     management_timeframe=management_tf,
                     entry_timeframe=entry_tf_cfg,
+                    verbose_management_logs=verbose_management_logs,
                 )
 
                 for old_trade, new_trade in zip(symbol_trades, updated_symbol_trades):

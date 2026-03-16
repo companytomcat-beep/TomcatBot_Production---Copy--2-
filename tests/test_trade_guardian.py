@@ -123,3 +123,19 @@ def test_break_even_uses_fill_entry_price_when_available():
     out = manage_open_positions(positions, df, be_enabled=True, be_trigger_rr=1.0, trailing_enabled=False)
     assert len(out) == 1
     assert round(float(out[0]['sl']), 6) == round(1.0010, 6)
+
+
+def test_management_logs_are_quiet_by_default(caplog):
+    recs = [
+        {'open': 0.99, 'high': 1.00, 'low': 0.98, 'close': 0.995},
+        {'open': 0.995, 'high': 1.01, 'low': 0.99, 'close': 1.00},
+        {'open': 1.00, 'high': 1.02, 'low': 0.99, 'close': 1.02},
+    ]
+    df = pd.DataFrame(recs)
+    positions = [{'symbol': 'TEST', 'type': 'buy', 'entry': 1.00, 'sl': 0.98, 'tp': 1.04, 'position_ticket': 1}]
+
+    with caplog.at_level('INFO'):
+        out = manage_open_positions(positions, df, trailing_enabled=False)
+
+    assert len(out) == 1
+    assert not any('Moving SL to break-even+offset' in rec.getMessage() for rec in caplog.records)

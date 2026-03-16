@@ -268,6 +268,7 @@ def manage_open_positions(
     time_mgmt_cfg: Optional[Dict[str, Any]] = None,
     management_timeframe: Optional[str] = None,
     entry_timeframe: Optional[str] = None,
+    verbose_management_logs: bool = False,
 ) -> List[Dict[str, Any]]:
     """Manage open positions: apply break-even and structure-based trailing stop with ATR buffer.
 
@@ -320,6 +321,7 @@ def manage_open_positions(
         entry_timeframe=entry_timeframe,
     )
     tm_enabled = bool(tm_cfg.get("time_mgmt_enabled", False))
+    management_log = logger.info if bool(verbose_management_logs) else logger.debug
 
     updated = []
     for pos in positions:
@@ -376,7 +378,7 @@ def manage_open_positions(
                         else:
                             be_sl = None
                     if be_sl is not None and (sl is None or be_sl > float(sl)):
-                        logger.info(
+                        management_log(
                             'Moving SL to break-even+offset for position %s (entry=%s -> sl=%s, rr=%.3f trigger=%.3f)',
                             p.get('position_ticket'),
                             entry,
@@ -435,7 +437,7 @@ def manage_open_positions(
                             else:
                                 desired_sl = None
                     if desired_sl is not None:
-                        logger.info(
+                        management_log(
                             'Trailing SL for position %s to %s (buffer=%.6f, rr=%.3f)',
                             p.get('position_ticket'),
                             desired_sl,
@@ -465,11 +467,11 @@ def manage_open_positions(
                             try:
                                 if close_vol and close_vol > 0:
                                     close_res = engine.close_position(ticket, p.get('symbol'), volume=close_vol, position_type='BUY')
-                                    logger.info('Partial close executed for %s ticket %s vol=%s result=%s', p.get('symbol'), ticket, close_vol, close_res)
+                                    management_log('Partial close executed for %s ticket %s vol=%s result=%s', p.get('symbol'), ticket, close_vol, close_res)
                                 else:
                                     # best-effort: close by ticket without volume if API supports
                                     close_res = engine.close_position(ticket, p.get('symbol'))
-                                    logger.info('Partial close (best-effort) executed for %s ticket %s result=%s', p.get('symbol'), ticket, close_res)
+                                    management_log('Partial close (best-effort) executed for %s ticket %s result=%s', p.get('symbol'), ticket, close_res)
                                 if isinstance(close_res, dict):
                                     partial_closed = bool(close_res.get('success'))
                                 else:
@@ -484,9 +486,9 @@ def manage_open_positions(
                                 if ticket:
                                     get_state_manager().update_trade(str(ticket), partial_taken=1)
                                     try:
-                                        logger.info('[%s] STATE_PERSIST_PARTIAL: ticket=%s symbol=%s', __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(), str(ticket), p.get('symbol'))
+                                        management_log('[%s] STATE_PERSIST_PARTIAL: ticket=%s symbol=%s', __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(), str(ticket), p.get('symbol'))
                                     except Exception:
-                                        logger.info('STATE_PERSIST_PARTIAL: ticket=%s', str(ticket))
+                                        management_log('STATE_PERSIST_PARTIAL: ticket=%s', str(ticket))
                             except Exception:
                                 logger.exception('Failed to persist partial_taken for %s', p.get('position_ticket'))
                 except Exception:
@@ -522,7 +524,7 @@ def manage_open_positions(
                         else:
                             be_sl = None
                     if be_sl is not None and (sl is None or be_sl < float(sl)):
-                        logger.info(
+                        management_log(
                             'Moving SL to break-even+offset for position %s (entry=%s -> sl=%s, rr=%.3f trigger=%.3f)',
                             p.get('position_ticket'),
                             entry,
@@ -581,7 +583,7 @@ def manage_open_positions(
                             else:
                                 desired_sl = None
                     if desired_sl is not None:
-                        logger.info(
+                        management_log(
                             'Trailing SL for position %s to %s (buffer=%.6f, rr=%.3f)',
                             p.get('position_ticket'),
                             desired_sl,
@@ -609,10 +611,10 @@ def manage_open_positions(
                             try:
                                 if close_vol and close_vol > 0:
                                     close_res = engine.close_position(ticket, p.get('symbol'), volume=close_vol, position_type='SELL')
-                                    logger.info('Partial close executed for %s ticket %s vol=%s result=%s', p.get('symbol'), ticket, close_vol, close_res)
+                                    management_log('Partial close executed for %s ticket %s vol=%s result=%s', p.get('symbol'), ticket, close_vol, close_res)
                                 else:
                                     close_res = engine.close_position(ticket, p.get('symbol'))
-                                    logger.info('Partial close (best-effort) executed for %s ticket %s result=%s', p.get('symbol'), ticket, close_res)
+                                    management_log('Partial close (best-effort) executed for %s ticket %s result=%s', p.get('symbol'), ticket, close_res)
                                 if isinstance(close_res, dict):
                                     partial_closed = bool(close_res.get('success'))
                                 else:
@@ -626,9 +628,9 @@ def manage_open_positions(
                                 if ticket:
                                     get_state_manager().update_trade(str(ticket), partial_taken=1)
                                     try:
-                                        logger.info('[%s] STATE_PERSIST_PARTIAL: ticket=%s symbol=%s', __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(), str(ticket), p.get('symbol'))
+                                        management_log('[%s] STATE_PERSIST_PARTIAL: ticket=%s symbol=%s', __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(), str(ticket), p.get('symbol'))
                                     except Exception:
-                                        logger.info('STATE_PERSIST_PARTIAL: ticket=%s', str(ticket))
+                                        management_log('STATE_PERSIST_PARTIAL: ticket=%s', str(ticket))
                             except Exception:
                                 logger.exception('Failed to persist partial_taken for %s', p.get('position_ticket'))
                 except Exception:
@@ -664,7 +666,7 @@ def manage_open_positions(
                         new_phase = "PROTECTION"
                     if new_phase and str(p.get("_tm_time_phase", "")) != new_phase:
                         p["_tm_time_phase"] = new_phase
-                        logger.info(
+                        management_log(
                             "TIME_MGMT phase transition ticket=%s symbol=%s phase=%s age_bars=%s progress_r=%.3f",
                             p.get("position_ticket"),
                             p.get("symbol"),

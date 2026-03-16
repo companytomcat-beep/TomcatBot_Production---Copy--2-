@@ -53,33 +53,26 @@ def _with_time_column(df: Optional[pd.DataFrame]) -> pd.DataFrame:
 
 
 def compute_required_mtf_bar_counts(cfg: Dict[str, Any]) -> Dict[str, int]:
-    """Compute deterministic minimum bars required per MTF role."""
+    """Compute deterministic minimum bars required for active runtime guards."""
     strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
-    base_swing = max(1, _safe_int(strategy_cfg.get("swing_window", 5), 5))
-    trend_swing = max(1, _safe_int(strategy_cfg.get("trend_swing_window", base_swing), base_swing))
-    entry_swing = max(1, _safe_int(strategy_cfg.get("entry_swing_window", base_swing), base_swing))
+    structural_base = 200
+    trend_required = structural_base
+    confirm_required = structural_base
+    entry_required = structural_base
 
-    trend_lookback = max(50, _safe_int(strategy_cfg.get("trend_structure_lookback", 200), 200))
-    confirm_lookback = max(50, _safe_int(strategy_cfg.get("confirm_structure_lookback", trend_lookback), trend_lookback))
-    entry_struct_lookback = max(50, _safe_int(strategy_cfg.get("entry_structure_lookback", 200), 200))
-    liquidity_lb = max(50, _safe_int(strategy_cfg.get("liquidity_context_lookback_bars", 160), 160))
-    sweep_anchor_lb = max(20, _safe_int(strategy_cfg.get("sweep_anchor_lookback_bars", 60), 60))
-    warmup_bars = max(10, _safe_int(strategy_cfg.get("structure_warmup_bars", 50), 50))
+    if bool(strategy_cfg.get("entry_structure_confirm_enabled", True)):
+        entry_required = max(
+            entry_required,
+            structural_base,
+            _safe_int(strategy_cfg.get("entry_structure_confirm_lookback_bars", 6), 6) + 32,
+        )
 
-    trend_required = trend_lookback + (2 * trend_swing) + warmup_bars
-    confirm_required = confirm_lookback + (2 * trend_swing) + warmup_bars
-    entry_required = max(entry_struct_lookback, liquidity_lb, sweep_anchor_lb) + (2 * entry_swing) + warmup_bars
-
-    trend_fetch_override = _safe_int(strategy_cfg.get("trend_fetch_bars", 0), 0)
-    confirm_fetch_override = _safe_int(strategy_cfg.get("confirm_fetch_bars", 0), 0)
-    entry_fetch_override = _safe_int(strategy_cfg.get("entry_fetch_bars", 0), 0)
-
-    if trend_fetch_override > 0:
-        trend_required = max(trend_required, trend_fetch_override)
-    if confirm_fetch_override > 0:
-        confirm_required = max(confirm_required, confirm_fetch_override)
-    if entry_fetch_override > 0:
-        entry_required = max(entry_required, entry_fetch_override)
+    if bool(strategy_cfg.get("liquidity_context_enabled", True)):
+        entry_required = max(
+            entry_required,
+            _safe_int(strategy_cfg.get("liquidity_context_lookback_bars", 160), 160),
+            _safe_int(strategy_cfg.get("liquidity_sweep_lookback_bars", 24), 24) + 32,
+        )
 
     return {
         "trend": int(trend_required),
@@ -88,12 +81,49 @@ def compute_required_mtf_bar_counts(cfg: Dict[str, Any]) -> Dict[str, int]:
     }
 
 
-def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int]:
-    """Compute unified per-timeframe candle requirements for strategy + observers.
+def _compute_blueprint_module_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int]:
+    req: Dict[str, int] = {}
+    effective_modules = config_loader.resolve_effective_blueprint_modules(cfg)
+    if not any(effective_modules.values()):
+        return req
 
-    This allows one incremental fetch pass per symbol/timeframe and reusing the same
-    dataframes across signal pipeline + ITEE/AVANDRA/Ghost/WallHunter observers.
-    """
+    itee_cfg = cfg.get("itee", {}) if isinstance(cfg.get("itee", {}), dict) else {}
+    av_cfg = cfg.get("avandra", {}) if isinstance(cfg.get("avandra", {}), dict) else {}
+    ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg.get("ghost_sl", {}), dict) else {}
+    wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg.get("wall_hunter", {}), dict) else {}
+
+    def _bump(tf_name: str, bars: int) -> None:
+        tf_key = _normalize_timeframe(tf_name, tf_name)
+        req[tf_key] = max(int(req.get(tf_key, 0)), int(bars))
+
+    if effective_modules.get("itee", False):
+        bars = max(
+            30,
+            _safe_int(itee_cfg.get("recommended_candles", 500), 500),
+            _safe_int(itee_cfg.get("min_candles", 200), 200),
+        )
+        for tf_name in ("D1", "H4", "H1"):
+            _bump(tf_name, bars)
+
+    if effective_modules.get("avandra", False):
+        bars = max(40, _safe_int(av_cfg.get("recommended_candles", 500), 500))
+        for tf_name in ("H4", "H1", "M15"):
+            _bump(tf_name, bars)
+
+    if effective_modules.get("ghost_sl", False):
+        bars = max(20, _safe_int(ghost_cfg.get("recommended_candles", 120), 120))
+        for tf_name in ("H4", "H1", "M15"):
+            _bump(tf_name, bars)
+
+    if effective_modules.get("wall_hunter", False):
+        bars = max(300, _safe_int(wall_cfg.get("recommended_candles", 320), 320))
+        _bump("H4", bars)
+
+    return req
+
+
+def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int]:
+    """Compute unified per-timeframe candle requirements for active runtime + blueprint."""
     req: Dict[str, int] = {"D1": 0, "H4": 0, "H1": 0, "M15": 0}
     tf_cfg = config_loader.resolve_timeframes(cfg)
     trend_tf = _normalize_timeframe(tf_cfg.get("trend_tf"), "H4")
@@ -107,45 +137,8 @@ def compute_unified_timeframe_requirements(cfg: Dict[str, Any]) -> Dict[str, int
     if confirm_enabled:
         req[confirm_tf] = max(int(req.get(confirm_tf, 0)), int(bars_required.get("confirm", 0) or 0))
 
-    if isinstance(cfg, dict):
-        bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg.get("strategy_blueprint", {}), dict) else {}
-        bp_mods = cfg.get("modules", {}) if isinstance(cfg.get("modules", {}), dict) else {}
-        bp_enabled = bool(bp_cfg.get("enabled", False))
-
-        def _bp_module_enabled(name: str) -> bool:
-            node = bp_mods.get(name, {})
-            return bool(bp_enabled and isinstance(node, dict) and node.get("enabled", False))
-
-        itee_cfg = cfg.get("itee", {}) if isinstance(cfg.get("itee", {}), dict) else {}
-        av_cfg = cfg.get("avandra", {}) if isinstance(cfg.get("avandra", {}), dict) else {}
-        ghost_cfg = cfg.get("ghost_sl", {}) if isinstance(cfg.get("ghost_sl", {}), dict) else {}
-        wall_cfg = cfg.get("wall_hunter", {}) if isinstance(cfg.get("wall_hunter", {}), dict) else {}
-
-        if bool(itee_cfg.get("enabled", False)) or _bp_module_enabled("itee"):
-            itee_n = max(
-                30,
-                _safe_int(itee_cfg.get("recommended_candles", 500), 500),
-                _safe_int(itee_cfg.get("min_candles", 200), 200),
-            )
-            req["D1"] = max(int(req.get("D1", 0)), int(itee_n))
-            req["H4"] = max(int(req.get("H4", 0)), int(itee_n))
-            req["H1"] = max(int(req.get("H1", 0)), int(itee_n))
-
-        if bool(av_cfg.get("enabled", False)) or _bp_module_enabled("avandra"):
-            av_n = max(40, _safe_int(av_cfg.get("recommended_candles", 500), 500))
-            req["H4"] = max(int(req.get("H4", 0)), int(av_n))
-            req["H1"] = max(int(req.get("H1", 0)), int(av_n))
-            req["M15"] = max(int(req.get("M15", 0)), int(av_n))
-
-        if bool(ghost_cfg.get("enabled", False)) or _bp_module_enabled("ghost_sl"):
-            ghost_n = max(20, _safe_int(ghost_cfg.get("recommended_candles", 120), 120))
-            req["H4"] = max(int(req.get("H4", 0)), int(ghost_n))
-            req["H1"] = max(int(req.get("H1", 0)), int(ghost_n))
-            req["M15"] = max(int(req.get("M15", 0)), int(ghost_n))
-
-        if bool(wall_cfg.get("enabled", False)) or _bp_module_enabled("wall_hunter"):
-            wall_n = max(300, _safe_int(wall_cfg.get("recommended_candles", 320), 320))
-            req["H4"] = max(int(req.get("H4", 0)), int(wall_n))
+    for tf_name, bars in _compute_blueprint_module_timeframe_requirements(cfg).items():
+        req[tf_name] = max(int(req.get(tf_name, 0)), int(bars))
 
     # Keep only strictly positive requirements.
     return {str(k).upper(): int(v) for k, v in req.items() if int(v) > 0}
@@ -1111,12 +1104,16 @@ def load_symbol_mtf_data(
     closed_only = bool(execution_cfg.get("signal_use_closed_bars_only", False))
     incremental_enabled = bool(execution_cfg.get("incremental_data_enabled", False))
     bars_required = compute_required_mtf_bar_counts(cfg)
+    unified_requirements = compute_unified_timeframe_requirements(cfg)
 
     preload_map = preloaded_by_tf if isinstance(preloaded_by_tf, dict) else {}
 
     def _load_or_preloaded(tf_name: str, role_key: str) -> pd.DataFrame:
-        req = bars_required.get(role_key)
         tf_norm = _normalize_timeframe(tf_name, tf_name)
+        req = max(
+            int(bars_required.get(role_key, 0) or 0),
+            int(unified_requirements.get(tf_norm, 0) or 0),
+        )
         if tf_norm in preload_map:
             pre = _with_time_column(preload_map.get(tf_norm))
             if req is not None and int(req) > 0 and len(pre) > int(req):

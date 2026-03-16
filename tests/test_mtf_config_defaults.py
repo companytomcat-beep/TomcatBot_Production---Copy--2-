@@ -47,7 +47,6 @@ def test_backtest_collision_policy_default():
 
 def test_itee_defaults_safe_off():
     cfg = config_loader.ITEEConfig()
-    assert cfg.enabled is False
     assert cfg.min_candles == 200
     assert cfg.recommended_candles == 500
     assert cfg.exclude_last_candle is True
