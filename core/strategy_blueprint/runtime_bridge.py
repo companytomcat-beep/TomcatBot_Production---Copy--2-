@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -57,6 +58,21 @@ def _set_blueprint_diag(**kwargs: Any) -> None:
 
 def snapshot_blueprint_diagnostics() -> Dict[str, Any]:
     return dict(LAST_BLUEPRINT_DIAGNOSTICS)
+
+
+def _setup_diag_payload(setup: Optional[Any]) -> Dict[str, Any]:
+    if setup is None:
+        return {
+            "stage_trace": [],
+            "stage_timing_ms": {},
+        }
+    diagnostics = getattr(setup, "diagnostics", {}) or {}
+    if not isinstance(diagnostics, dict):
+        diagnostics = {}
+    return {
+        "stage_trace": list(diagnostics.get("stage_trace", []) or []),
+        "stage_timing_ms": dict(diagnostics.get("stage_timing_ms", {}) or {}),
+    }
 
 
 def signal_effective_risk_percent(signal: Any, base_risk_percent: float) -> float:
@@ -250,21 +266,25 @@ def _frame_to_bundle_candles(df: Optional[pd.DataFrame]) -> List[Candle]:
             break
     if volume_col is None:
         return []
+    required_cols = ["time", "open", "high", "low", "close", volume_col]
+    if delta_col is not None:
+        required_cols.append(delta_col)
+    view = src.loc[:, required_cols]
     out: List[Candle] = []
-    for row_idx, (_, row) in enumerate(src.iterrows()):
+    for row_idx, row in enumerate(view.itertuples(index=False, name=None)):
         try:
-            ts = int(pd.Timestamp(row["time"]).timestamp())
+            ts = int(pd.Timestamp(row[0]).timestamp())
             delta_val = None
-            if delta_col is not None and pd.notna(row.get(delta_col)):
-                delta_val = float(row.get(delta_col))
+            if delta_col is not None and len(row) > 6 and pd.notna(row[6]):
+                delta_val = float(row[6])
             out.append(
                 Candle(
                     ts_utc=ts,
-                    open=float(row["open"]),
-                    high=float(row["high"]),
-                    low=float(row["low"]),
-                    close=float(row["close"]),
-                    volume=float(row[volume_col]),
+                    open=float(row[1]),
+                    high=float(row[2]),
+                    low=float(row[3]),
+                    close=float(row[4]),
+                    volume=float(row[5]),
                     delta=delta_val,
                 )
             )
@@ -873,8 +893,26 @@ def generate_blueprint_signals(
     bar_time: Optional[Any] = None,
 ) -> Tuple[List[Signal], Optional[Any]]:
     lg = logger or logging.getLogger(__name__)
+    started = time.perf_counter()
+
+    def emit_diag(**kwargs: Any) -> None:
+        payload = _setup_diag_payload(kwargs.get("setup"))
+        kwargs.pop("setup", None)
+        kwargs.setdefault("stage_trace", payload.get("stage_trace", []))
+        kwargs.setdefault("stage_timing_ms", payload.get("stage_timing_ms", {}))
+        kwargs.setdefault("generation_elapsed_ms", round((time.perf_counter() - started) * 1000.0, 3))
+        kwargs.setdefault(
+            "bar_time",
+            (
+                pd.to_datetime(bar_time, utc=True, errors="coerce").isoformat()
+                if bar_time is not None and not pd.isna(pd.to_datetime(bar_time, utc=True, errors="coerce"))
+                else None
+            ),
+        )
+        _set_blueprint_diag(**kwargs)
+
     if not is_primary_strategy_enabled(cfg):
-        _set_blueprint_diag(
+        emit_diag(
             detected_count=0,
             accepted_count=0,
             state="DISABLED",
@@ -891,7 +929,7 @@ def generate_blueprint_signals(
         exclude_last_unclosed=False,
     )
     if not bundle.timeframes:
-        _set_blueprint_diag(
+        emit_diag(
             detected_count=0,
             accepted_count=0,
             state="NO_DATA",
@@ -913,7 +951,7 @@ def generate_blueprint_signals(
             timeframe="M15",
             recoverable=True,
         )
-        _set_blueprint_diag(
+        emit_diag(
             detected_count=0,
             accepted_count=0,
             state="ERROR",
@@ -922,12 +960,13 @@ def generate_blueprint_signals(
         )
         return [], None
     if setup is None:
-        _set_blueprint_diag(
+        emit_diag(
             detected_count=0,
             accepted_count=0,
             state="DISABLED",
             reason="NO_SETUP",
             symbol=str(symbol),
+            setup=setup,
         )
         return [], None
 
@@ -942,13 +981,14 @@ def generate_blueprint_signals(
             actual_avandra=actual_avandra,
             entry_reason=entry_reason,
         ):
-            _set_blueprint_diag(
+            emit_diag(
                 detected_count=1,
                 accepted_count=0,
                 state=str(setup.state),
                 reason=entry_reason,
                 symbol=str(symbol),
                 reasons=list(getattr(setup, "reasons", []) or []),
+                setup=setup,
             )
             lg.info(
                 "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
@@ -967,13 +1007,14 @@ def generate_blueprint_signals(
     ghost_coherence_failed = _ghost_failed_coherence(actual_results.get("ghost_sl"))
     if ghost_coherence_failed:
         if _ghost_coherence_hard_block_enabled(cfg):
-            _set_blueprint_diag(
+            emit_diag(
                 detected_count=1,
                 accepted_count=0,
                 state=str(setup.state),
                 reason="GHOST_COHERENCE_FAILED",
                 symbol=str(symbol),
                 reasons=list(getattr(setup, "reasons", []) or []),
+                setup=setup,
             )
             lg.info(
                 "[BLUEPRINT] symbol=%s no-signal: ghost coherence blocked side=%s",
@@ -1009,13 +1050,14 @@ def generate_blueprint_signals(
                 av_score = getattr(actual_avandra.trap_info, "confidence_score", None)
                 av_reason = getattr(actual_avandra.flags, "reason", None)
                 av_side = getattr(actual_avandra.execution, "side", None)
-            _set_blueprint_diag(
+            emit_diag(
                 detected_count=1,
                 accepted_count=0,
                 state=str(setup.state),
                 reason="STATE_NOT_EXECUTE_READY",
                 symbol=str(symbol),
                 reasons=list(getattr(setup, "reasons", []) or []),
+                setup=setup,
             )
             lg.info(
                 "[BLUEPRINT] symbol=%s no-signal: state=%s reasons=%s avandra_status=%s avandra_score=%s avandra_side=%s avandra_reason=%s",
@@ -1061,13 +1103,14 @@ def generate_blueprint_signals(
         )
 
     if entry is None or sl is None or tp1 is None or side not in {"BUY", "SELL"}:
-        _set_blueprint_diag(
+        emit_diag(
             detected_count=1,
             accepted_count=0,
             state=str(setup.state),
             reason="INCOMPLETE_LEVELS",
             symbol=str(symbol),
             reasons=list(getattr(setup, "reasons", []) or []),
+            setup=setup,
         )
         lg.info(
             "[BLUEPRINT] symbol=%s no-signal: incomplete levels side=%s entry=%s sl=%s tp1=%s",
@@ -1080,13 +1123,14 @@ def generate_blueprint_signals(
         return [], setup
 
     if not _levels_are_valid(side, float(entry), float(sl), float(tp1)):
-        _set_blueprint_diag(
+        emit_diag(
             detected_count=1,
             accepted_count=0,
             state=str(setup.state),
             reason="INVALID_LEVELS",
             symbol=str(symbol),
             reasons=list(getattr(setup, "reasons", []) or []),
+            setup=setup,
         )
         lg.warning(
             "[BLUEPRINT] symbol=%s invalid levels side=%s entry=%s sl=%s tp1=%s",
@@ -1126,7 +1170,7 @@ def generate_blueprint_signals(
     if actual_itee is not None:
         setattr(signal, "blueprint_bias", str(actual_itee.mtf_bias.combined_bias))
 
-    _set_blueprint_diag(
+    emit_diag(
         detected_count=1,
         accepted_count=1,
         state=str(setup.state),
@@ -1134,6 +1178,7 @@ def generate_blueprint_signals(
         symbol=str(symbol),
         direction=str(side),
         reasons=list(getattr(setup, "reasons", []) or []),
+        setup=setup,
     )
 
     lg.info(

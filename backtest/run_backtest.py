@@ -91,6 +91,7 @@ from core.strategy_blueprint.runtime_bridge import (
     slice_frames_to_time,
     snapshot_blueprint_diagnostics,
 )
+from core.strategy_blueprint.telemetry import build_stage_trace_rows
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.regime_gate import bump_regime_gate_reject_stats, evaluate_regime_gate
 from backtest.collision_logger import (
@@ -1996,6 +1997,55 @@ def _compute_temporal_validation(
     return result
 
 
+def _accumulate_blueprint_stage_profile(runtime_stats: Dict[str, Any], bp_diag: Dict[str, Any]) -> None:
+    if not isinstance(runtime_stats, dict) or not isinstance(bp_diag, dict):
+        return
+    profile = runtime_stats.get("blueprint_stage_profile", {})
+    if not isinstance(profile, dict):
+        profile = {}
+    stage_trace = list(bp_diag.get("stage_trace", []) or [])
+    if not stage_trace:
+        runtime_stats["blueprint_stage_profile"] = profile
+        return
+
+    runtime_stats["blueprint_generation_calls"] = int(runtime_stats.get("blueprint_generation_calls", 0) or 0) + 1
+    total_elapsed = float(bp_diag.get("generation_elapsed_ms", 0.0) or 0.0)
+    runtime_stats["blueprint_generation_elapsed_ms_total"] = float(
+        runtime_stats.get("blueprint_generation_elapsed_ms_total", 0.0) or 0.0
+    ) + total_elapsed
+    runtime_stats["blueprint_generation_elapsed_ms_max"] = max(
+        float(runtime_stats.get("blueprint_generation_elapsed_ms_max", 0.0) or 0.0),
+        total_elapsed,
+    )
+    calls = int(runtime_stats.get("blueprint_generation_calls", 0) or 0)
+    runtime_stats["blueprint_generation_elapsed_ms_avg"] = (
+        float(runtime_stats.get("blueprint_generation_elapsed_ms_total", 0.0) or 0.0) / float(calls)
+        if calls > 0
+        else 0.0
+    )
+
+    for stage in stage_trace:
+        if not isinstance(stage, dict):
+            continue
+        stage_name = str(stage.get("stage") or "").strip() or "UNKNOWN"
+        stage_status = str(stage.get("status") or "").strip() or "UNKNOWN"
+        elapsed_ms = float(stage.get("elapsed_ms", 0.0) or 0.0)
+        node = profile.get(stage_name, {})
+        if not isinstance(node, dict):
+            node = {}
+        node["count"] = int(node.get("count", 0) or 0) + 1
+        node["total_elapsed_ms"] = float(node.get("total_elapsed_ms", 0.0) or 0.0) + elapsed_ms
+        node["max_elapsed_ms"] = max(float(node.get("max_elapsed_ms", 0.0) or 0.0), elapsed_ms)
+        node["avg_elapsed_ms"] = float(node["total_elapsed_ms"]) / float(node["count"])
+        status_hist = node.get("status_histogram", {})
+        if not isinstance(status_hist, dict):
+            status_hist = {}
+        status_hist[stage_status] = int(status_hist.get(stage_status, 0) or 0) + 1
+        node["status_histogram"] = status_hist
+        profile[stage_name] = node
+    runtime_stats["blueprint_stage_profile"] = profile
+
+
 def _build_report(
     trades_df: pd.DataFrame,
     equity_curve_df: pd.DataFrame,
@@ -2539,6 +2589,34 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         backtest_cfg = cfg.get("backtest", {}) if isinstance(cfg, dict) else {}
         if not isinstance(backtest_cfg, dict):
             backtest_cfg = {}
+        strategy_blueprint_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+        if not isinstance(strategy_blueprint_cfg, dict):
+            strategy_blueprint_cfg = {}
+        stage_trace_enabled = bool(
+            getattr(args, "stage_trace", False)
+            or backtest_cfg.get("stage_trace_enabled", False)
+            or strategy_blueprint_cfg.get("stage_trace_enabled", False)
+        )
+        runtime_profile_enabled = bool(
+            getattr(args, "runtime_profile", False)
+            or backtest_cfg.get("runtime_profile_enabled", False)
+            or strategy_blueprint_cfg.get("runtime_profile_enabled", False)
+            or stage_trace_enabled
+        )
+
+        def _apply_blueprint_diag_flags(target_cfg: Any) -> None:
+            if not isinstance(target_cfg, dict):
+                return
+            bp_node = target_cfg.setdefault("strategy_blueprint", {})
+            if not isinstance(bp_node, dict):
+                bp_node = {}
+                target_cfg["strategy_blueprint"] = bp_node
+            bp_node["stage_trace_enabled"] = bool(stage_trace_enabled)
+            bp_node["runtime_profile_enabled"] = bool(runtime_profile_enabled)
+
+        _apply_blueprint_diag_flags(cfg)
+        for _sym_cfg in symbol_cfg_map.values():
+            _apply_blueprint_diag_flags(_sym_cfg)
         oos_ratio_cfg = backtest_cfg.get("oos_ratio", 0.3)
         wf_folds_cfg = backtest_cfg.get("walk_forward_folds", 4)
         collision_policy_cfg = backtest_cfg.get("collision_resolution_policy", COLLISION_POLICY_SL_FIRST)
@@ -2687,6 +2765,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         last_bar_index_by_symbol: Dict[str, int] = {}
         equity_rows: List[Dict[str, Any]] = []
         trade_execution_audit_rows: List[Dict[str, Any]] = []
+        strategy_stage_trace_rows: List[Dict[str, Any]] = []
         runtime_stats = {
             "risk_percent": risk_percent,
             "max_open_trades": max_open_trades,
@@ -2769,6 +2848,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "blueprint_reason_histogram": {},
             "blueprint_state_histogram": {},
             "blueprint_funnel_by_symbol": {},
+            "blueprint_stage_trace_enabled": bool(stage_trace_enabled),
+            "blueprint_runtime_profile_enabled": bool(runtime_profile_enabled),
+            "blueprint_stage_profile": {},
+            "blueprint_generation_calls": 0,
+            "blueprint_generation_elapsed_ms_total": 0.0,
+            "blueprint_generation_elapsed_ms_max": 0.0,
+            "blueprint_generation_elapsed_ms_avg": 0.0,
         }
         symbol_runtime_cfg_cache: Dict[str, Dict[str, Any]] = {}
 
@@ -3680,6 +3766,16 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 )
                 try:
                     bp_diag = snapshot_blueprint_diagnostics() or {}
+                    if bool(runtime_profile_enabled):
+                        _accumulate_blueprint_stage_profile(runtime_stats, bp_diag)
+                    if bool(stage_trace_enabled):
+                        strategy_stage_trace_rows.extend(
+                            build_stage_trace_rows(
+                                bp_diag,
+                                bar_time=_to_iso(bar_time),
+                                symbol=str(symbol),
+                            )
+                        )
                     det = int(bp_diag.get("detected_count", 0) or 0)
                     acc = int(bp_diag.get("accepted_count", 0) or 0)
                     runtime_stats["blueprint_detected_count"] = int(runtime_stats.get("blueprint_detected_count", 0)) + det
@@ -4211,6 +4307,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "gap_exit_at_open": bool(gap_exit_at_open_cfg),
             "spread_points_default": float(spread_points_default_cfg),
             "spread_points_by_symbol": dict(spread_points_by_symbol_cfg),
+            "stage_trace_enabled": bool(stage_trace_enabled),
+            "runtime_profile_enabled": bool(runtime_profile_enabled),
             "output_directory": run_dir,
         }
         temporal_validation = _compute_temporal_validation(
@@ -4239,6 +4337,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         equity_path = os.path.join(run_dir, "equity_curve.csv")
         symbol_path = os.path.join(run_dir, "symbol_performance.csv")
         management_path = os.path.join(run_dir, "management_events.csv")
+        stage_trace_path = os.path.join(run_dir, "strategy_stage_trace.csv")
         trade_execution_audit_path = os.path.join(run_dir, "trade_execution_audit.csv")
         collision_report_path = os.path.join(run_dir, "collision_report.csv")
         collision_sensitivity_path = os.path.join(run_dir, "collision_sensitivity.csv")
@@ -4252,6 +4351,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         equity_df.to_csv(equity_path, index=False)
         pd.DataFrame(report.get("symbol_performance", [])).to_csv(symbol_path, index=False)
         pd.DataFrame(broker.management_events).to_csv(management_path, index=False)
+        if strategy_stage_trace_rows:
+            pd.DataFrame(strategy_stage_trace_rows).to_csv(stage_trace_path, index=False)
         audit_df = pd.DataFrame(trade_execution_audit_rows)
         audit_df.to_csv(trade_execution_audit_path, index=False)
         with open(oos_summary_path, "w", encoding="utf-8") as f:
@@ -4354,6 +4455,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "equity_path": equity_path,
             "symbol_path": symbol_path,
             "management_path": management_path,
+            "stage_trace_path": stage_trace_path if os.path.exists(stage_trace_path) else None,
             "trade_execution_audit_path": trade_execution_audit_path,
             "trade_execution_audit_summary_path": audit_summary_path,
             "collision_report_path": collision_report_path,
@@ -4417,6 +4519,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-id", type=str, default="", help="Optional explicit run id (folder name)")
     parser.add_argument("--progress-file", type=str, default="", help="Optional progress JSON file path")
     parser.add_argument("--log-level", type=str, default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)")
+    parser.add_argument("--stage-trace", action="store_true", help="Emit per-stage strategy trace rows into backtest output")
+    parser.add_argument("--runtime-profile", action="store_true", help="Aggregate timing/profile stats for blueprint signal generation")
     parser.add_argument("--oos-ratio", type=float, default=None, help="Out-of-sample ratio in (0,1). Default from config.backtest.oos_ratio or 0.3")
     parser.add_argument("--walk-forward-folds", type=int, default=None, help="Walk-forward fold count (>=2). Default from config.backtest.walk_forward_folds or 4")
     parser.add_argument(
@@ -4439,6 +4543,8 @@ def main() -> None:
     print(f"Run directory: {result.get('run_dir')}")
     print(f"Report: {result.get('report_path')}")
     print(f"Config path: {result.get('config_path')}")
+    if result.get("stage_trace_path"):
+        print(f"Stage trace: {result.get('stage_trace_path')}")
     if result.get("post_backtest_analytics_snapshot_path"):
         print(f"Post-backtest analytics: {result.get('post_backtest_analytics_snapshot_path')}")
     print(f"Trades: {result.get('trades_path')}")

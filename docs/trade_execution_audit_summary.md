@@ -1,16 +1,16 @@
 # Trade Execution Audit Summary
 
-- Run ID: `usdjpy_prewar_20d_gapfix2_20260315_1340`
-- Run directory: `backtest/output\usdjpy_prewar_20d_gapfix2_20260315_1340`
-- Rows (executed trades audited): `17`
+- Run ID: `LOOPSMOKE_20260316_012502_001`
+- Run directory: `backtest\output\LOOPSMOKE_20260316_012502_001`
+- Rows (executed trades audited): `7`
 
 ## Required Metrics
 
-- mean sl_distance_pips: `22.235294`
-- median sl_distance_pips: `16.200000`
-- min sl_distance_pips: `2.600000`
+- mean sl_distance_pips: `14.514286`
+- median sl_distance_pips: `11.900000`
+- min sl_distance_pips: `6.800000`
 
-- mean tp_distance_pips: `64.241176`
+- mean tp_distance_pips: `68.028571`
 
 - mean spread_at_entry: `nan`
 

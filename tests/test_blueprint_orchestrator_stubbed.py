@@ -32,7 +32,7 @@ def _bundle():
     )
 
 
-def _cfg(enabled=True, avandra_enabled=True, ghost_enabled=True, wall_enabled=True):
+def _cfg(enabled=True, avandra_enabled=True, ghost_enabled=True, wall_enabled=True, stage_trace_enabled=False):
     return {
         "strategy_blueprint": {
             "enabled": enabled,
@@ -41,6 +41,7 @@ def _cfg(enabled=True, avandra_enabled=True, ghost_enabled=True, wall_enabled=Tr
             "dump_path": "backtest/output",
             "min_size_factor": 0.25,
             "mode": "conservative",
+            "stage_trace_enabled": stage_trace_enabled,
         },
         "modules": {
             "itee": {"enabled": True},
@@ -117,6 +118,59 @@ def test_orchestrator_call_order_and_gating(monkeypatch):
     assert calls == [("itee", 7), ("avandra", 7), ("wall", 7), ("ghost", 7)]
     assert shadow["count"] == 1
     assert setup.state in ("ARMED", "EXECUTE_READY")
+
+
+def test_orchestrator_records_stage_trace_when_enabled(monkeypatch):
+    monkeypatch.setattr(
+        "core.strategy_blueprint.orchestrator.telemetry.dump_unified_setup",
+        lambda *args, **kwargs: None,
+    )
+
+    def run_itee(_):
+        return ITEEResultStub(45.0, "IMPULSE", {"D1": "UP", "H4": "UP", "H1": "UP"}, False, False, False)
+
+    def run_avandra(_):
+        return AvandraResultStub(
+            score=85,
+            status="SET-READY",
+            side="BUY",
+            entry_zone={"top": 1.2, "bottom": 1.0, "tf": "M15"},
+            suggested_sl=0.95,
+            tp=[1.4, 1.5, 1.6],
+            killzone="LONDON",
+            data_error=False,
+        )
+
+    def run_wall(_):
+        return WallHunterResultStub(pools=[1.1], poi=[{"x": 1}], targets=[1.5], data_error=False)
+
+    def run_ghost(_):
+        return GhostSLResultStub(sl=0.95, risk_pct=1.0, risk_status="OK", data_error=False)
+
+    setup = run_blueprint(
+        _bundle(),
+        BlueprintRunners(
+            run_itee=run_itee,
+            run_avandra=run_avandra,
+            run_ghost_sl=run_ghost,
+            run_wall_hunter=run_wall,
+        ),
+        _cfg(enabled=True, stage_trace_enabled=True),
+    )
+
+    assert setup is not None
+    trace = list(setup.diagnostics.get("stage_trace", []))
+    names = [row.get("stage") for row in trace]
+    assert names == [
+        "sanitize_data_bundle",
+        "itee",
+        "avandra",
+        "wall_hunter",
+        "ghost_sl",
+        "conflict_rules",
+        "state_machine",
+    ]
+    assert all(float(row.get("elapsed_ms", 0.0)) >= 0.0 for row in trace)
 
 
 def test_orchestrator_skips_wall_and_ghost_if_score_below_70(monkeypatch):

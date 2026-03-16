@@ -51,5 +51,6 @@
 | TASK-0144 | Run USDJPY pre-war 20-day backtest | done | high | [TASK-0134, TASK-0142, TASK-0143] | task_manager/done/TASK-0144-run-usdjpy-prewar-20d-backtest-2026-03-15_12-41-31.md |
 | TASK-0145 | Audit pre-war 20-day opportunities and trades | done | high | [TASK-0144] | task_manager/done/TASK-0145-audit-prewar-20d-opportunities-and-trades-2026-03-15_13-22-10.md |
 | TASK-0146 | Fix blueprint and ITEE holiday-gap bugs | done | critical | [TASK-0144, TASK-0145] | task_manager/done/TASK-0146-fix-blueprint-and-itee-holiday-gap-bugs-2026-03-15_13-28-57.md |
+| TASK-0147 | Build stage tracing and overnight backtest loop | todo | critical | [TASK-0134, TASK-0140, TASK-0143, TASK-0146] | task_manager/todo/TASK-0147-build-stage-tracing-and-overnight-backtest-loop-2026-03-15_18-08-35.md |
 
-Last Updated: 2026-03-15 13:47:59
+Last Updated: 2026-03-15 18:26:17

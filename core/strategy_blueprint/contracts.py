@@ -111,6 +111,7 @@ class UnifiedSetup:
     modules: Dict[str, Any]
     vetoes: Dict[str, bool]
     reasons: List[str]
+    diagnostics: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

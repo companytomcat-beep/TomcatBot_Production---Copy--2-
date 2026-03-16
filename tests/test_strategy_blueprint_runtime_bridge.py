@@ -147,7 +147,15 @@ def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
         "M15": _mk_df(120, start, 15, 1.0900),
     }
     cfg = {
-        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False, "min_size_factor": 0.25, "mode": "conservative"},
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "min_size_factor": 0.25,
+            "mode": "conservative",
+            "stage_trace_enabled": True,
+            "runtime_profile_enabled": True,
+        },
         "modules": {
             "itee": {"enabled": True},
             "avandra": {"enabled": True},
@@ -178,6 +186,10 @@ def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
     assert abs(sig.sl - 1.0980) < 1e-9
     assert abs(sig.tp - 1.1040) < 1e-9
     assert abs(float(getattr(sig, "risk_scale_factor", 0.0)) - 0.5) < 1e-9
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "SIGNAL_ACCEPTED"
+    assert float(diag.get("generation_elapsed_ms", 0.0)) >= 0.0
+    assert len(list(diag.get("stage_trace", []))) >= 6
 
 
 def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch):
