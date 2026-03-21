@@ -1,7 +1,7 @@
 # Trade Execution Audit Summary
 
-- Run ID: `task0172_prewar_1m_20260317_012933`
-- Run directory: `backtest\output\task0172_prewar_1m_20260317_012933`
+- Run ID: `task0172_prewar_1m_20260321_automation`
+- Run directory: `backtest/output\task0172_prewar_1m_20260321_automation`
 - Rows (executed trades audited): `15`
 
 ## Required Metrics

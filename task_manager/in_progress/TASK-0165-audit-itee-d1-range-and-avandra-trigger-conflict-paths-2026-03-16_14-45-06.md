@@ -150,3 +150,16 @@
 - The next dominant bottleneck is no longer Ghost.
 - It is now clearly throughput:
 - `OPEN_POSITION_SAME_SIDE_LIMIT = 58`
+
+## Latest Throughput Finding
+- `TASK-0172` was revalidated and closed after restoring broken partial wiring in the family-aware same-side gate.
+- The current one-month USDJPY rerun on `2026-03-21` exactly matches the prior validated `2026-03-17` family-aware run:
+- generated signals: `80`
+- scheduled signals: `15`
+- executed trades: `15`
+- duplicate family blocks: `58`
+- profit factor: `0.004107153803734467`
+- This means the open blocker is no longer incomplete gate implementation.
+- The next root-cause slice should inspect:
+- family-key granularity and distribution across blocked rows, or
+- upstream concentration of same-side candidates before the gate.

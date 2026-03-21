@@ -5,7 +5,31 @@ from datetime import datetime, timezone
 from backtest import run_backtest as rb
 
 
-def test_position_matches_setup_family_uses_signal_key_when_present():
+def test_position_matches_setup_family_uses_family_key_when_present():
+    position = {
+        "setup_family_key": "USDJPY|SELL|BLUEPRINT|4",
+        "signal_key": "USDJPY|SELL|M15|BLUEPRINT|7",
+        "setup_type": "BLUEPRINT",
+        "setup_level_bucket": 7,
+    }
+
+    assert rb._position_matches_setup_family(
+        position,
+        setup_family_key="USDJPY|SELL|BLUEPRINT|4",
+        signal_key="USDJPY|SELL|M15|OTHER|1",
+        setup_type="OTHER",
+        setup_level_bucket=1,
+    ) is True
+    assert rb._position_matches_setup_family(
+        position,
+        setup_family_key="USDJPY|SELL|BLUEPRINT|5",
+        signal_key="USDJPY|SELL|M15|BLUEPRINT|7",
+        setup_type="BLUEPRINT",
+        setup_level_bucket=7,
+    ) is False
+
+
+def test_position_matches_setup_family_uses_signal_key_when_family_key_missing():
     position = {
         "signal_key": "USDJPY|SELL|M15|BLUEPRINT|7",
         "setup_type": "BLUEPRINT",
@@ -14,12 +38,14 @@ def test_position_matches_setup_family_uses_signal_key_when_present():
 
     assert rb._position_matches_setup_family(
         position,
+        setup_family_key="",
         signal_key="USDJPY|SELL|M15|BLUEPRINT|7",
         setup_type="OTHER",
         setup_level_bucket=1,
     ) is True
     assert rb._position_matches_setup_family(
         position,
+        setup_family_key="",
         signal_key="USDJPY|SELL|M15|BLUEPRINT|8",
         setup_type="BLUEPRINT",
         setup_level_bucket=7,
@@ -34,12 +60,14 @@ def test_position_matches_setup_family_falls_back_to_type_and_bucket():
 
     assert rb._position_matches_setup_family(
         position,
+        setup_family_key="",
         signal_key="",
         setup_type="blueprint",
         setup_level_bucket=12,
     ) is True
     assert rb._position_matches_setup_family(
         position,
+        setup_family_key="",
         signal_key="",
         setup_type="blueprint",
         setup_level_bucket=9,
@@ -63,6 +91,7 @@ def test_open_trade_persists_setup_family_metadata():
         confidence=79.0,
         source_bar_index=100,
         signal_key="USDJPY|SELL|M15|BLUEPRINT|4",
+        setup_family_key="USDJPY|SELL|BLUEPRINT|4",
         setup_type="BLUEPRINT",
         setup_level_bucket=4,
     )
@@ -70,5 +99,6 @@ def test_open_trade_persists_setup_family_metadata():
     assert res["success"] is True
     position = res["position"]
     assert position["signal_key"] == "USDJPY|SELL|M15|BLUEPRINT|4"
+    assert position["setup_family_key"] == "USDJPY|SELL|BLUEPRINT|4"
     assert position["setup_type"] == "BLUEPRINT"
     assert position["setup_level_bucket"] == 4

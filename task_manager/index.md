@@ -76,6 +76,12 @@
 | TASK-0169 | Instrument and classify ITEE-Avandra semantic mismatch | done | critical | [TASK-0165, TASK-0167, TASK-0168] | task_manager/done/TASK-0169-instrument-and-classify-itee-avandra-semantic-mismatch-2026-03-17_00-47-01.md |
 | TASK-0170 | Fix explicit D1-range contract in active blueprint runtime | done | critical | [TASK-0165, TASK-0169] | task_manager/done/TASK-0170-fix-explicit-d1-range-contract-2026-03-17_01-02-58.md |
 | TASK-0171 | Fix Ghost weekend-gap false data errors in active blueprint flow | done | critical | [TASK-0165, TASK-0170] | task_manager/done/TASK-0171-fix-ghost-weekend-gap-false-data-errors-2026-03-17_01-15-38.md |
-| TASK-0172 | Make same-side open-position limit setup-family aware | in_progress | critical | [TASK-0165, TASK-0171] | task_manager/in_progress/TASK-0172-make-same-side-limit-setup-family-aware-2026-03-17_01-29-33.md |
+| TASK-0172 | Make same-side open-position limit setup-family aware | done | critical | [TASK-0165, TASK-0171] | task_manager/done/TASK-0172-make-same-side-limit-setup-family-aware-2026-03-17_01-29-33.md |
+| TASK-0173 | Design hourly automation prompt | done | high | [TASK-0165, TASK-0172] | task_manager/done/TASK-0173-design-hourly-automation-prompt-2026-03-21_06-39-44.md |
+| TASK-0174 | Capture goal-driven automation cycle | done | high | [TASK-0172, TASK-0173] | task_manager/done/TASK-0174-capture-goal-driven-automation-cycle-2026-03-21_06-52-19.md |
+| TASK-0175 | Capture macro goals for hourly automation | done | high | [TASK-0172, TASK-0174] | task_manager/done/TASK-0175-capture-macro-goals-for-hourly-automation-2026-03-21_07-20-41.md |
+| TASK-0176 | Capture symbol selection rules and candidates | done | high | [TASK-0175] | task_manager/done/TASK-0176-capture-symbol-selection-rules-and-candidates-2026-03-21_07-32-23.md |
+| TASK-0177 | Draft hourly autonomous automation prompt | done | high | [TASK-0172, TASK-0176] | task_manager/done/TASK-0177-draft-hourly-autonomous-automation-prompt-2026-03-21_07-41-53.md |
+| TASK-0178 | Refine automation with USDJPY priority and layer scan | done | high | [TASK-0177] | task_manager/done/TASK-0178-refine-automation-with-usdjpy-priority-and-layer-scan-2026-03-21_07-56-48.md |
 
-Last Updated: 2026-03-17 01:29:33
+Last Updated: 2026-03-21 08:53:15

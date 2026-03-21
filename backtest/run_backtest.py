@@ -458,10 +458,10 @@ def _make_setup_family_key(
 def _position_matches_setup_family(
     position: Dict[str, Any],
     *,
-    setup_family_key: str,
-    signal_key: str,
-    setup_type: Any,
-    setup_level_bucket: Any,
+    setup_family_key: str = "",
+    signal_key: str = "",
+    setup_type: Any = None,
+    setup_level_bucket: Any = 0,
 ) -> bool:
     pos_family = str(position.get("setup_family_key", "") or "").strip()
     cand_family = str(setup_family_key or "").strip()
@@ -481,10 +481,10 @@ def _position_matches_setup_family(
 def _pending_order_matches_setup_family(
     order: PendingOrder,
     *,
-    setup_family_key: str,
-    signal_key: str,
-    setup_type: Any,
-    setup_level_bucket: Any,
+    setup_family_key: str = "",
+    signal_key: str = "",
+    setup_type: Any = None,
+    setup_level_bucket: Any = 0,
 ) -> bool:
     return _position_matches_setup_family(
         {
@@ -1071,6 +1071,7 @@ class BacktestBroker:
         confidence: float,
         source_bar_index: int,
         signal_key: str = "",
+        setup_family_key: str = "",
         setup_type: str = "GENERIC",
         setup_level_bucket: int = 0,
     ) -> Dict[str, Any]:
@@ -1099,6 +1100,7 @@ class BacktestBroker:
             "entry_bar_index": int(source_bar_index),
             "confidence_score": float(confidence),
             "signal_key": str(signal_key or ""),
+            "setup_family_key": str(setup_family_key or signal_key or ""),
             "setup_type": _normalize_setup_type(setup_type),
             "setup_level_bucket": _normalize_setup_level_bucket(setup_level_bucket),
             "risk_percent": float(risk_percent),
@@ -3171,6 +3173,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         for _p in open_same_side_positions
                         if _position_matches_setup_family(
                             _p,
+                            setup_family_key=str(getattr(order, "setup_family_key", "") or ""),
                             signal_key=str(order.signal_key),
                             setup_type=order.setup_type,
                             setup_level_bucket=order.setup_level_bucket,
@@ -3670,6 +3673,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         confidence=order.confidence,
                         source_bar_index=order.source_bar_index,
                         signal_key=order.signal_key,
+                        setup_family_key=str(getattr(order, "setup_family_key", "") or ""),
                         setup_type=order.setup_type,
                         setup_level_bucket=order.setup_level_bucket,
                     )
@@ -3989,6 +3993,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         bucket_atr_mult=dedup_bucket_atr_mult_symbol,
                     )
                     sig_key = serialize_signal_key(sig_key_tuple)
+                    setup_family_key = str(sig_key)
                     setup_type = _normalize_setup_type(getattr(sig, "setup_type", "GENERIC"))
                     setup_level_bucket = int(sig_key_tuple[-1])
                     rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
@@ -4021,6 +4026,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         for _p in open_same_side_positions
                         if _position_matches_setup_family(
                             _p,
+                            setup_family_key=setup_family_key,
                             signal_key=sig_key,
                             setup_type=setup_type,
                             setup_level_bucket=setup_level_bucket,
@@ -4172,6 +4178,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         and str(o.side).upper() == str(side).upper()
                         and _pending_order_matches_setup_family(
                             o,
+                            setup_family_key=setup_family_key,
                             signal_key=sig_key,
                             setup_type=setup_type,
                             setup_level_bucket=setup_level_bucket,
@@ -4329,6 +4336,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             confidence=float(getattr(sig, "confidence_score", 0.0) or 0.0),
                             source_bar_index=idx,
                             signal_key=sig_key,
+                            setup_family_key=setup_family_key,
                             setup_type=setup_type,
                             setup_level_bucket=setup_level_bucket,
                             risk_percent=float(signal_risk_percent),
@@ -4566,6 +4574,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         "confidence": p.confidence,
                         "source_bar_index": p.source_bar_index,
                         "signal_key": p.signal_key,
+                        "setup_family_key": p.setup_family_key,
                         "setup_type": p.setup_type,
                         "setup_level_bucket": p.setup_level_bucket,
                         "risk_percent": p.risk_percent,
