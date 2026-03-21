@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 from core.sl_finder_ghost.models import AnchorCandidate, Candle, GhostStatusCode
+from core.sl_finder_ghost import protocol as ghost_protocol
 from core.sl_finder_ghost.protocol import run_ghost_protocol
 
 
@@ -22,6 +23,22 @@ def _gen_bullish(n: int, step: int, start_ts: int, start_price: float) -> list[C
         l = round(min(o, c) - 0.2, 1)
         out.append(Candle(timestamp=start_ts + i * step, open=o, high=h, low=l, close=c, volume=v))
         px = round(px + 0.4, 1)
+    return out
+
+
+def _apply_timestamps(candles: list[Candle], timestamps: list[int]) -> list[Candle]:
+    out: list[Candle] = []
+    for idx, c in enumerate(candles):
+        out.append(
+            Candle(
+                timestamp=int(timestamps[idx]),
+                open=c.open,
+                high=c.high,
+                low=c.low,
+                close=c.close,
+                volume=c.volume,
+            )
+        )
     return out
 
 
@@ -45,6 +62,68 @@ def test_gate1_incomplete_data():
     res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=101.0, tick_size=0.1)
     assert res.H4.status == GhostStatusCode.ERR_INCOMPLETE_DATA
     assert res.H4.gate_failed == "G1"
+
+
+def test_gate1_allows_broker_weekend_closure_pattern():
+    h4_times = [
+        datetime(2026, 2, 6, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 4, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 8, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 12, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 16, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 20, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 4, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 8, 0, tzinfo=timezone.utc),
+    ]
+    h1_times = [
+        datetime(2026, 2, 6, 21, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 22, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 23, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 1, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 2, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 3, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 4, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 5, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 6, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 7, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 8, 0, tzinfo=timezone.utc),
+    ]
+    m15_times = [
+        datetime(2026, 2, 6, 20, 15, tzinfo=timezone.utc) + timedelta(minutes=15 * i)
+        for i in range(15)
+    ]
+    m15_times.append(datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc))
+
+    h4 = _apply_timestamps(_gen_bullish(9, 14400, int(h4_times[0].timestamp()), 200.0), [int(x.timestamp()) for x in h4_times])
+    h1 = _apply_timestamps(_gen_bullish(12, 3600, int(h1_times[0].timestamp()), 150.0), [int(x.timestamp()) for x in h1_times])
+    m15 = _apply_timestamps(_gen_bullish(16, 900, int(m15_times[0].timestamp()), 100.0), [int(x.timestamp()) for x in m15_times])
+
+    h4_slice, h4_err = ghost_protocol._slice_and_gap_check(h4, "H4")
+    h1_slice, h1_err = ghost_protocol._slice_and_gap_check(h1, "H1")
+    m15_slice, m15_err = ghost_protocol._slice_and_gap_check(m15, "M15")
+
+    assert h4_err is None and len(h4_slice) == 9
+    assert h1_err is None and len(h1_slice) == 12
+    assert m15_err is None and len(m15_slice) == 16
+
+
+def test_gate1_rejects_large_gap_outside_broker_weekend_pattern():
+    times = [
+        datetime(2026, 2, 6, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 4, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 8, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 12, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 6, 16, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 4, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 8, 0, tzinfo=timezone.utc),
+        datetime(2026, 2, 9, 12, 0, tzinfo=timezone.utc),
+    ]
+    h4 = _apply_timestamps(_gen_bullish(9, 14400, int(times[0].timestamp()), 200.0), [int(x.timestamp()) for x in times])
+    _slice, err = ghost_protocol._slice_and_gap_check(h4, "H4")
+    assert err == GhostStatusCode.ERR_INCOMPLETE_DATA
 
 
 def test_protocol_full_pass_on_aligned_bullish_data(monkeypatch):

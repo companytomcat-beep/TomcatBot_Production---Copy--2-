@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import core.itee.engine as itee_engine
 from core.itee.engine import analyze_itee
-from core.itee.models import Candle
+from core.itee.models import Candle, ITEEFlags, ITEEResult, IndicatorSnapshot, MTFBiasResult, TFResult
 
 
 def _build_h4_fixture(start_ts: int) -> list[Candle]:
@@ -118,3 +121,58 @@ def test_itee_golden_fixture_incremental_stability_on_same_closed_endpoint():
 
     assert float(result_a.base_engines["MSE"]) == float(result_b.base_engines["MSE"])
     assert float(result_a.trend_exhaustion_score) == float(result_b.trend_exhaustion_score)
+
+
+def test_itee_analysis_window_is_applied_to_tf_compute(monkeypatch):
+    start = 1700006400
+    d1 = _build_linear_fixture(start, 86400, 220, 100.0, 0.25)
+    h4 = _build_linear_fixture(start, 14400, 220, 100.0, 0.05)
+    h1 = _build_linear_fixture(start, 3600, 220, 100.0, 0.02)
+    seen_lengths = []
+
+    def fake_tf_compute(candles):
+        seen_lengths.append(len(list(candles)))
+        return (
+            TFResult(
+                label="UP",
+                indicators=IndicatorSnapshot(),
+                swings_major=[],
+                swings_minor=[],
+                structure_events=[],
+                engine_scores={"MID": 10.0, "VEFF": 10.0, "STEM": 10.0, "VRSD": 10.0, "MSE": 10.0},
+                engine_diagnostics={
+                    "MID": {"status": "STRONG", "slope": 0.1, "slope_norm": 0.2},
+                    "VEFF": {"status": "OK"},
+                    "STEM": {"status": "OK"},
+                    "VRSD": {"status": "OK"},
+                    "MSE": {"status": "BOS_HEALTHY", "trend_context": "UP", "last_event_type": "BOS"},
+                },
+            ),
+            {"major": [], "structure_events": []},
+        )
+
+    monkeypatch.setattr(itee_engine, "_tf_compute", fake_tf_compute)
+    monkeypatch.setattr(
+        itee_engine,
+        "build_mtf_bias",
+        lambda *_args, **_kwargs: MTFBiasResult(
+            D1="UP",
+            H4="UP",
+            H1="UP",
+            combined_bias="Bullish_Trend",
+            entry_ready=True,
+            entry_reason="TREND_ALIGNED",
+        ),
+    )
+
+    result = analyze_itee(
+        d1,
+        h4,
+        h1,
+        min_candles=30,
+        exclude_last_candle=False,
+        analysis_window=30,
+    )
+
+    assert isinstance(result, ITEEResult)
+    assert seen_lengths == [30, 30, 30]

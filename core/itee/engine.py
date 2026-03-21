@@ -60,6 +60,14 @@ def _snapshot_from_frame(frame) -> IndicatorSnapshot:
     )
 
 
+def _tail_window(candles: Sequence[Any], analysis_window: int) -> List[Any]:
+    window = max(1, int(analysis_window))
+    seq = list(candles)
+    if len(seq) <= window:
+        return seq
+    return seq[-window:]
+
+
 def _tf_compute(candles: Sequence[Any]) -> Tuple[TFResult, Dict[str, Any]]:
     frame = compute_indicator_frame(candles)
     major = detect_major_swings(candles)
@@ -162,9 +170,13 @@ def analyze_itee(
     except Exception as exc:
         return _default_result_with_error(f"UNEXPECTED_ALIGNMENT_ERROR: {exc}")
 
-    d1_result, _ = _tf_compute(aligned.d1)
-    h4_result, h4_extra = _tf_compute(aligned.h4)
-    h1_result, _ = _tf_compute(aligned.h1)
+    d1_tail = _tail_window(aligned.d1, analysis_window)
+    h4_tail = _tail_window(aligned.h4, analysis_window)
+    h1_tail = _tail_window(aligned.h1, analysis_window)
+
+    d1_result, _ = _tf_compute(d1_tail)
+    h4_result, h4_extra = _tf_compute(h4_tail)
+    h1_result, _ = _tf_compute(h1_tail)
 
     h4_scores = h4_result.engine_scores
     tes = (
@@ -176,7 +188,7 @@ def analyze_itee(
     )
     tes = max(0.0, min(100.0, float(tes)))
     uncertain = 50.0 <= tes <= 70.0
-    choppy = _detect_choppy_5(aligned.h4)
+    choppy = _detect_choppy_5(h4_tail)
     no_trade = bool(choppy)
     reason = "OK"
     if choppy:

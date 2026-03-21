@@ -66,5 +66,16 @@
 | TASK-0159 | Run USDJPY pre-war one-month backtest and quality analysis | done | critical | [TASK-0134, TASK-0140, TASK-0146, TASK-0158] | task_manager/done/TASK-0159-run-usdjpy-prewar-1m-backtest-and-quality-analysis-2026-03-16_11-35-20.md |
 | TASK-0160 | Build strategy quality recovery plan | done | critical | [TASK-0140, TASK-0143, TASK-0146, TASK-0153, TASK-0159] | task_manager/done/TASK-0160-build-strategy-quality-recovery-plan-2026-03-16_12-05-10.md |
 | TASK-0161 | Clean active runtime and config from legacy strategy contamination | done | critical | [TASK-0159, TASK-0160] | task_manager/done/TASK-0161-clean-main-and-config-from-legacy-strategy-contamination-2026-03-16_12-30-30.md |
+| TASK-0162 | Remove dead legacy wrapper files | done | critical | [TASK-0161] | task_manager/done/TASK-0162-remove-dead-legacy-wrapper-files-2026-03-16_14-10-37.md |
+| TASK-0163 | Log raw module outputs and orchestrator decisions per candle | done | critical | [TASK-0160, TASK-0161, TASK-0162] | task_manager/done/TASK-0163-log-raw-module-outputs-and-orchestrator-decisions-per-candle-2026-03-16_14-15-39.md |
+| TASK-0164 | Run pre-war baseline audit and dissect zero-candidate days | done | critical | [TASK-0163, TASK-0159] | task_manager/done/TASK-0164-run-prewar-baseline-audit-and-dissect-zero-candidate-days-2026-03-16_14-39-14.md |
+| TASK-0165 | Audit ITEE D1-range and Avandra trigger/conflict paths | in_progress | critical | [TASK-0164] | task_manager/in_progress/TASK-0165-audit-itee-d1-range-and-avandra-trigger-conflict-paths-2026-03-16_14-45-06.md |
+| TASK-0166 | Remove soft-bypass contamination from active blueprint contract | done | critical | [TASK-0165] | task_manager/done/TASK-0166-remove-soft-bypass-contamination-from-active-blueprint-2026-03-16_15-33-09.md |
+| TASK-0167 | Stop Avandra no-trigger setups from promoting to conditional | done | critical | [TASK-0165, TASK-0166] | task_manager/done/TASK-0167-stop-avandra-no-trigger-from-promoting-to-conditional-2026-03-17_00-23-47.md |
+| TASK-0168 | Block ITEE and Avandra direction conflicts in active blueprint execution | done | critical | [TASK-0165, TASK-0166, TASK-0167] | task_manager/done/TASK-0168-block-itee-avandra-direction-conflicts-2026-03-17_00-32-24.md |
+| TASK-0169 | Instrument and classify ITEE-Avandra semantic mismatch | done | critical | [TASK-0165, TASK-0167, TASK-0168] | task_manager/done/TASK-0169-instrument-and-classify-itee-avandra-semantic-mismatch-2026-03-17_00-47-01.md |
+| TASK-0170 | Fix explicit D1-range contract in active blueprint runtime | done | critical | [TASK-0165, TASK-0169] | task_manager/done/TASK-0170-fix-explicit-d1-range-contract-2026-03-17_01-02-58.md |
+| TASK-0171 | Fix Ghost weekend-gap false data errors in active blueprint flow | done | critical | [TASK-0165, TASK-0170] | task_manager/done/TASK-0171-fix-ghost-weekend-gap-false-data-errors-2026-03-17_01-15-38.md |
+| TASK-0172 | Make same-side open-position limit setup-family aware | in_progress | critical | [TASK-0165, TASK-0171] | task_manager/in_progress/TASK-0172-make-same-side-limit-setup-family-aware-2026-03-17_01-29-33.md |
 
-Last Updated: 2026-03-16 12:39:58
+Last Updated: 2026-03-17 01:29:33

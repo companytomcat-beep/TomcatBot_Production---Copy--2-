@@ -151,6 +151,21 @@ def score_components(
     }
 
 
+def _has_h4_h1_trend_conflict(h4_trend_label: str, h1_trend_label: str, side: str) -> bool:
+    if str(side or "").upper() not in {"BUY", "SELL"}:
+        return False
+    d = str(side or "").upper()
+    h4 = str(h4_trend_label or "").upper()
+    h1 = str(h1_trend_label or "").upper()
+    if h4 not in {"BULLISH", "BEARISH"} or h1 not in {"BULLISH", "BEARISH"}:
+        return False
+    if h4 != h1:
+        return True
+    if d == "BUY":
+        return h4 == "BEARISH"
+    return h4 == "BULLISH"
+
+
 def analyze_avandra(
     asset: str,
     h4: Sequence[Any],
@@ -289,7 +304,12 @@ def analyze_avandra(
             data_error=False,
         )
 
-    displacement = detect_displacement(ind_m15, start_index=int(sweep.sweep_index or 0), atr14=atr14)
+    displacement = detect_displacement(
+        ind_m15,
+        start_index=int(sweep.sweep_index or 0),
+        atr14=atr14,
+        expected_side=str(sweep.side or "NONE"),
+    )
     trigger_idx = displacement.trigger_index if displacement.valid else sweep.sweep_index
     trigger_idx = int(trigger_idx if trigger_idx is not None else len(m15_c) - 1)
     trigger_ts = int(m15_c[trigger_idx].timestamp)
@@ -347,8 +367,11 @@ def analyze_avandra(
     else:
         status = "OBSERVATION"
 
+    trend_conflict = _has_h4_h1_trend_conflict(h4_trend_label, h1_trend_label, side)
     size_factor = 1.0
-    if h4_trend_label == "BULLISH" and h1_trend_label == "BEARISH" and side in {"BUY", "SELL"}:
+    # Only downgrade an already executable setup; never promote a failed
+    # observation such as NO_TRIGGER into a tradable conditional state.
+    if trend_conflict and status == "SET-READY":
         status = "CONDITIONAL"
         size_factor = 0.5
 
@@ -433,7 +456,7 @@ def analyze_avandra(
     elif sweep_side_conflict:
         reason = "SWEEP_DIRECTION_CONFLICT_WITH_H4_ZONE"
     elif status == "CONDITIONAL":
-        reason = "MTF_CONFLICT_H4_BULLISH_H1_BEARISH"
+        reason = f"MTF_CONFLICT_H4_{str(h4_trend_label).upper()}_H1_{str(h1_trend_label).upper()}"
     elif status == "OBSERVATION":
         reason = "SCORE_BELOW_SET_READY_THRESHOLD"
 

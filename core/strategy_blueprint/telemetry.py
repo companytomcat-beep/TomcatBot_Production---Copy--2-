@@ -77,7 +77,111 @@ def build_stage_trace_rows(
     return rows
 
 
+def _json_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def build_candle_audit_row(
+    diag: Dict[str, Any],
+    *,
+    bar_time: Optional[Any] = None,
+    symbol: Optional[str] = None,
+) -> Dict[str, Any]:
+    if not isinstance(diag, dict) or not diag:
+        return {}
+
+    module_snapshots = diag.get("module_snapshots", {})
+    if not isinstance(module_snapshots, dict):
+        module_snapshots = {}
+    orchestrator_snapshot = diag.get("orchestrator_snapshot", {})
+    if not isinstance(orchestrator_snapshot, dict):
+        orchestrator_snapshot = {}
+    final_decision = diag.get("final_decision_snapshot", {})
+    if not isinstance(final_decision, dict):
+        final_decision = {}
+
+    itee = module_snapshots.get("itee", {})
+    avandra = module_snapshots.get("avandra", {})
+    ghost_sl = module_snapshots.get("ghost_sl", {})
+    wall_hunter = module_snapshots.get("wall_hunter", {})
+    if not isinstance(itee, dict):
+        itee = {}
+    if not isinstance(avandra, dict):
+        avandra = {}
+    if not isinstance(ghost_sl, dict):
+        ghost_sl = {}
+    if not isinstance(wall_hunter, dict):
+        wall_hunter = {}
+
+    final_symbol = str(symbol or diag.get("symbol") or "").upper()
+    final_time = bar_time if bar_time is not None else diag.get("bar_time")
+    final_reason = str(diag.get("reason") or "")
+    final_state = str(diag.get("state") or "")
+    final_direction = str(diag.get("direction") or "")
+    detected = int(diag.get("detected_count", 0) or 0)
+    accepted = int(diag.get("accepted_count", 0) or 0)
+    generation_elapsed_ms = float(diag.get("generation_elapsed_ms", 0.0) or 0.0)
+    itee_entry_ready = itee.get("entry_ready")
+    if itee_entry_ready is None:
+        itee_entry_ready = ""
+    ghost_coherence_failed = ghost_sl.get("coherence_failed")
+    if ghost_coherence_failed is None:
+        ghost_coherence_failed = ""
+
+    return {
+        "time": final_time,
+        "symbol": final_symbol,
+        "final_state": final_state,
+        "final_reason": final_reason,
+        "final_direction": final_direction,
+        "detected_count": detected,
+        "accepted_count": accepted,
+        "generation_elapsed_ms": generation_elapsed_ms,
+        "itee_cache_hit": bool(diag.get("itee_cache_hit", False)),
+        "orchestrator_state": str(orchestrator_snapshot.get("state") or ""),
+        "orchestrator_side": str(orchestrator_snapshot.get("side") or ""),
+        "orchestrator_rr": orchestrator_snapshot.get("rr"),
+        "orchestrator_size_factor": orchestrator_snapshot.get("size_factor"),
+        "orchestrator_entry": orchestrator_snapshot.get("entry"),
+        "orchestrator_sl": orchestrator_snapshot.get("sl"),
+        "orchestrator_tp1": (
+            list(orchestrator_snapshot.get("tp", []) or [None])[0]
+            if isinstance(orchestrator_snapshot.get("tp"), list)
+            else None
+        ),
+        "itee_phase": str(itee.get("phase") or ""),
+        "itee_combined_bias": str(itee.get("combined_bias") or ""),
+        "itee_entry_ready": itee_entry_ready,
+        "itee_entry_reason": str(itee.get("entry_reason") or ""),
+        "avandra_status": str(avandra.get("status") or ""),
+        "avandra_side": str(avandra.get("side") or ""),
+        "avandra_score": avandra.get("score"),
+        "avandra_bias": str(avandra.get("bias") or ""),
+        "avandra_h4_zone": str(avandra.get("h4_zone") or ""),
+        "avandra_trap_type": str(avandra.get("trap_type") or ""),
+        "avandra_flags_reason": str(avandra.get("flags_reason") or ""),
+        "avandra_killzone": str(avandra.get("killzone") or ""),
+        "ghost_sl": ghost_sl.get("sl"),
+        "ghost_risk_status": str(ghost_sl.get("risk_status") or ""),
+        "ghost_coherence_failed": ghost_coherence_failed,
+        "wall_targets_count": int(len(wall_hunter.get("targets", []) or [])),
+        "wall_poi_count": int(len(wall_hunter.get("poi", []) or [])),
+        "wall_pools_count": int(len(wall_hunter.get("pools", []) or [])),
+        "reasons_json": _json_cell(diag.get("reasons", [])),
+        "module_snapshots_json": _json_cell(module_snapshots),
+        "orchestrator_json": _json_cell(orchestrator_snapshot),
+        "final_decision_json": _json_cell(final_decision),
+        "itee_json": _json_cell(itee),
+        "avandra_json": _json_cell(avandra),
+        "ghost_sl_json": _json_cell(ghost_sl),
+        "wall_hunter_json": _json_cell(wall_hunter),
+    }
+
+
 __all__ = [
+    "build_candle_audit_row",
     "build_summary",
     "build_stage_trace_rows",
     "build_dump_path",

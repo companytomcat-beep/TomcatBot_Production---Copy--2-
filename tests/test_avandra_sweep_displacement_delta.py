@@ -26,17 +26,29 @@ def test_sweep_displacement_and_delta_flip_rules():
     frame = pd.DataFrame(
         {
             "open": [100.0, 100.0],
-            "high": [101.0, 102.0],
-            "low": [99.0, 99.9],
-            "close": [99.8, 101.5],
+            "high": [101.0, 100.2],
+            "low": [99.0, 98.0],
+            "close": [99.8, 98.4],
             "vol_mult": [1.0, 1.8],
         }
     )
-    disp = detect_displacement(frame, start_index=1, atr14=1.0)
+    disp = detect_displacement(frame, start_index=1, atr14=1.0, expected_side="SELL")
     assert disp.valid is True
     assert disp.trigger_index == 1
     assert disp.body_ratio >= 0.60
 
+    wrong_way = pd.DataFrame(
+        {
+            "open": [100.0],
+            "high": [102.0],
+            "low": [99.9],
+            "close": [101.5],
+            "vol_mult": [1.8],
+        }
+    )
+    disp_wrong = detect_displacement(wrong_way, start_index=0, atr14=1.0, expected_side="SELL")
+    assert disp_wrong.valid is False
+    assert disp_wrong.reason == "NO_TRIGGER"
+
     dframe = pd.DataFrame({"delta": [800.0, -1200.0], "std_delta20": [500.0, 500.0]})
     assert detect_delta_flip(dframe, index=1) == "CONFIRMED"
-

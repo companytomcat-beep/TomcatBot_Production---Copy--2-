@@ -137,12 +137,14 @@ def detect_displacement(
     *,
     start_index: int,
     atr14: float,
+    expected_side: str = "NONE",
 ) -> DisplacementResult:
     if frame is None or frame.empty:
         return DisplacementResult(False, None, 0.0, 0.0, 0.0, reason="EMPTY_FRAME")
     if atr14 <= 0:
         return DisplacementResult(False, None, 0.0, 0.0, 0.0, reason="ATR_ZERO")
     start = max(0, int(start_index or 0))
+    side = str(expected_side or "NONE").upper()
     for i in range(start, len(frame)):
         row = frame.iloc[i]
         high = float(row.get("high", 0.0))
@@ -156,7 +158,14 @@ def detect_displacement(
         ratio_ok = body_ratio >= 0.60
         body_ok = body_size >= (1.2 * float(atr14))
         vol_ok = vol_mult > 1.4
-        if ratio_ok and body_ok and vol_ok:
+        bullish = close > open_
+        bearish = close < open_
+        direction_ok = True
+        if side == "BUY":
+            direction_ok = bullish
+        elif side == "SELL":
+            direction_ok = bearish
+        if ratio_ok and body_ok and vol_ok and direction_ok:
             return DisplacementResult(
                 valid=True,
                 trigger_index=i,
@@ -191,4 +200,3 @@ def detect_delta_flip(frame: pd.DataFrame, *, index: Optional[int]) -> str:
     sign_flip = (d_cur_f * d_prev_f) < 0
     mag_ok = abs(d_cur_f) > (1.5 * std20_f)
     return "CONFIRMED" if (sign_flip and mag_ok) else "NO"
-

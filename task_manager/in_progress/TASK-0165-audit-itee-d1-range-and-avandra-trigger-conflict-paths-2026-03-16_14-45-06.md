@@ -1,0 +1,152 @@
+- ID: TASK-0165
+- Title: Audit ITEE D1-range and Avandra trigger/conflict paths
+- Status: in_progress
+- Priority: critical
+- Dependencies: [TASK-0164]
+- Created At: 2026-03-16 14:45:06
+- Updated At: 2026-03-17 01:23:08
+
+## Summary
+- Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
+
+## Context
+- `2026-02-09` was volatile yet mostly died at `D1_RANGE`.
+- `2026-02-11` was volatile yet mostly died at `STATE_NOT_EXECUTE_READY`, with Avandra reasons led by `SWEEP_DIRECTION_CONFLICT_WITH_H4_ZONE` and `NO_TRIGGER`.
+- The user explicitly asked for technical root-cause work, not blind filter softening.
+
+## Scope
+- In scope:
+- audit ITEE MTF bias construction around `D1_RANGE`
+- audit Avandra side selection, sweep conflict, and displacement trigger requirements
+- map suspicious reasons back to exact source locations
+- identify the next smallest safe instrumentation or fix task
+- Out of scope:
+- changing thresholds without proof
+- large refactors
+
+## Constraints
+- No blind tuning.
+- Changes, if any, must be justified by the audited path behavior.
+
+## Assumptions
+- The dominant failure reasons seen in TASK-0164 are sufficient to localize the next technical root causes.
+
+## Done Criteria
+- [ ] Implementation is complete and matches the requested outcome.
+- [ ] No unrelated code or config is changed.
+- [ ] Validation steps were executed and results were recorded.
+- [ ] Risks, limitations, or follow-up items were documented if applicable.
+
+## Validation
+- Required checks:
+- source audit on `core/itee/*` and `core/avandra_v9/*`
+- exact reason-to-source mapping for the dominant rejections
+- Before/after comparison required: no
+
+## Expected Output / Changed Files
+- Files expected to change:
+- `task_manager/index.md`
+- Files expected to be created:
+- this task file
+
+## Risks / Regression Watch
+- Possible failure modes:
+- dominant reason may still hide a deeper upstream data issue
+- source code may need more instrumentation before a safe fix is possible
+
+## Execution Notes
+- Suggested implementation path:
+- trace `D1_RANGE` generation in ITEE
+- trace `NO_TRIGGER` and `SWEEP_DIRECTION_CONFLICT_WITH_H4_ZONE` in Avandra
+- propose the next smallest fix or instrumentation step
+
+## Handoff Notes
+- If execution cannot finish, the blocker and exact technical reason must be recorded.
+
+## Interim Result
+- Two real Avandra bugs were found and fixed:
+- MTF conflict demotion was asymmetric and only handled `H4 bullish / H1 bearish`; the mirror case was missing.
+- displacement trigger validation ignored trade direction completely.
+- Regression coverage was added for both paths.
+- Validation passed:
+- `python -m pytest tests/test_avandra_sweep_displacement_delta.py tests/test_avandra_golden_fixture.py tests/test_strategy_blueprint_runtime_bridge.py tests/test_blueprint_orchestrator_stubbed.py`
+- Result: `29 passed`
+- Measured one-month pre-war reruns:
+- after conflict-fix only:
+- trades `20 -> 22`
+- accepted signals on `2026-02-11`: `0 -> 8`
+- profit factor `0.6077 -> 0.5755`
+- wall time improved from about `150.5s` to `126.8s`
+- after displacement-direction fix on top:
+- trades `22 -> 13`
+- scheduled signals `22 -> 13`
+- RR blocks `19 -> 5`
+- profit factor `0.5755 -> 0.1147`
+- this strongly suggests many previous trades depended on technically invalid trigger direction, but the remaining valid path is still low-quality
+
+## Current Finding
+- The dominant unresolved bottleneck is still `ITEE/D1_RANGE`.
+- The Avandra path is now technically cleaner, but strategy quality remains poor after invalid trigger removal.
+
+## Latest Interim Finding
+- TASK-0167 and TASK-0168 closed two more real leaks:
+- AVANDRA was promoting `NO_TRIGGER` observations into `CONDITIONAL`
+- active runtime was accepting direction-conflicted setups where ITEE bias and AVANDRA side disagreed
+- After both fixes, the active one-month pre-war USDJPY run has:
+- `0` trades
+- `0` accepted signals
+- `301` surfaced direction-conflict rows
+- conflict split:
+- bullish ITEE bias + AVANDRA `SELL`: `178`
+- bearish ITEE bias + AVANDRA `BUY`: `123`
+- This means the open blocker is no longer hidden leakage.
+- The open blocker is now a semantic mismatch between:
+- ITEE directional probe logic
+- AVANDRA side-generation from H4 zone / sweep logic
+
+## Next Slice
+- Range-probe hard blocking was scoped down and is no longer the main issue.
+- The open blocker is now narrower and stronger:
+- `D1_RANGE` vetoes `87` AVANDRA-ready traps (`77` set-ready + `10` conditional) during the audited month.
+- The next slice should implement and validate an explicit range-regime contract instead of hidden bypass knobs.
+
+## Changed Files So Far
+- `core/avandra_v9/engine.py`
+- `core/avandra_v9/trap_engine.py`
+- `tests/test_avandra_golden_fixture.py`
+- `tests/test_avandra_sweep_displacement_delta.py`
+- `task_manager/index.md`
+
+## New Interim Finding
+- `TASK-0170` implemented the explicit active-runtime `D1_RANGE` contract and released the blocked `SELL/PREMIUM` range setups.
+- One-month pre-war USDJPY comparison:
+- accepted signals `3 -> 46`
+- trades `2 -> 9`
+- `D1_RANGE` rows `928 -> 885`
+- quality is still poor, but the contract leak was real and is now fixed.
+- The remaining blocked `D1_RANGE + SET-READY` rows are now only:
+- `34` rows of `BUY + DISCOUNT`
+- These rows are not blocked by the new range contract anymore.
+- They are already `NO_TRADE` before the entry gate because the orchestrator records:
+- `reasons = ["VETO_DATA_ERROR"]`
+- `vetoes.data_error = true`
+- candle-audit `ghost_json` is empty on those rows
+- This strongly points to the next root cause being in:
+- Ghost runner execution preconditions, or
+- Ghost data-error mapping for those buy-side range cases
+
+## Latest Ghost Finding
+- `TASK-0171` confirmed and fixed the Ghost-side root cause.
+- The blocked `BUY + DISCOUNT + SET-READY` rows were failing Ghost `G1` with false `ERR_INCOMPLETE_DATA`.
+- Raw data proved the rejected gaps were valid broker weekend closures:
+- H4 `Friday 20:00 -> Monday 00:00`
+- H1 `Friday 23:00 -> Monday 00:00`
+- M15 `Friday 23:45 -> Monday 00:00`
+- After the Ghost fix:
+- blocked `BUY/DISCOUNT + SET-READY + D1_RANGE` rows: `34 -> 0`
+- accepted signals: `46 -> 80`
+- trades: `9 -> 15`
+- generated buys: `1 -> 35`
+- The next dominant bottleneck is no longer Ghost.
+- It is now clearly throughput:
+- `OPEN_POSITION_SAME_SIDE_LIMIT = 58`

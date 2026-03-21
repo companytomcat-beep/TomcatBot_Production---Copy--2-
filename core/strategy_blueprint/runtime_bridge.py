@@ -161,6 +161,194 @@ def _setup_diag_payload(setup: Optional[Any]) -> Dict[str, Any]:
     }
 
 
+def _diag_float(value: Any) -> Optional[float]:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _diag_int(value: Any) -> Optional[int]:
+    try:
+        if value is None:
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _diag_list_float(values: Any) -> List[Optional[float]]:
+    out: List[Optional[float]] = []
+    if not isinstance(values, (list, tuple)):
+        return out
+    for item in values:
+        out.append(_diag_float(item))
+    return out
+
+
+def _diag_dict(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    return {}
+
+
+def _diag_setup_modules(setup: Optional[Any]) -> Dict[str, Any]:
+    modules = getattr(setup, "modules", {}) if setup is not None else {}
+    if not isinstance(modules, dict):
+        return {}
+    return modules
+
+
+def _build_itee_module_snapshot(setup: Optional[Any], actual_results: Dict[str, Any]) -> Dict[str, Any]:
+    modules = _diag_setup_modules(setup)
+    stub = modules.get("itee")
+    actual: Optional[ITEEResult] = actual_results.get("itee")
+    mtf_bias = getattr(actual, "mtf_bias", None) if actual is not None else None
+    return {
+        "phase": str(getattr(stub, "phase", "") or ""),
+        "tes": _diag_float(getattr(stub, "tes", None)),
+        "labels": _diag_dict(getattr(stub, "labels", {})),
+        "data_error": bool(getattr(stub, "data_error", False)),
+        "choppy": bool(getattr(stub, "choppy", False)),
+        "uncertain_regime": bool(getattr(stub, "uncertain_regime", False)),
+        "combined_bias": str(getattr(mtf_bias, "combined_bias", "") or ""),
+        "entry_ready": (
+            bool(getattr(mtf_bias, "entry_ready", False))
+            if mtf_bias is not None
+            else None
+        ),
+        "entry_reason": str(getattr(mtf_bias, "entry_reason", "") or ""),
+        "trend_exhaustion_score": _diag_float(getattr(actual, "trend_exhaustion_score", None)),
+        "trend_phase": str(getattr(actual, "trend_phase", "") or ""),
+        "cache_hit": bool(actual_results.get("itee_cache_hit", False)),
+    }
+
+
+def _build_avandra_module_snapshot(setup: Optional[Any], actual_results: Dict[str, Any]) -> Dict[str, Any]:
+    modules = _diag_setup_modules(setup)
+    stub = modules.get("avandra")
+    actual: Optional[AvandraResult] = actual_results.get("avandra")
+    execution = getattr(actual, "execution", None) if actual is not None else None
+    trap_info = getattr(actual, "trap_info", None) if actual is not None else None
+    flags = getattr(actual, "flags", None) if actual is not None else None
+    metrics = getattr(actual, "metrics", None) if actual is not None else None
+    return {
+        "score": _diag_int(getattr(stub, "score", None)),
+        "status": str(getattr(stub, "status", "") or ""),
+        "side": str(getattr(stub, "side", "") or ""),
+        "bias": str(getattr(actual, "bias", "") or ""),
+        "trap_type": str(getattr(trap_info, "type", "") or ""),
+        "h4_zone": str(getattr(metrics, "h4_zone", "") or ""),
+        "entry_zone": _diag_dict(getattr(stub, "entry_zone", {})),
+        "suggested_sl": _diag_float(getattr(stub, "suggested_sl", None)),
+        "tp": _diag_list_float(getattr(stub, "tp", [])),
+        "killzone": str(getattr(stub, "killzone", "") or ""),
+        "data_error": bool(getattr(stub, "data_error", False)),
+        "confidence_score": _diag_int(getattr(trap_info, "confidence_score", None)),
+        "probability_pct": _diag_float(getattr(trap_info, "probability_pct", None)),
+        "execution_status": str(getattr(execution, "status", "") or ""),
+        "execution_side": str(getattr(execution, "side", "") or ""),
+        "execution_entry": _diag_float(getattr(execution, "entry", None)),
+        "execution_sl": _diag_float(getattr(execution, "sl", None)),
+        "execution_tp": _diag_list_float(getattr(execution, "tp", [])),
+        "execution_rr": _diag_float(getattr(execution, "rr", None)),
+        "flags_reason": str(getattr(flags, "reason", "") or ""),
+    }
+
+
+def _ghost_tf_snapshot(tf_result: Any) -> Dict[str, Any]:
+    if tf_result is None:
+        return {}
+    return {
+        "status": str(getattr(tf_result, "status", "") or ""),
+        "gate_failed": str(getattr(tf_result, "gate_failed", "") or ""),
+        "sl_price": _diag_float(getattr(tf_result, "sl_price", None)),
+        "anchor_level": _diag_float(getattr(tf_result, "anchor_level", None)),
+    }
+
+
+def _build_ghost_module_snapshot(setup: Optional[Any], actual_results: Dict[str, Any]) -> Dict[str, Any]:
+    modules = _diag_setup_modules(setup)
+    stub = modules.get("ghost_sl")
+    actual: Optional[GhostSLResult] = actual_results.get("ghost_sl")
+    return {
+        "sl": _diag_float(getattr(stub, "sl", None)),
+        "risk_pct": _diag_float(getattr(stub, "risk_pct", None)),
+        "risk_status": str(getattr(stub, "risk_status", "") or ""),
+        "data_error": bool(getattr(stub, "data_error", False)),
+        "coherence_failed": _ghost_failed_coherence(actual),
+        "audit_log_count": int(len(getattr(actual, "audit_log", []) or [])) if actual is not None else 0,
+        "per_tf": {
+            "H4": _ghost_tf_snapshot(getattr(actual, "H4", None) if actual is not None else None),
+            "H1": _ghost_tf_snapshot(getattr(actual, "H1", None) if actual is not None else None),
+            "M15": _ghost_tf_snapshot(getattr(actual, "M15", None) if actual is not None else None),
+        },
+    }
+
+
+def _build_wall_module_snapshot(setup: Optional[Any], actual_results: Dict[str, Any]) -> Dict[str, Any]:
+    modules = _diag_setup_modules(setup)
+    stub = modules.get("wall_hunter")
+    actual: Optional[WallHunterResult] = actual_results.get("wall_hunter")
+    projected_path = getattr(actual, "projected_path", None) if actual is not None else None
+    return {
+        "pools": _diag_list_float(getattr(stub, "pools", [])),
+        "poi": list(getattr(stub, "poi", []) or []),
+        "targets": _diag_list_float(getattr(stub, "targets", [])),
+        "data_error": bool(getattr(stub, "data_error", False)),
+        "liquidity_count": int(len(getattr(actual, "liquidity_pools", []) or [])) if actual is not None else 0,
+        "order_block_count": int(len(getattr(actual, "order_blocks", []) or [])) if actual is not None else 0,
+        "fvg_count": int(len(getattr(actual, "fvg_zones", []) or [])) if actual is not None else 0,
+        "sweep_count": int(len(getattr(actual, "sweeps", []) or [])) if actual is not None else 0,
+        "projected_direction": str(getattr(projected_path, "direction", "") or ""),
+        "projected_target_level": _diag_float(getattr(projected_path, "target_level", None)),
+    }
+
+
+def _build_module_snapshots(setup: Optional[Any], actual_results: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "itee": _build_itee_module_snapshot(setup, actual_results),
+        "avandra": _build_avandra_module_snapshot(setup, actual_results),
+        "ghost_sl": _build_ghost_module_snapshot(setup, actual_results),
+        "wall_hunter": _build_wall_module_snapshot(setup, actual_results),
+    }
+
+
+def _build_orchestrator_snapshot(setup: Optional[Any]) -> Dict[str, Any]:
+    if setup is None:
+        return {}
+    return {
+        "asset": str(getattr(setup, "asset", "") or ""),
+        "ts_utc": _diag_int(getattr(setup, "ts_utc", None)),
+        "state": str(getattr(setup, "state", "") or ""),
+        "side": str(getattr(setup, "side", "") or ""),
+        "entry": _diag_float(getattr(setup, "entry", None)),
+        "entry_zone": _diag_dict(getattr(setup, "entry_zone", {})),
+        "sl": _diag_float(getattr(setup, "sl", None)),
+        "tp": _diag_list_float(getattr(setup, "tp", [])),
+        "rr": _diag_float(getattr(setup, "rr", None)),
+        "size_factor": _diag_float(getattr(setup, "size_factor", None)),
+        "vetoes": _diag_dict(getattr(setup, "vetoes", {})),
+        "reasons": list(getattr(setup, "reasons", []) or []),
+    }
+
+
+def _build_final_decision_snapshot(diag_fields: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "state": str(diag_fields.get("state") or ""),
+        "reason": str(diag_fields.get("reason") or ""),
+        "direction": str(diag_fields.get("direction") or ""),
+        "detected_count": int(diag_fields.get("detected_count", 0) or 0),
+        "accepted_count": int(diag_fields.get("accepted_count", 0) or 0),
+        "symbol": str(diag_fields.get("symbol") or ""),
+        "bar_time": diag_fields.get("bar_time"),
+        "generation_elapsed_ms": _diag_float(diag_fields.get("generation_elapsed_ms", 0.0)),
+        "reasons": list(diag_fields.get("reasons", []) or []),
+    }
+
+
 def signal_effective_risk_percent(signal: Any, base_risk_percent: float) -> float:
     try:
         base = float(base_risk_percent)
@@ -517,6 +705,73 @@ def _actual_itee_to_stub(result: Optional[ITEEResult]) -> ITEEResultStub:
     )
 
 
+def _itee_expected_side(result: Optional[ITEEResult]) -> Optional[str]:
+    if result is None:
+        return None
+    mtf_bias = getattr(result, "mtf_bias", None)
+    combined_bias = str(getattr(mtf_bias, "combined_bias", "") or "").strip().upper()
+    if combined_bias in {"RANGE_BULLISH_PROBE", "RANGE_BEARISH_PROBE"}:
+        return None
+    for raw in (
+        getattr(mtf_bias, "entry_reason", None),
+        getattr(mtf_bias, "combined_bias", None),
+    ):
+        text = str(raw or "").strip().upper()
+        if text.startswith("D1_RANGE_H4_H1_"):
+            return None
+        if "BULLISH" in text:
+            return "BUY"
+        if "BEARISH" in text:
+            return "SELL"
+    return None
+
+
+def _itee_direction_conflicts(*, result: Optional[ITEEResult], side: Any) -> bool:
+    expected = _itee_expected_side(result)
+    actual = str(side or "").strip().upper()
+    if expected is None or actual not in {"BUY", "SELL"}:
+        return False
+    return actual != expected
+
+
+def _avandra_h4_zone_matches_side(result: Optional[AvandraResult]) -> bool:
+    if result is None:
+        return False
+    side = str(getattr(result.execution, "side", "") or "").strip().upper()
+    zone = str(getattr(result.metrics, "h4_zone", "") or "").strip().upper()
+    if side == "BUY":
+        return zone == "DISCOUNT"
+    if side == "SELL":
+        return zone == "PREMIUM"
+    return False
+
+
+def _can_accept_explicit_d1_range_contract(
+    *,
+    setup: Any,
+    result: Optional[ITEEResult],
+    actual_avandra: Optional[AvandraResult],
+) -> bool:
+    if setup is None or result is None or actual_avandra is None:
+        return False
+    mtf_bias = getattr(result, "mtf_bias", None)
+    if mtf_bias is None:
+        return False
+    if bool(getattr(mtf_bias, "entry_ready", False)):
+        return False
+    if str(getattr(mtf_bias, "D1", "") or "").strip().upper() != "RANGE":
+        return False
+    if str(getattr(mtf_bias, "entry_reason", "") or "").strip().upper() != "D1_RANGE":
+        return False
+    if str(getattr(setup, "state", "") or "").strip().upper() != STATE_EXECUTE_READY:
+        return False
+    if str(getattr(actual_avandra.execution, "status", "") or "").strip().upper() != "SET-READY":
+        return False
+    if str(getattr(actual_avandra.flags, "reason", "") or "").strip().upper() != "OK":
+        return False
+    return _avandra_h4_zone_matches_side(actual_avandra)
+
+
 def _actual_avandra_to_stub(result: Optional[AvandraResult]) -> AvandraResultStub:
     if result is None:
         return AvandraResultStub(
@@ -554,39 +809,6 @@ def _actual_avandra_to_stub(result: Optional[AvandraResult]) -> AvandraResultStu
         killzone=str(result.killzone),
         data_error=bool(result.flags.data_error),
     )
-
-
-def _can_soft_bypass_itee_entry_gate(
-    *,
-    cfg: Dict[str, Any],
-    setup: Any,
-    actual_avandra: Optional[AvandraResult],
-    entry_reason: str,
-) -> bool:
-    bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
-    if not isinstance(bp_cfg, dict):
-        return False
-    if not bool(bp_cfg.get("itee_soft_entry_enabled", False)):
-        return False
-    reason = str(entry_reason or "").strip().upper()
-    raw_allowed = bp_cfg.get("itee_soft_entry_reasons", ["D1_RANGE", "WAIT_H4_RANGE"])
-    allowed: set[str] = set()
-    if isinstance(raw_allowed, (list, tuple, set)):
-        for item in raw_allowed:
-            txt = str(item or "").strip().upper()
-            if txt:
-                allowed.add(txt)
-    if reason not in allowed:
-        return False
-    if bool(bp_cfg.get("itee_soft_entry_require_execute_ready", True)):
-        if str(getattr(setup, "state", "") or "").upper() != STATE_EXECUTE_READY:
-            return False
-    min_score = float(bp_cfg.get("itee_soft_entry_min_avandra_score", 85.0) or 85.0)
-    try:
-        score = float(getattr(actual_avandra.trap_info, "confidence_score", 0.0) if actual_avandra is not None else 0.0)
-    except (TypeError, ValueError):
-        score = 0.0
-    return bool(score >= min_score)
 
 
 def _can_soft_bypass_state_gate(
@@ -1051,8 +1273,8 @@ def generate_blueprint_signals(
     actual_results: Dict[str, Any] = {}
 
     def emit_diag(**kwargs: Any) -> None:
-        payload = _setup_diag_payload(kwargs.get("setup"))
-        kwargs.pop("setup", None)
+        setup = kwargs.pop("setup", None)
+        payload = _setup_diag_payload(setup)
         kwargs.setdefault("stage_trace", payload.get("stage_trace", []))
         kwargs.setdefault("stage_timing_ms", payload.get("stage_timing_ms", {}))
         kwargs.setdefault("generation_elapsed_ms", round((time.perf_counter() - started) * 1000.0, 3))
@@ -1065,6 +1287,9 @@ def generate_blueprint_signals(
                 else None
             ),
         )
+        kwargs.setdefault("module_snapshots", _build_module_snapshots(setup, actual_results))
+        kwargs.setdefault("orchestrator_snapshot", _build_orchestrator_snapshot(setup))
+        kwargs.setdefault("final_decision_snapshot", _build_final_decision_snapshot(kwargs))
         _set_blueprint_diag(**kwargs)
 
     if not is_primary_strategy_enabled(cfg):
@@ -1127,14 +1352,35 @@ def generate_blueprint_signals(
 
     actual_itee: Optional[ITEEResult] = actual_results.get("itee")
     actual_avandra: Optional[AvandraResult] = actual_results.get("avandra")
+    setup_side = str(getattr(setup, "side", "NONE") or "").upper()
+
+    if _itee_direction_conflicts(result=actual_itee, side=setup_side):
+        expected_side = _itee_expected_side(actual_itee) or "NONE"
+        emit_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason="ITEE_DIRECTION_CONFLICT",
+            symbol=str(symbol),
+            direction=str(setup_side),
+            reasons=list(getattr(setup, "reasons", []) or []),
+            setup=setup,
+        )
+        decision_log(
+            "[BLUEPRINT] symbol=%s no-signal: itee direction conflict expected=%s actual=%s bias=%s",
+            symbol,
+            expected_side,
+            setup_side,
+            getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN") if actual_itee is not None else "UNKNOWN",
+        )
+        return [], setup
 
     if actual_itee is not None and not bool(actual_itee.mtf_bias.entry_ready):
         entry_reason = str(getattr(actual_itee.mtf_bias, "entry_reason", "WAIT"))
-        if not _can_soft_bypass_itee_entry_gate(
-            cfg=cfg,
+        if not _can_accept_explicit_d1_range_contract(
             setup=setup,
+            result=actual_itee,
             actual_avandra=actual_avandra,
-            entry_reason=entry_reason,
         ):
             emit_diag(
                 detected_count=1,
@@ -1153,9 +1399,10 @@ def generate_blueprint_signals(
             )
             return [], setup
         decision_log(
-            "[BLUEPRINT] symbol=%s soft-bypass itee gate reason=%s avandra_score=%s",
+            "[BLUEPRINT] symbol=%s explicit d1-range contract accepted side=%s zone=%s avandra_score=%s",
             symbol,
-            entry_reason,
+            str(getattr(actual_avandra.execution, "side", "NONE") if actual_avandra is not None else "NONE"),
+            str(getattr(actual_avandra.metrics, "h4_zone", "UNKNOWN") if actual_avandra is not None else "UNKNOWN"),
             getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
         )
 
@@ -1230,7 +1477,7 @@ def generate_blueprint_signals(
     sl = None if getattr(setup, "sl", None) is None else float(setup.sl)
     tp_values = list(getattr(setup, "tp", []) or [])
     tp_values = _augment_tp_candidates_with_wall_targets(setup=setup, tp_values=tp_values)
-    side = str(getattr(setup, "side", "NONE")).upper()
+    side = setup_side
     strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
     rr_floor = float(strategy_cfg.get("min_rr_quality_floor", 0.0) or 0.0)
     tp1 = _choose_runtime_tp(

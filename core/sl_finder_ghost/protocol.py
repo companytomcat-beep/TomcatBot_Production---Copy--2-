@@ -30,16 +30,19 @@ _TF_RULES = {
 }
 
 
-def _is_weekly_market_closure_gap(prev_ts: int, cur_ts: int) -> bool:
+def _is_weekly_market_closure_gap(prev_ts: int, cur_ts: int, step: int) -> bool:
     prev_dt = datetime.fromtimestamp(int(prev_ts), tz=timezone.utc)
     cur_dt = datetime.fromtimestamp(int(cur_ts), tz=timezone.utc)
     gap_seconds = int(cur_ts) - int(prev_ts)
-    if gap_seconds < 24 * 3600:
+    if step <= 0 or gap_seconds <= step:
         return False
-    if prev_dt.weekday() == 4 and prev_dt.hour >= 21:
-        if cur_dt.weekday() == 0 and cur_dt.hour <= 3:
-            return True
-    return False
+    if prev_dt.weekday() != 4 or cur_dt.weekday() != 0:
+        return False
+    prev_bucket_second = int(prev_dt.hour) * 3600 + int(prev_dt.minute) * 60 + int(prev_dt.second)
+    cur_bucket_second = int(cur_dt.hour) * 3600 + int(cur_dt.minute) * 60 + int(cur_dt.second)
+    expected_last_friday_bucket = (24 * 3600) - int(step)
+    expected_gap_seconds = (48 * 3600) + int(step)
+    return prev_bucket_second == expected_last_friday_bucket and cur_bucket_second == 0 and gap_seconds == expected_gap_seconds
 
 
 def _is_intraday_maintenance_gap(prev_ts: int, cur_ts: int, step: int) -> bool:
@@ -104,7 +107,7 @@ def _slice_and_gap_check(candles: Sequence[Candle], tf: str) -> Tuple[List[Candl
         if dt <= 0:
             return [], GhostStatusCode.ERR_INCOMPLETE_DATA
         if dt > step and not (
-            _is_weekly_market_closure_gap(int(slc[i - 1].timestamp), int(slc[i].timestamp))
+            _is_weekly_market_closure_gap(int(slc[i - 1].timestamp), int(slc[i].timestamp), step)
             or _is_intraday_maintenance_gap(int(slc[i - 1].timestamp), int(slc[i].timestamp), step)
         ):
             return [], GhostStatusCode.ERR_INCOMPLETE_DATA

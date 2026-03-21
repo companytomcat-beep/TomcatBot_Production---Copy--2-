@@ -82,7 +82,7 @@ from core.strategy_blueprint.runtime_bridge import (
     slice_frames_to_time,
     snapshot_blueprint_diagnostics,
 )
-from core.strategy_blueprint.telemetry import build_stage_trace_rows
+from core.strategy_blueprint.telemetry import build_candle_audit_row, build_stage_trace_rows
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.regime_gate import bump_regime_gate_reject_stats, evaluate_regime_gate
 from backtest.collision_logger import (
@@ -404,9 +404,100 @@ class PendingOrder:
     confidence: float
     source_bar_index: int
     signal_key: str
+    setup_family_key: str
     setup_type: str
     setup_level_bucket: int
     risk_percent: float = 0.0
+
+
+def _normalize_setup_type(value: Any) -> str:
+    raw = str(value or "GENERIC").strip().upper()
+    return raw or "GENERIC"
+
+
+def _normalize_setup_level_bucket(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _make_setup_family_key(
+    *,
+    symbol: str,
+    side: str,
+    setup_type: Any,
+    entry_price: Any,
+    atr_value: Any,
+    bucket_atr_mult: Any,
+) -> str:
+    sym = str(symbol or "").strip().upper()
+    direction = str(side or "").strip().upper()
+    setup = _normalize_setup_type(setup_type)
+    try:
+        entry = float(entry_price)
+    except (TypeError, ValueError):
+        entry = 0.0
+    try:
+        atr = abs(float(atr_value))
+    except (TypeError, ValueError):
+        atr = 0.0
+    try:
+        bucket_mult = abs(float(bucket_atr_mult))
+    except (TypeError, ValueError):
+        bucket_mult = 0.25
+    if bucket_mult <= 0:
+        bucket_mult = 0.25
+    bucket_size = atr * bucket_mult
+    if bucket_size <= 0:
+        bucket_size = max(abs(entry) * 1e-4, 1e-6)
+    bucket = int(math.floor(float(entry) / float(bucket_size)))
+    return f"{sym}|{direction}|{setup}|{bucket}"
+
+
+def _position_matches_setup_family(
+    position: Dict[str, Any],
+    *,
+    setup_family_key: str,
+    signal_key: str,
+    setup_type: Any,
+    setup_level_bucket: Any,
+) -> bool:
+    pos_family = str(position.get("setup_family_key", "") or "").strip()
+    cand_family = str(setup_family_key or "").strip()
+    if pos_family and cand_family:
+        return pos_family == cand_family
+    pos_key = str(position.get("signal_key", "") or "").strip()
+    cand_key = str(signal_key or "").strip()
+    if pos_key and cand_key:
+        return pos_key == cand_key
+    pos_type = _normalize_setup_type(position.get("setup_type"))
+    cand_type = _normalize_setup_type(setup_type)
+    pos_bucket = _normalize_setup_level_bucket(position.get("setup_level_bucket"))
+    cand_bucket = _normalize_setup_level_bucket(setup_level_bucket)
+    return pos_type == cand_type and pos_bucket == cand_bucket
+
+
+def _pending_order_matches_setup_family(
+    order: PendingOrder,
+    *,
+    setup_family_key: str,
+    signal_key: str,
+    setup_type: Any,
+    setup_level_bucket: Any,
+) -> bool:
+    return _position_matches_setup_family(
+        {
+            "setup_family_key": getattr(order, "setup_family_key", ""),
+            "signal_key": getattr(order, "signal_key", ""),
+            "setup_type": getattr(order, "setup_type", ""),
+            "setup_level_bucket": getattr(order, "setup_level_bucket", 0),
+        },
+        setup_family_key=setup_family_key,
+        signal_key=signal_key,
+        setup_type=setup_type,
+        setup_level_bucket=setup_level_bucket,
+    )
 
 
 def _coerce_positive_float(value: Any, default: float = 0.0) -> float:
@@ -979,6 +1070,9 @@ class BacktestBroker:
         risk_percent: float,
         confidence: float,
         source_bar_index: int,
+        signal_key: str = "",
+        setup_type: str = "GENERIC",
+        setup_level_bucket: int = 0,
     ) -> Dict[str, Any]:
         ticket = str(self._ticket_seq)
         self._ticket_seq += 1
@@ -1004,6 +1098,9 @@ class BacktestBroker:
             "entry_time": entry_time,
             "entry_bar_index": int(source_bar_index),
             "confidence_score": float(confidence),
+            "signal_key": str(signal_key or ""),
+            "setup_type": _normalize_setup_type(setup_type),
+            "setup_level_bucket": _normalize_setup_level_bucket(setup_level_bucket),
             "risk_percent": float(risk_percent),
             "risk_amount_at_entry": float(risk_amount),
             "balance_before_entry": balance_before,
@@ -2758,6 +2855,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         equity_rows: List[Dict[str, Any]] = []
         trade_execution_audit_rows: List[Dict[str, Any]] = []
         strategy_stage_trace_rows: List[Dict[str, Any]] = []
+        blueprint_candle_audit_rows: List[Dict[str, Any]] = []
         runtime_stats = {
             "risk_percent": risk_percent,
             "max_open_trades": max_open_trades,
@@ -3068,12 +3166,22 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         for _p in list(broker.open_positions.values())
                         if str(_p.get("symbol", "")) == str(symbol) and str(_p.get("type", "")).upper() == str(side).upper()
                     ]
-                    open_same_side_count = len(open_same_side_positions)
+                    same_family_positions = [
+                        _p
+                        for _p in open_same_side_positions
+                        if _position_matches_setup_family(
+                            _p,
+                            signal_key=str(order.signal_key),
+                            setup_type=order.setup_type,
+                            setup_level_bucket=order.setup_level_bucket,
+                        )
+                    ]
+                    open_same_side_count = len(same_family_positions)
                     if open_same_side_count >= int(max_same_symbol_side_positions):
                         runtime_stats["orders_skipped_duplicate_open"] += 1
                         dup_hist = runtime_stats.get("orders_skipped_duplicate_open_reasons", {})
-                        dup_hist["OPEN_POSITION_SAME_SIDE_LIMIT"] = int(
-                            dup_hist.get("OPEN_POSITION_SAME_SIDE_LIMIT", 0)
+                        dup_hist["OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT"] = int(
+                            dup_hist.get("OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT", 0)
                         ) + 1
                         runtime_stats["orders_skipped_duplicate_open_reasons"] = dup_hist
                         dup_sym = runtime_stats.get("orders_skipped_duplicate_open_by_symbol", {})
@@ -3085,12 +3193,15 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 "symbol": symbol,
                                 "event": "ORDER_BLOCK",
                                 "event_type": "ORDER_BLOCK",
-                                "reason": "OPEN_POSITION_SAME_SIDE_LIMIT",
+                                "reason": "OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT",
                                 "direction": side,
                                 "detail": json.dumps(
                                     {
-                                        "open_same_side_count": int(open_same_side_count),
+                                        "open_same_family_count": int(open_same_side_count),
                                         "limit": int(max_same_symbol_side_positions),
+                                        "signal_key": str(order.signal_key),
+                                        "setup_type": str(order.setup_type),
+                                        "setup_level_bucket": int(order.setup_level_bucket),
                                     },
                                     ensure_ascii=False,
                                 ),
@@ -3100,7 +3211,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     if open_same_side_count > 0 and int(max_same_symbol_side_positions) > 1:
                         if bool(scale_in_require_existing_profit):
                             best_unrealized_r: Optional[float] = None
-                            for _p in open_same_side_positions:
+                            for _p in same_family_positions:
                                 r_now = _position_unrealized_r_at_price(_p, float(open_price))
                                 if r_now is None:
                                     continue
@@ -3129,7 +3240,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             runtime_stats["orders_skipped_duplicate_open_by_symbol"] = dup_sym
                             continue
                         latest_entry_bar_index: Optional[int] = None
-                        for _p in open_same_side_positions:
+                        for _p in same_family_positions:
                             try:
                                 eb = int(_p.get("entry_bar_index"))
                             except (TypeError, ValueError):
@@ -3558,6 +3669,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         risk_percent=order_risk_percent,
                         confidence=order.confidence,
                         source_bar_index=order.source_bar_index,
+                        signal_key=order.signal_key,
+                        setup_type=order.setup_type,
+                        setup_level_bucket=order.setup_level_bucket,
                     )
                     if res.get("success"):
                         runtime_stats["orders_executed"] += 1
@@ -3758,6 +3872,13 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 )
                 try:
                     bp_diag = snapshot_blueprint_diagnostics() or {}
+                    candle_audit_row = build_candle_audit_row(
+                        bp_diag,
+                        bar_time=_to_iso(bar_time),
+                        symbol=str(symbol),
+                    )
+                    if candle_audit_row:
+                        blueprint_candle_audit_rows.append(candle_audit_row)
                     if bool(runtime_profile_enabled):
                         _accumulate_blueprint_stage_profile(runtime_stats, bp_diag)
                     if "itee_cache_hit" in bp_diag:
@@ -3860,6 +3981,16 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 
                 for sig in signals:
                     side = "BUY" if str(getattr(sig, "direction", "")).lower().startswith("b") else "SELL"
+                    sig_key_tuple = make_signal_key(
+                        sig,
+                        symbol=symbol,
+                        entry_tf=entry_tf_for_symbol,
+                        atr_value=atr_for_dedup,
+                        bucket_atr_mult=dedup_bucket_atr_mult_symbol,
+                    )
+                    sig_key = serialize_signal_key(sig_key_tuple)
+                    setup_type = _normalize_setup_type(getattr(sig, "setup_type", "GENERIC"))
+                    setup_level_bucket = int(sig_key_tuple[-1])
                     rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
                         regime=regime_now,
                         direction=side,
@@ -3885,12 +4016,22 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         for _p in list(broker.open_positions.values())
                         if str(_p.get("symbol", "")) == str(symbol) and str(_p.get("type", "")).upper() == str(side).upper()
                     ]
-                    open_same_side_count = len(open_same_side_positions)
+                    same_family_positions = [
+                        _p
+                        for _p in open_same_side_positions
+                        if _position_matches_setup_family(
+                            _p,
+                            signal_key=sig_key,
+                            setup_type=setup_type,
+                            setup_level_bucket=setup_level_bucket,
+                        )
+                    ]
+                    open_same_side_count = len(same_family_positions)
                     if open_same_side_count >= int(max_same_symbol_side_positions):
                         runtime_stats["duplicate_signal_blocks"] += 1
                         reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
-                        reason_hist["OPEN_POSITION_SAME_SIDE_LIMIT"] = int(
-                            reason_hist.get("OPEN_POSITION_SAME_SIDE_LIMIT", 0)
+                        reason_hist["OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT"] = int(
+                            reason_hist.get("OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT", 0)
                         ) + 1
                         runtime_stats["duplicate_signal_block_reasons"] = reason_hist
                         by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
@@ -3902,12 +4043,15 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 "symbol": symbol,
                                 "event": "SIGNAL_BLOCK",
                                 "event_type": "SIGNAL_BLOCK",
-                                "reason": "OPEN_POSITION_SAME_SIDE_LIMIT",
+                                "reason": "OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT",
                                 "direction": side,
                                 "detail": json.dumps(
                                     {
-                                        "open_same_side_count": int(open_same_side_count),
+                                        "open_same_family_count": int(open_same_side_count),
                                         "limit": int(max_same_symbol_side_positions),
+                                        "signal_key": str(sig_key),
+                                        "setup_type": str(setup_type),
+                                        "setup_level_bucket": int(setup_level_bucket),
                                     },
                                     ensure_ascii=False,
                                 ),
@@ -3917,7 +4061,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     if open_same_side_count > 0 and int(max_same_symbol_side_positions) > 1:
                         if bool(scale_in_require_existing_profit):
                             best_unrealized_r: Optional[float] = None
-                            for _p in open_same_side_positions:
+                            for _p in same_family_positions:
                                 r_now = _position_unrealized_r_at_price(_p, float(bar_open_mid))
                                 if r_now is None:
                                     continue
@@ -3982,7 +4126,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             )
                             continue
                         latest_entry_bar_index: Optional[int] = None
-                        for _p in open_same_side_positions:
+                        for _p in same_family_positions:
                             try:
                                 eb = int(_p.get("entry_bar_index"))
                             except (TypeError, ValueError):
@@ -4022,13 +4166,22 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                             )
                             continue
                     pending_same_side_count = sum(
-                        1 for o in list(pending_orders) if str(o.symbol) == str(symbol) and str(o.side).upper() == str(side).upper()
+                        1
+                        for o in list(pending_orders)
+                        if str(o.symbol) == str(symbol)
+                        and str(o.side).upper() == str(side).upper()
+                        and _pending_order_matches_setup_family(
+                            o,
+                            signal_key=sig_key,
+                            setup_type=setup_type,
+                            setup_level_bucket=setup_level_bucket,
+                        )
                     )
                     if pending_same_side_count >= int(max_pending_same_symbol_side_orders):
                         runtime_stats["duplicate_signal_blocks"] += 1
                         reason_hist = runtime_stats.get("duplicate_signal_block_reasons", {})
-                        reason_hist["PENDING_ORDER_SAME_SIDE_LIMIT"] = int(
-                            reason_hist.get("PENDING_ORDER_SAME_SIDE_LIMIT", 0)
+                        reason_hist["PENDING_ORDER_SAME_SETUP_FAMILY_LIMIT"] = int(
+                            reason_hist.get("PENDING_ORDER_SAME_SETUP_FAMILY_LIMIT", 0)
                         ) + 1
                         runtime_stats["duplicate_signal_block_reasons"] = reason_hist
                         by_symbol = runtime_stats.get("duplicate_signal_blocks_by_symbol", {})
@@ -4040,12 +4193,15 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                 "symbol": symbol,
                                 "event": "SIGNAL_BLOCK",
                                 "event_type": "SIGNAL_BLOCK",
-                                "reason": "PENDING_ORDER_SAME_SIDE_LIMIT",
+                                "reason": "PENDING_ORDER_SAME_SETUP_FAMILY_LIMIT",
                                 "direction": side,
                                 "detail": json.dumps(
                                     {
-                                        "pending_same_side_count": int(pending_same_side_count),
+                                        "pending_same_family_count": int(pending_same_side_count),
                                         "limit": int(max_pending_same_symbol_side_orders),
+                                        "signal_key": str(sig_key),
+                                        "setup_type": str(setup_type),
+                                        "setup_level_bucket": int(setup_level_bucket),
                                     },
                                     ensure_ascii=False,
                                 ),
@@ -4159,17 +4315,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                                     },
                                 )
                             continue
-                    sig_key_tuple = make_signal_key(
-                        sig,
-                        symbol=symbol,
-                        entry_tf=entry_tf_for_symbol,
-                        atr_value=atr_for_dedup,
-                        bucket_atr_mult=dedup_bucket_atr_mult_symbol,
-                    )
-                    sig_key = serialize_signal_key(sig_key_tuple)
-                    setup_type = str(getattr(sig, "setup_type", "GENERIC") or "GENERIC").upper()
-                    setup_level_bucket = int(sig_key_tuple[-1])
-
                     signal_risk_percent = signal_effective_risk_percent(sig, risk_percent_symbol)
                     pending_orders.append(
                         PendingOrder(
@@ -4335,6 +4480,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         symbol_path = os.path.join(run_dir, "symbol_performance.csv")
         management_path = os.path.join(run_dir, "management_events.csv")
         stage_trace_path = os.path.join(run_dir, "strategy_stage_trace.csv")
+        candle_audit_path = os.path.join(run_dir, "blueprint_candle_audit.csv")
         trade_execution_audit_path = os.path.join(run_dir, "trade_execution_audit.csv")
         collision_report_path = os.path.join(run_dir, "collision_report.csv")
         collision_sensitivity_path = os.path.join(run_dir, "collision_sensitivity.csv")
@@ -4350,6 +4496,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         pd.DataFrame(broker.management_events).to_csv(management_path, index=False)
         if strategy_stage_trace_rows:
             pd.DataFrame(strategy_stage_trace_rows).to_csv(stage_trace_path, index=False)
+        if blueprint_candle_audit_rows:
+            pd.DataFrame(blueprint_candle_audit_rows).to_csv(candle_audit_path, index=False)
         audit_df = pd.DataFrame(trade_execution_audit_rows)
         audit_df.to_csv(trade_execution_audit_path, index=False)
         with open(oos_summary_path, "w", encoding="utf-8") as f:
@@ -4457,6 +4605,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             "symbol_path": symbol_path,
             "management_path": management_path,
             "stage_trace_path": stage_trace_path if os.path.exists(stage_trace_path) else None,
+            "blueprint_candle_audit_path": candle_audit_path if os.path.exists(candle_audit_path) else None,
             "trade_execution_audit_path": trade_execution_audit_path,
             "trade_execution_audit_summary_path": audit_summary_path,
             "collision_report_path": collision_report_path,
@@ -4547,6 +4696,8 @@ def main() -> None:
     print(f"Config path: {result.get('config_path')}")
     if result.get("stage_trace_path"):
         print(f"Stage trace: {result.get('stage_trace_path')}")
+    if result.get("blueprint_candle_audit_path"):
+        print(f"Blueprint candle audit: {result.get('blueprint_candle_audit_path')}")
     if result.get("post_backtest_analytics_snapshot_path"):
         print(f"Post-backtest analytics: {result.get('post_backtest_analytics_snapshot_path')}")
     print(f"Trades: {result.get('trades_path')}")

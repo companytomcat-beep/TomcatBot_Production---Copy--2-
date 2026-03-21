@@ -5,15 +5,28 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core.strategy_blueprint import runtime_bridge as rb
+from core.strategy_blueprint.telemetry import build_candle_audit_row
 from core.itee.models import ITEEResult, ITEEFlags, IndicatorSnapshot, MTFBiasResult, TFResult
 from core.avandra_v9.models import AvandraResult, Execution, Flags, Levels, Metrics, TrapInfo
 from core.sl_finder_ghost.models import GhostSLResult, GhostTFResult
+
+
+@pytest.fixture(autouse=True)
+def _reset_runtime_bridge_caches():
+    rb._ITEE_RUNTIME_CACHE.clear()
+    rb._BUNDLE_TF_CACHE.clear()
+    rb.LAST_BLUEPRINT_DIAGNOSTICS.clear()
+    yield
+    rb._ITEE_RUNTIME_CACHE.clear()
+    rb._BUNDLE_TF_CACHE.clear()
+    rb.LAST_BLUEPRINT_DIAGNOSTICS.clear()
 
 
 def _mk_df(rows: int, start: datetime, step_minutes: int, base: float) -> pd.DataFrame:
@@ -31,9 +44,9 @@ def _mk_df(rows: int, start: datetime, step_minutes: int, base: float) -> pd.Dat
     )
 
 
-def _itee_result(*, entry_ready: bool = True) -> ITEEResult:
-    tf = TFResult(
-        label="UP",
+def _tf_result(label: str) -> TFResult:
+    return TFResult(
+        label=label,
         indicators=IndicatorSnapshot(),
         swings_major=[],
         swings_minor=[],
@@ -41,6 +54,10 @@ def _itee_result(*, entry_ready: bool = True) -> ITEEResult:
         engine_scores={},
         engine_diagnostics={},
     )
+
+
+def _itee_result(*, entry_ready: bool = True) -> ITEEResult:
+    tf = _tf_result("UP")
     return ITEEResult(
         per_tf={"D1": tf, "H4": tf, "H1": tf},
         mtf_bias=MTFBiasResult(
@@ -54,6 +71,81 @@ def _itee_result(*, entry_ready: bool = True) -> ITEEResult:
         trend_exhaustion_score=40.0,
         exhaustion_probability=40.0,
         trend_phase="Strong",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=False, choppy=False, reason="OK"),
+    )
+
+
+def _itee_bearish_probe_result() -> ITEEResult:
+    return ITEEResult(
+        per_tf={
+            "D1": _tf_result("RANGE"),
+            "H4": _tf_result("DOWN"),
+            "H1": _tf_result("DOWN"),
+        },
+        mtf_bias=MTFBiasResult(
+            D1="RANGE",
+            H4="DOWN",
+            H1="DOWN",
+            combined_bias="Range_Bearish_Probe",
+            entry_ready=True,
+            entry_reason="D1_RANGE_H4_H1_BEARISH",
+        ),
+        trend_exhaustion_score=40.0,
+        exhaustion_probability=40.0,
+        trend_phase="Probe",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=False, choppy=False, reason="OK"),
+    )
+
+
+def _itee_bearish_trend_result() -> ITEEResult:
+    return ITEEResult(
+        per_tf={
+            "D1": _tf_result("DOWN"),
+            "H4": _tf_result("DOWN"),
+            "H1": _tf_result("DOWN"),
+        },
+        mtf_bias=MTFBiasResult(
+            D1="DOWN",
+            H4="DOWN",
+            H1="DOWN",
+            combined_bias="Bearish_Trend",
+            entry_ready=True,
+            entry_reason="TREND_ALIGNED",
+        ),
+        trend_exhaustion_score=40.0,
+        exhaustion_probability=40.0,
+        trend_phase="Strong",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=False, choppy=False, reason="OK"),
+    )
+
+
+def _itee_d1_range_result() -> ITEEResult:
+    return ITEEResult(
+        per_tf={
+            "D1": _tf_result("RANGE"),
+            "H4": _tf_result("RANGE"),
+            "H1": _tf_result("UP"),
+        },
+        mtf_bias=MTFBiasResult(
+            D1="RANGE",
+            H4="RANGE",
+            H1="UP",
+            combined_bias="Choppy_Wait",
+            entry_ready=False,
+            entry_reason="D1_RANGE",
+        ),
+        trend_exhaustion_score=40.0,
+        exhaustion_probability=40.0,
+        trend_phase="Range",
         base_engines={},
         base_engine_statuses={},
         reversal_zones=[],
@@ -89,6 +181,31 @@ def _avandra_result() -> AvandraResult:
         metrics=Metrics(),
         flags=Flags(data_error=False, reason="OK"),
     )
+
+
+def _avandra_range_result(*, side: str, zone: str, status: str = "SET-READY", reason: str = "OK") -> AvandraResult:
+    av = _avandra_result()
+    side_up = str(side).upper()
+    zone_up = str(zone).upper()
+    av.execution.status = status
+    av.execution.side = side_up
+    av.metrics.h4_zone = zone_up
+    av.flags.reason = reason
+    if side_up == "SELL":
+        av.bias = "BEARISH"
+        av.trap_info.type = "SELL_TRAP"
+        av.execution.entry = 1.1000
+        av.execution.sl = 1.1020
+        av.execution.tp = [1.0960, 1.0940, 1.0920]
+        av.execution.rr = 2.0
+    else:
+        av.bias = "BULLISH"
+        av.trap_info.type = "BUY_TRAP"
+        av.execution.entry = 1.1000
+        av.execution.sl = 1.0980
+        av.execution.tp = [1.1040, 1.1060, 1.1080]
+        av.execution.rr = 2.0
+    return av
 
 
 def _ghost_result() -> GhostSLResult:
@@ -191,6 +308,14 @@ def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
     assert diag.get("reason") == "SIGNAL_ACCEPTED"
     assert float(diag.get("generation_elapsed_ms", 0.0)) >= 0.0
     assert len(list(diag.get("stage_trace", []))) >= 6
+    assert diag.get("module_snapshots", {}).get("itee", {}).get("entry_ready") is True
+    assert diag.get("module_snapshots", {}).get("avandra", {}).get("execution_status") == "SET-READY"
+    assert diag.get("module_snapshots", {}).get("avandra", {}).get("bias") == "BULLISH"
+    assert diag.get("module_snapshots", {}).get("avandra", {}).get("trap_type") == "BUY_TRAP"
+    assert diag.get("module_snapshots", {}).get("avandra", {}).get("h4_zone") == "EQUILIBRIUM"
+    assert diag.get("module_snapshots", {}).get("ghost_sl", {}).get("risk_status") == "OK"
+    assert diag.get("orchestrator_snapshot", {}).get("state") == str(setup.state)
+    assert diag.get("final_decision_snapshot", {}).get("reason") == "SIGNAL_ACCEPTED"
 
 
 def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch):
@@ -233,7 +358,7 @@ def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch
     assert signals == []
 
 
-def test_generate_blueprint_signals_can_soft_bypass_itee_entry_gate(monkeypatch):
+def test_generate_blueprint_signals_blocks_when_itee_trend_direction_conflicts(monkeypatch):
     start = datetime(2026, 2, 20, tzinfo=timezone.utc)
     frames = {
         "D1": _mk_df(20, start, 1440, 1.0500),
@@ -246,10 +371,87 @@ def test_generate_blueprint_signals_can_soft_bypass_itee_entry_gate(monkeypatch)
             "enabled": True,
             "shadow_mode": False,
             "dump_json": False,
-            "itee_soft_entry_enabled": True,
-            "itee_soft_entry_reasons": ["WAIT_H1_BULLISH_FLIP", "D1_RANGE", "WAIT_H4_RANGE"],
-            "itee_soft_entry_min_avandra_score": 80,
-            "itee_soft_entry_require_execute_ready": True,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_bearish_trend_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert signals == []
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "ITEE_DIRECTION_CONFLICT"
+
+
+def test_generate_blueprint_signals_does_not_hard_block_range_probe_direction_mismatch(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_bearish_probe_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "SIGNAL_ACCEPTED"
+
+
+def test_build_candle_audit_row_flattens_module_and_decision_snapshots(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "stage_trace_enabled": True,
         },
         "modules": {
             "itee": {"enabled": True},
@@ -269,10 +471,106 @@ def test_generate_blueprint_signals_can_soft_bypass_itee_entry_gate(monkeypatch)
         frames_by_tf=frames,
         cfg=cfg,
         symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+        bar_time=start,
+    )
+
+    assert setup is not None
+    assert signals == []
+    diag = rb.snapshot_blueprint_diagnostics()
+    row = build_candle_audit_row(diag, bar_time=start.isoformat(), symbol="EURUSD")
+
+    assert row["symbol"] == "EURUSD"
+    assert row["final_reason"] == "WAIT_H1_BULLISH_FLIP"
+    assert row["itee_entry_ready"] is False
+    assert row["itee_entry_reason"] == "WAIT_H1_BULLISH_FLIP"
+    assert row["avandra_status"] == "SET-READY"
+    assert row["avandra_bias"] == "BULLISH"
+    assert row["avandra_h4_zone"] == "EQUILIBRIUM"
+    assert row["avandra_trap_type"] == "BUY_TRAP"
+    assert row["ghost_risk_status"] == "OK"
+    assert row["orchestrator_state"] == str(setup.state)
+    assert "WAIT_H1_BULLISH_FLIP" in row["final_decision_json"]
+    assert "\"entry_ready\": false" in row["itee_json"]
+
+
+def test_generate_blueprint_signals_accepts_explicit_d1_range_contract(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_d1_range_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_range_result(side="BUY", zone="DISCOUNT"))
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
     )
 
     assert setup is not None
     assert len(signals) == 1
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "SIGNAL_ACCEPTED"
+
+
+def test_generate_blueprint_signals_blocks_misaligned_d1_range_contract(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_d1_range_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_range_result(side="BUY", zone="PREMIUM"))
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert signals == []
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "D1_RANGE"
 
 
 def test_slice_frames_to_time_is_causal():
@@ -721,27 +1019,18 @@ def test_try_repair_levels_fixes_wrong_side_buy_levels():
     assert rb._levels_are_valid("BUY", 1.34693, sl, tp)
 
 
-def test_can_soft_bypass_itee_entry_gate_requires_score_and_reason():
-    cfg = {
-        "strategy_blueprint": {
-            "itee_soft_entry_enabled": True,
-            "itee_soft_entry_reasons": ["D1_RANGE"],
-            "itee_soft_entry_min_avandra_score": 90,
-            "itee_soft_entry_require_execute_ready": True,
-        }
-    }
+def test_can_accept_explicit_d1_range_contract_requires_zone_alignment_and_ready_state():
     setup = SimpleNamespace(state="EXECUTE_READY")
-    av = _avandra_result()
-    assert rb._can_soft_bypass_itee_entry_gate(
-        cfg=cfg,
+    itee = _itee_d1_range_result()
+    av = _avandra_range_result(side="BUY", zone="PREMIUM")
+    assert rb._can_accept_explicit_d1_range_contract(
         setup=setup,
+        result=itee,
         actual_avandra=av,
-        entry_reason="D1_RANGE",
     ) is False
-    av.trap_info.confidence_score = 95
-    assert rb._can_soft_bypass_itee_entry_gate(
-        cfg=cfg,
+    av.metrics.h4_zone = "DISCOUNT"
+    assert rb._can_accept_explicit_d1_range_contract(
         setup=setup,
+        result=itee,
         actual_avandra=av,
-        entry_reason="D1_RANGE",
     ) is True

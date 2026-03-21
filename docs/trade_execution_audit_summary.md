@@ -1,5 +1,20 @@
 # Trade Execution Audit Summary
 
-- Run ID: `cleanup_contract_smoke_20260316_1249`
-- Run directory: `C:\Users\Administrator\Desktop\vs code projects\TomcatBot_Production - Copy (2)\backtest\output\cleanup_contract_smoke_20260316_1249`
-- No rows in `trade_execution_audit.csv` (no executed trades).
+- Run ID: `task0172_prewar_1m_20260317_012933`
+- Run directory: `backtest\output\task0172_prewar_1m_20260317_012933`
+- Rows (executed trades audited): `15`
+
+## Required Metrics
+
+- mean sl_distance_pips: `29.720000`
+- median sl_distance_pips: `27.000000`
+- min sl_distance_pips: `7.300000`
+
+- mean tp_distance_pips: `63.560000`
+
+- mean spread_at_entry: `nan`
+
+- percentage where spread >= 30% of sl_distance: `0.00%`
+- percentage where sl_distance < spread * 2: `0.00%`
+- percentage where tp_distance < sl_distance: `0.00%`
+- percentage where fill_price_open != signal_entry: `100.00%`
