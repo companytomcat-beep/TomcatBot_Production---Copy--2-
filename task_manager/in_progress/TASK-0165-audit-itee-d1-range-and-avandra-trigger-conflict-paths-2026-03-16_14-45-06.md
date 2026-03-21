@@ -216,3 +216,28 @@
 - Removing the portfolio-risk layer unlocks throughput, but it clearly degrades capital protection and overall quality.
 - The next blocker is therefore not a hidden risk-layer bug.
 - It is upstream setup quality and trade-management behavior under higher concurrency.
+
+## Latest Loss-Cluster Audit
+- `TASK-0185` added a repeatable audit tool at `tools/loss_cluster_time_audit.py` and ran it on:
+- `backtest/output/task0183_prewar_1m_20260321_102941`
+- Generated artifact:
+- `backtest/output/task0183_prewar_1m_20260321_102941/loss_cluster_time_mgmt_audit.md`
+- The isolated run still clusters losses primarily on:
+- `2026-02-09`: `23` trades, `-592.47`
+- `2026-02-06`: `11` trades, `-151.51`
+- `2026-02-25`: `8` trades, `-145.50`
+- Worst burst:
+- `2026-02-09 12:15..16:00 UTC`
+- `15` buy trades
+- all `stop_loss`
+- net PnL `-427.06`
+- no time-management protection or SL tightening on that burst
+- Time-management is active but not the dominant root cause:
+- `TIME_MGMT_EDGE_INVALID_PROTECTED = 29`
+- `TIME_MGMT_PROTECT_UPDATE = 16`
+- `TIME_MGMT_CLOSE_EDGE_INVALID = 2`
+- Stop-loss trades with SL movement lost far less on average:
+- unchanged SL: `43` trades, mean `-21.67`
+- moved SL: `17` trades, mean `-6.72`
+- This narrows the next slice:
+- inspect why the dominant `2026-02-09` long burst never reached time-management protection and why buy-side entries there collapse directly to full stop-loss.
