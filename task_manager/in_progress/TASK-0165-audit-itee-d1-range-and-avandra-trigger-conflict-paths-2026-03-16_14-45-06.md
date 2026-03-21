@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-17 01:23:08
+- Updated At: 2026-03-21 10:07:25
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -163,3 +163,20 @@
 - The next root-cause slice should inspect:
 - family-key granularity and distribution across blocked rows, or
 - upstream concentration of same-side candidates before the gate.
+
+## Latest Family-Key Finding
+- `TASK-0179` replaced the coarse family key with the dedicated price-bucket family key in the active backtest path.
+- Validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_backtest_same_side_family_gate.py tests/test_strategy_blueprint_runtime_bridge.py -q`
+- `python -m py_compile backtest/run_backtest.py tests/test_backtest_same_side_family_gate.py`
+- One-month pre-war USDJPY rerun:
+- `backtest/output/task0179_prewar_1m_20260321_100043/backtest_report.json`
+- Result:
+- `OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT: 58 -> 0`
+- `duplicate_signal_blocks: 58 -> 0`
+- `orders_skipped_portfolio_risk: 0 -> 58`
+- `portfolio_risk_reasons = { PORTFOLIO_CORRELATION_GROUP_LIMIT: 31, PORTFOLIO_SYMBOL_RISK_LIMIT: 27 }`
+- trades stayed `15`
+- profit factor stayed `0.004107153803734467`
+- This proves the same-side family gate is no longer the active throughput blocker.
+- The next dominant blocker is portfolio-risk enforcement, not duplicate-family locking.

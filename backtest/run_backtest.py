@@ -3993,8 +3993,18 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         bucket_atr_mult=dedup_bucket_atr_mult_symbol,
                     )
                     sig_key = serialize_signal_key(sig_key_tuple)
-                    setup_family_key = str(sig_key)
                     setup_type = _normalize_setup_type(getattr(sig, "setup_type", "GENERIC"))
+                    sig_entry = float(getattr(sig, "entry_price", 0.0) or 0.0)
+                    sig_sl = float(getattr(sig, "sl", 0.0) or 0.0)
+                    sig_tp = float(getattr(sig, "tp", 0.0) or 0.0)
+                    setup_family_key = _make_setup_family_key(
+                        symbol=symbol,
+                        side=side,
+                        setup_type=setup_type,
+                        entry_price=sig_entry,
+                        atr_value=atr_for_dedup,
+                        bucket_atr_mult=dedup_bucket_atr_mult_symbol,
+                    )
                     setup_level_bucket = int(sig_key_tuple[-1])
                     rg_ok, rg_reason, rg_ctx = evaluate_regime_gate(
                         regime=regime_now,
@@ -4255,9 +4265,6 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     if execute_time.tzinfo is None:
                         execute_time = execute_time.replace(tzinfo=timezone.utc)
 
-                    sig_entry = float(getattr(sig, "entry_price", 0.0) or 0.0)
-                    sig_sl = float(getattr(sig, "sl", 0.0) or 0.0)
-                    sig_tp = float(getattr(sig, "tp", 0.0) or 0.0)
                     if side == "BUY":
                         denom = sig_entry - sig_sl
                         numer = sig_tp - sig_entry

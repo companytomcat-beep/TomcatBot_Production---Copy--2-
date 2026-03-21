@@ -83,5 +83,6 @@
 | TASK-0176 | Capture symbol selection rules and candidates | done | high | [TASK-0175] | task_manager/done/TASK-0176-capture-symbol-selection-rules-and-candidates-2026-03-21_07-32-23.md |
 | TASK-0177 | Draft hourly autonomous automation prompt | done | high | [TASK-0172, TASK-0176] | task_manager/done/TASK-0177-draft-hourly-autonomous-automation-prompt-2026-03-21_07-41-53.md |
 | TASK-0178 | Refine automation with USDJPY priority and layer scan | done | high | [TASK-0177] | task_manager/done/TASK-0178-refine-automation-with-usdjpy-priority-and-layer-scan-2026-03-21_07-56-48.md |
+| TASK-0179 | Fix setup-family key granularity for same-side gate | done | critical | [TASK-0165, TASK-0172] | task_manager/done/TASK-0179-fix-setup-family-key-granularity-2026-03-21_10-00-43.md |
 
-Last Updated: 2026-03-21 08:53:15
+Last Updated: 2026-03-21 10:11:08

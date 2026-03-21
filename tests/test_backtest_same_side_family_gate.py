@@ -5,6 +5,29 @@ from datetime import datetime, timezone
 from backtest import run_backtest as rb
 
 
+def test_make_setup_family_key_splits_distinct_entry_buckets():
+    family_a = rb._make_setup_family_key(
+        symbol="USDJPY",
+        side="SELL",
+        setup_type="BLUEPRINT",
+        entry_price=155.00,
+        atr_value=1.0,
+        bucket_atr_mult=0.25,
+    )
+    family_b = rb._make_setup_family_key(
+        symbol="USDJPY",
+        side="SELL",
+        setup_type="BLUEPRINT",
+        entry_price=155.40,
+        atr_value=1.0,
+        bucket_atr_mult=0.25,
+    )
+
+    assert family_a == "USDJPY|SELL|BLUEPRINT|620"
+    assert family_b == "USDJPY|SELL|BLUEPRINT|621"
+    assert family_a != family_b
+
+
 def test_position_matches_setup_family_uses_family_key_when_present():
     position = {
         "setup_family_key": "USDJPY|SELL|BLUEPRINT|4",
