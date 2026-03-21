@@ -101,6 +101,14 @@ def build_candle_audit_row(
     final_decision = diag.get("final_decision_snapshot", {})
     if not isinstance(final_decision, dict):
         final_decision = {}
+    emitted_signal = diag.get("emitted_signal_snapshot", {})
+    if not isinstance(emitted_signal, dict):
+        emitted_signal = {}
+    final_decision_emitted = final_decision.get("emitted_signal", {})
+    if not isinstance(final_decision_emitted, dict):
+        final_decision_emitted = {}
+    if not emitted_signal and final_decision_emitted:
+        emitted_signal = final_decision_emitted
 
     itee = module_snapshots.get("itee", {})
     avandra = module_snapshots.get("avandra", {})
@@ -151,6 +159,16 @@ def build_candle_audit_row(
             if isinstance(orchestrator_snapshot.get("tp"), list)
             else None
         ),
+        "emitted_signal_direction": str(emitted_signal.get("direction") or ""),
+        "emitted_signal_entry": emitted_signal.get("entry"),
+        "emitted_signal_sl": emitted_signal.get("sl"),
+        "emitted_signal_tp1": emitted_signal.get("tp1"),
+        "emitted_signal_rr": emitted_signal.get("rr"),
+        "emitted_signal_setup_rr": emitted_signal.get("setup_rr"),
+        "emitted_signal_risk_scale_factor": emitted_signal.get("risk_scale_factor"),
+        "emitted_signal_confidence_score": emitted_signal.get("confidence_score"),
+        "emitted_signal_id": str(emitted_signal.get("signal_id") or ""),
+        "emitted_signal_setup_type": str(emitted_signal.get("setup_type") or ""),
         "itee_phase": str(itee.get("phase") or ""),
         "itee_combined_bias": str(itee.get("combined_bias") or ""),
         "itee_entry_ready": itee_entry_ready,
@@ -173,6 +191,7 @@ def build_candle_audit_row(
         "module_snapshots_json": _json_cell(module_snapshots),
         "orchestrator_json": _json_cell(orchestrator_snapshot),
         "final_decision_json": _json_cell(final_decision),
+        "emitted_signal_json": _json_cell(emitted_signal),
         "itee_json": _json_cell(itee),
         "avandra_json": _json_cell(avandra),
         "ghost_sl_json": _json_cell(ghost_sl),

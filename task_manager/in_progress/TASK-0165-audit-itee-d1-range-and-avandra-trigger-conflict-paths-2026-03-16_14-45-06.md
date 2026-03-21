@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-21 10:34:23
+- Updated At: 2026-03-21 14:08:12
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -253,3 +253,17 @@
 - This means the next blocker is upstream of time-management:
 - abnormal initial-risk / stop width on the lead buy
 - and buy-side setup quality degradation before protection begins
+
+## Latest Diagnostic-Contract Finding
+- `TASK-0187` fixed a telemetry blind spot in the active blueprint audit path.
+- Candle-audit rows now record the final emitted signal levels separately from the raw orchestrator snapshot:
+- `emitted_signal_entry`
+- `emitted_signal_sl`
+- `emitted_signal_tp1`
+- `emitted_signal_rr`
+- `emitted_signal_risk_scale_factor`
+- `emitted_signal_id`
+- Regression coverage proves `orchestrator_tp1` can differ from `emitted_signal_tp1` when the runtime TP selector skips the first target on the RR floor.
+- This matters directly to the open `2026-02-09` burst investigation:
+- the old audit row could mislead manual analysis into reading the wrong TP geometry
+- the next slice can now trace the lead `2026-02-09 12:00 UTC` buy from true emitted levels instead of the raw orchestrator candidate list

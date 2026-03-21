@@ -18,7 +18,7 @@ from core.sl_finder_ghost.engine import compute_sl_package
 from core.sl_finder_ghost.models import GhostSLResult
 from core.wall_hunter.engine import analyze_4h_context
 from core.wall_hunter.models import WallHunterResult
-from core.order_validation import reanchor_levels_to_fill
+from core.order_validation import compute_rr_ratio, reanchor_levels_to_fill
 from core.signal_models import Signal
 
 from .contracts import (
@@ -335,7 +335,33 @@ def _build_orchestrator_snapshot(setup: Optional[Any]) -> Dict[str, Any]:
     }
 
 
+def _build_emitted_signal_snapshot(signal: Optional[Signal]) -> Dict[str, Any]:
+    if signal is None:
+        return {}
+    direction = str(getattr(signal, "direction", "") or "")
+    entry = _diag_float(getattr(signal, "entry_price", None))
+    sl = _diag_float(getattr(signal, "sl", None))
+    tp1 = _diag_float(getattr(signal, "tp", None))
+    return {
+        "symbol": str(getattr(signal, "symbol", "") or ""),
+        "direction": direction,
+        "entry": entry,
+        "sl": sl,
+        "tp1": tp1,
+        "rr": _diag_float(compute_rr_ratio(direction, entry, sl, tp1)),
+        "confidence_score": _diag_float(getattr(signal, "confidence_score", None)),
+        "risk_scale_factor": _diag_float(getattr(signal, "risk_scale_factor", None)),
+        "setup_type": str(getattr(signal, "setup_type", "") or ""),
+        "signal_id": str(getattr(signal, "signal_id", "") or ""),
+        "tp_targets": _diag_list_float(getattr(signal, "tp_targets", [])),
+        "setup_rr": _diag_float(getattr(signal, "blueprint_rr", None)),
+    }
+
+
 def _build_final_decision_snapshot(diag_fields: Dict[str, Any]) -> Dict[str, Any]:
+    emitted_signal = diag_fields.get("emitted_signal_snapshot", {})
+    if not isinstance(emitted_signal, dict):
+        emitted_signal = {}
     return {
         "state": str(diag_fields.get("state") or ""),
         "reason": str(diag_fields.get("reason") or ""),
@@ -346,6 +372,7 @@ def _build_final_decision_snapshot(diag_fields: Dict[str, Any]) -> Dict[str, Any
         "bar_time": diag_fields.get("bar_time"),
         "generation_elapsed_ms": _diag_float(diag_fields.get("generation_elapsed_ms", 0.0)),
         "reasons": list(diag_fields.get("reasons", []) or []),
+        "emitted_signal": emitted_signal,
     }
 
 
@@ -1289,6 +1316,10 @@ def generate_blueprint_signals(
         )
         kwargs.setdefault("module_snapshots", _build_module_snapshots(setup, actual_results))
         kwargs.setdefault("orchestrator_snapshot", _build_orchestrator_snapshot(setup))
+        emitted_signal_snapshot = kwargs.get("emitted_signal_snapshot", {})
+        if not isinstance(emitted_signal_snapshot, dict):
+            emitted_signal_snapshot = {}
+        kwargs["emitted_signal_snapshot"] = emitted_signal_snapshot
         kwargs.setdefault("final_decision_snapshot", _build_final_decision_snapshot(kwargs))
         _set_blueprint_diag(**kwargs)
 
@@ -1571,6 +1602,7 @@ def generate_blueprint_signals(
         setattr(signal, "blueprint_killzone", str(actual_avandra.killzone))
     if actual_itee is not None:
         setattr(signal, "blueprint_bias", str(actual_itee.mtf_bias.combined_bias))
+    emitted_signal_snapshot = _build_emitted_signal_snapshot(signal)
 
     emit_diag(
         detected_count=1,
@@ -1580,6 +1612,7 @@ def generate_blueprint_signals(
         symbol=str(symbol),
         direction=str(side),
         reasons=list(getattr(setup, "reasons", []) or []),
+        emitted_signal_snapshot=emitted_signal_snapshot,
         setup=setup,
     )
 

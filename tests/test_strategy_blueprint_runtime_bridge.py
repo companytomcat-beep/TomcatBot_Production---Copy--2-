@@ -316,6 +316,70 @@ def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
     assert diag.get("module_snapshots", {}).get("ghost_sl", {}).get("risk_status") == "OK"
     assert diag.get("orchestrator_snapshot", {}).get("state") == str(setup.state)
     assert diag.get("final_decision_snapshot", {}).get("reason") == "SIGNAL_ACCEPTED"
+    assert diag.get("emitted_signal_snapshot", {}).get("entry") == pytest.approx(sig.entry_price)
+    assert diag.get("emitted_signal_snapshot", {}).get("sl") == pytest.approx(sig.sl)
+    assert diag.get("emitted_signal_snapshot", {}).get("tp1") == pytest.approx(sig.tp)
+    assert diag.get("final_decision_snapshot", {}).get("emitted_signal", {}).get("signal_id") == getattr(sig, "signal_id")
+
+
+def test_candle_audit_row_keeps_orchestrator_tp_and_emitted_tp_separate(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+        },
+        "strategy": {
+            "min_rr_quality_floor": 1.5,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    av = _avandra_result()
+    av.execution.tp = [1.1010, 1.1040, 1.1080]
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: av)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+        bar_time=start,
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    sig = signals[0]
+    assert sig.tp == pytest.approx(1.1040)
+
+    diag = rb.snapshot_blueprint_diagnostics()
+    row = build_candle_audit_row(diag, bar_time=start.isoformat(), symbol="EURUSD")
+
+    assert row["orchestrator_tp1"] == pytest.approx(1.1010)
+    assert row["emitted_signal_tp1"] == pytest.approx(1.1040)
+    assert row["emitted_signal_entry"] == pytest.approx(sig.entry_price)
+    assert row["emitted_signal_sl"] == pytest.approx(sig.sl)
+    assert row["emitted_signal_rr"] == pytest.approx(2.0)
+    assert row["emitted_signal_risk_scale_factor"] == pytest.approx(0.5)
+    assert row["emitted_signal_id"] == getattr(sig, "signal_id")
+    assert "\"tp1\": 1.104" in row["emitted_signal_json"]
+    assert "\"tp1\": 1.104" in row["final_decision_json"]
 
 
 def test_generate_blueprint_signals_blocks_when_itee_not_entry_ready(monkeypatch):
