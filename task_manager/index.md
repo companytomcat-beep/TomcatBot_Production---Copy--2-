@@ -83,6 +83,11 @@
 | TASK-0176 | Capture symbol selection rules and candidates | done | high | [TASK-0175] | task_manager/done/TASK-0176-capture-symbol-selection-rules-and-candidates-2026-03-21_07-32-23.md |
 | TASK-0177 | Draft hourly autonomous automation prompt | done | high | [TASK-0172, TASK-0176] | task_manager/done/TASK-0177-draft-hourly-autonomous-automation-prompt-2026-03-21_07-41-53.md |
 | TASK-0178 | Refine automation with USDJPY priority and layer scan | done | high | [TASK-0177] | task_manager/done/TASK-0178-refine-automation-with-usdjpy-priority-and-layer-scan-2026-03-21_07-56-48.md |
+| TASK-0181 | Add project scan and deep layer analysis to automation | done | high | [TASK-0178] | task_manager/done/TASK-0181-add-project-scan-and-deep-layer-analysis-to-automation-2026-03-21_10-22-49.md |
 | TASK-0179 | Fix setup-family key granularity for same-side gate | done | critical | [TASK-0165, TASK-0172] | task_manager/done/TASK-0179-fix-setup-family-key-granularity-2026-03-21_10-00-43.md |
+| TASK-0180 | Fix correlation guard to count distinct symbols | done | critical | [TASK-0165, TASK-0179] | task_manager/done/TASK-0180-fix-correlation-guard-to-count-distinct-symbols-2026-03-21_10-18-25.md |
+| TASK-0182 | Finalize condensed hourly automation prompt | done | high | [TASK-0181] | task_manager/done/TASK-0182-finalize-condensed-hourly-automation-prompt-2026-03-21_10-26-12.md |
+| TASK-0183 | Audit symbol-risk cap and isolate single-symbol calibration profile | done | critical | [TASK-0165, TASK-0180] | task_manager/done/TASK-0183-audit-symbol-risk-cap-and-isolate-calibration-profile-2026-03-21_10-29-41.md |
+| TASK-0184 | Finalize portfolio-risk audit package | done | high | [TASK-0165, TASK-0180, TASK-0183] | task_manager/done/TASK-0184-finalize-portfolio-risk-audit-package-2026-03-21_11-02-47.md |
 
-Last Updated: 2026-03-21 10:11:08
+Last Updated: 2026-03-21 11:04:02

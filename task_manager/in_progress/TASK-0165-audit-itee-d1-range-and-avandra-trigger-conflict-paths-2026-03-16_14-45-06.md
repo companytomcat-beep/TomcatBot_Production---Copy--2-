@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-21 10:07:25
+- Updated At: 2026-03-21 10:34:23
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -180,3 +180,39 @@
 - profit factor stayed `0.004107153803734467`
 - This proves the same-side family gate is no longer the active throughput blocker.
 - The next dominant blocker is portfolio-risk enforcement, not duplicate-family locking.
+
+## Latest Portfolio-Risk Finding
+- `TASK-0180` fixed a real correlation-guard contract bug in `core/portfolio_risk.py`.
+- The guard was counting repeated positions on the same symbol, but correlation groups are supposed to limit distinct correlated symbols.
+- Validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_portfolio_risk.py tests/test_backtest_same_side_family_gate.py tests/test_strategy_blueprint_runtime_bridge.py -q`
+- `python -m py_compile core/portfolio_risk.py tests/test_portfolio_risk.py`
+- One-month pre-war USDJPY rerun:
+- `backtest/output/task0180_prewar_1m_20260321_101825/backtest_report.json`
+- Result:
+- trades `15 -> 20`
+- `PORTFOLIO_CORRELATION_GROUP_LIMIT: 31 -> 0`
+- total portfolio-risk blocks `58 -> 49`
+- remaining portfolio-risk reason: `PORTFOLIO_SYMBOL_RISK_LIMIT = 49`
+- profit factor worsened slightly: `0.004107153803734467 -> 0.0029668172897124993`
+- This means the duplicated cross-symbol guard is gone.
+- The active throughput blocker is now only the explicit symbol-risk cap contract.
+
+## Latest Symbol-Risk Audit
+- `TASK-0183` audited the remaining symbol-risk cap without touching the live config.
+- A dedicated calibration profile was created at:
+- `config/profiles/usdjpy_single_symbol_calibration.yaml`
+- The only change in that profile is:
+- `risk.portfolio_risk_enabled: false`
+- One-month pre-war USDJPY rerun:
+- `backtest/output/task0183_prewar_1m_20260321_102941/backtest_report.json`
+- Result versus the protected run from `TASK-0180`:
+- trades `20 -> 62`
+- portfolio-risk blocks `49 -> 0`
+- profit factor `0.0029668172897124993 -> 0.002046075704803714`
+- max drawdown `9.20% -> 31.27%`
+- max open positions observed `4 -> 10`
+- This means the symbol-risk cap is not just dead contamination.
+- Removing the portfolio-risk layer unlocks throughput, but it clearly degrades capital protection and overall quality.
+- The next blocker is therefore not a hidden risk-layer bug.
+- It is upstream setup quality and trade-management behavior under higher concurrency.

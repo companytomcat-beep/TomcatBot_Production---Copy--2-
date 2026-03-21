@@ -1,16 +1,16 @@
 # Trade Execution Audit Summary
 
-- Run ID: `task0179_prewar_1m_20260321_100043`
-- Run directory: `backtest/output\task0179_prewar_1m_20260321_100043`
-- Rows (executed trades audited): `15`
+- Run ID: `task0183_prewar_1m_20260321_102941`
+- Run directory: `backtest\output\task0183_prewar_1m_20260321_102941`
+- Rows (executed trades audited): `62`
 
 ## Required Metrics
 
-- mean sl_distance_pips: `29.720000`
-- median sl_distance_pips: `27.000000`
+- mean sl_distance_pips: `31.632258`
+- median sl_distance_pips: `36.000000`
 - min sl_distance_pips: `7.300000`
 
-- mean tp_distance_pips: `63.560000`
+- mean tp_distance_pips: `72.370968`
 
 - mean spread_at_entry: `nan`
 

@@ -1,0 +1,239 @@
+mt5:
+  path: ''
+  login: ''
+  password: ''
+  server: ''
+risk:
+  risk_percent: 1.0
+  max_open_trades: 10
+  portfolio_risk_enabled: false
+  max_total_open_risk_pct: 2.5
+  max_symbol_open_risk_pct: 1.0
+  currency_exposure_enabled: true
+  max_currency_open_risk_pct: 2.0
+  currency_exposure_allowlist:
+  - USD
+  - EUR
+  - GBP
+  - JPY
+  - AUD
+  - CHF
+  - CAD
+  portfolio_assume_missing_risk_pct: 1.0
+  correlation_guard_enabled: true
+  correlation_max_open_per_group: 1
+  correlation_groups:
+    USD_QUOTE:
+      symbols:
+      - EURUSD
+      - GBPUSD
+      - AUDUSD
+      - NZDUSD
+      - XAUUSD
+      max_open: 1
+    USD_BASE:
+      symbols:
+      - USDJPY
+      - USDCAD
+      - USDCHF
+      max_open: 1
+    JPY_CROSS:
+      symbols:
+      - USDJPY
+      - EURJPY
+      - GBPJPY
+      - AUDJPY
+      max_open: 1
+  max_lot_cap: 1.0
+  max_spread: 0.4
+  max_spread_points: 40
+  min_sl_spread_ratio: 2.5
+  max_spread_points_by_symbol:
+    XAUUSD: 70
+  min_stop_points: 10
+  auto_adjust_sl_for_spread: true
+  min_volume_policy: REJECT
+  max_risk_multiplier_when_rounding: 1.2
+  commission_per_lot_per_side: 0.0
+  commission_per_lot_per_side_by_symbol: {}
+  slippage_points: 0.0
+  slippage_points_by_symbol: {}
+  swap_per_lot_per_day_buy: 0.0
+  swap_per_lot_per_day_sell: 0.0
+  swap_per_lot_per_day_buy_by_symbol: {}
+  swap_per_lot_per_day_sell_by_symbol: {}
+  daily_weekly_brake_enabled: false
+  daily_loss_brake_pct: 0.0
+  weekly_loss_brake_pct: 0.0
+  risk_brake_mode: SHADOW_ONLY
+  risk_brake_cooldown_hours: 24
+symbols:
+- EURUSD
+- USDJPY
+- AUDUSD
+strategy:
+  # Blueprint runtime timeframe wiring
+  trend_tf: H4
+  confirm_tf: H1
+  confirm_tf_enabled: false
+  entry_tf: M15
+  # Portfolio/runtime gates that still apply after blueprint signal generation
+  regime_gate_enabled: true
+  direction_mode: BOTH
+  regime_allowed_directions:
+    QUIET: BOTH
+    NORMAL: BOTH
+    VOLATILE: BOTH
+    EXTREME: NONE
+  # Runtime RR floor gate for scheduled market orders
+  rr_quality_guard_enabled: true
+  min_rr_quality_floor: 1.0
+  # Upstream de-dup / invalidation controls
+  signal_dedup_enabled: true
+  signal_dedup_cooldown_bars: 12
+  signal_dedup_atr_bucket_mult: 0.25
+  setup_invalidation_enabled: true
+  setup_invalidation_move_atr_mult: 1.5
+  setup_invalidation_apply_on_scheduled_market_orders: false
+  # News filter controls (kept for unified runtime/backtest reporting)
+  news_filter_enabled: false
+  news_filter_fail_mode: ALLOW
+  news_filter_window_minutes: 30
+  backtest_disable_news_filter: true
+strategy_blueprint:
+  enabled: true
+  shadow_mode: false
+  dump_json: true
+  dump_path: backtest/output
+  min_size_factor: 0.25
+  mode: aggressive
+  ghost_coherence_hard_block: false
+modules:
+  itee:
+    enabled: true
+  avandra:
+    enabled: true
+  ghost_sl:
+    enabled: true
+  wall_hunter:
+    enabled: true
+# پارامترهای چهار ماژول؛ فعال‌سازی فقط از بخش modules انجام می‌شود.
+itee:
+  min_candles: 200
+  recommended_candles: 500
+  dump_json: false
+  dump_path: backtest/output
+  exclude_last_candle: true
+  analysis_window: 200
+avandra:
+  tehran_offset_minutes: 210
+  dump_json: false
+  dump_path: backtest/output
+  require_delta: false
+  exclude_last_candle: true
+  recommended_candles: 500
+  set_ready_threshold: 65
+  a_plus_threshold: 90
+  max_gap_intervals_h4: 2
+  max_gap_intervals_h1: 2
+  max_gap_intervals_m15: 5
+ghost_sl:
+  tick_size: null
+  dump_json: false
+  dump_path: backtest/output
+  exclude_last_candle: true
+  recommended_candles: 120
+wall_hunter:
+  pip_size: null
+  pip_size_by_symbol: {}
+  atr_mode: TR
+  top_k_liquidity: 10
+  pivot_range_min: 0.5
+  bos_buffer: 0.1
+  fvg_merge_gap: 0.2
+  displacement_body_sum_lookahead: 3
+  displacement_body_sum_min: 2.0
+  ob_body_ratio_min: 0.25
+  volume_gate_mult: 1.5
+  allow_equal_sweep: false
+  dump_json: false
+  dump_path: backtest/output
+  recommended_candles: 320
+execution:
+  dry_run_orders: false
+  partial_tp_pct: 0.5
+  partial_rr: 2.0
+  trail_atr_multiplier: 0.2
+  atr_window: 14
+  be_enabled: true
+  be_trigger_rr: 1.0
+  be_offset_ticks: 2
+  trailing_enabled: true
+  trailing_start_rr: 1.6
+  trailing_step_rr: 0.5
+  time_mgmt_enabled: true
+  time_mgmt_entry_tf_only: true
+  time_mgmt_grace_bars: 12
+  time_mgmt_protection_bars: 24
+  time_mgmt_hard_bars: 48
+  time_mgmt_allow_loss_exit: false
+  time_mgmt_max_loss_r_multiple: 0.2
+  time_mgmt_min_progress_r: 0.2
+  incremental_data_enabled: true
+  incremental_probe_bars: 6
+  signal_use_closed_bars_only: true
+  incremental_persist_history: true
+  incremental_cache_rows: 500
+  tick_feed_enabled: true
+  tick_poll_interval_sec: 0.5
+  execution_drift_monitor_enabled: false
+  execution_drift_window_trades: 50
+  execution_drift_max_fill_slippage_points: 30.0
+  execution_drift_max_wrong_side_rate: 0.0
+  execution_drift_force_shadow_on_breach: false
+  reject_report_enabled: false
+  reject_report_flush_minutes: 60
+  reject_report_top_n: 20
+  reject_report_output_dir: runtime/reports
+  enforce_promotion_gate_for_live: false
+  promotion_gate_artifact_path: ''
+  promotion_gate_require_go: true
+  promotion_gate_fail_mode: FORCE_SHADOW
+backtest:
+  oos_ratio: 0.3
+  walk_forward_folds: 4
+  collision_resolution_policy: SL_FIRST
+  simulate_bid_ask_fills: true
+  spread_aware_stop_triggers: true
+  gap_exit_at_open: true
+  spread_points_default: 0.0
+  spread_points_by_symbol: {}
+  multi_window_eval_enabled: false
+  multi_window_eval_days:
+  - 7
+  - 14
+  - 30
+  multi_window_eval_months:
+  - 1
+  - 2
+  - 3
+logging:
+  signal_detect_log_enabled: false
+  signal_detect_log_min_level: DEBUG
+  signal_detect_rate_limit_per_bar: true
+  signal_detect_include_features: true
+  signal_detect_log_even_if_rejected: true
+state_db: bot_state.db
+trading_sessions:
+  london: true
+  new_york: false
+  asia: false
+  ignore_time_filters: false
+secrets:
+  MT5_LOGIN: ''
+  MT5_PASSWORD: ''
+  MT5_SERVER: ''
+  TELEGRAM_BOT_TOKEN: ''
+  TELEGRAM_GROUP_ID: ''
+  TELEGRAM_CONF_THRESHOLD: ''
+  MAX_LOT_CAP: ''

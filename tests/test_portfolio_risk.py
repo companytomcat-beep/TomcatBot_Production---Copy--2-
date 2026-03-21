@@ -107,3 +107,26 @@ def test_correlation_group_limit_blocks():
     assert reason == PORTFOLIO_CORRELATION_GROUP_LIMIT
     assert ctx.get("group") == "USD_QUOTE"
 
+
+def test_correlation_group_ignores_repeated_positions_on_same_symbol():
+    ok, reason, ctx = evaluate_portfolio_risk(
+        candidate_symbol="USDJPY",
+        candidate_direction="SELL",
+        candidate_risk_percent=0.5,
+        open_positions=[{"symbol": "USDJPY", "type": "SELL", "risk_percent": 0.5}],
+        pending_orders=[],
+        risk_cfg={
+            "portfolio_risk_enabled": True,
+            "correlation_guard_enabled": True,
+            "correlation_max_open_per_group": 1,
+            "correlation_groups": {
+                "USD_BASE": {
+                    "symbols": ["USDJPY", "USDCHF", "USDCAD"],
+                    "max_open": 1,
+                }
+            },
+        },
+    )
+    assert ok is True
+    assert reason == PORTFOLIO_RISK_OK
+    assert float(ctx.get("projected_total_open_risk_pct", 0.0)) == 1.0

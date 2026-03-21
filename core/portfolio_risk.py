@@ -221,8 +221,8 @@ def evaluate_portfolio_risk(
                     continue
                 if cand_symbol not in syms:
                     continue
-                count_open = sum(1 for x in all_items if x.symbol in syms)
-                projected_count = count_open + 1
+                open_symbols = {x.symbol for x in all_items if x.symbol in syms}
+                projected_count = len(set(open_symbols) | {cand_symbol})
                 if projected_count > max_open:
                     return False, PORTFOLIO_CORRELATION_GROUP_LIMIT, {
                         "group": str(group_name),
