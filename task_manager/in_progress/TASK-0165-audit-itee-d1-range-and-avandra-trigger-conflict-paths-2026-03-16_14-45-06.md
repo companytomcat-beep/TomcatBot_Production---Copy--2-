@@ -267,3 +267,45 @@
 - This matters directly to the open `2026-02-09` burst investigation:
 - the old audit row could mislead manual analysis into reading the wrong TP geometry
 - the next slice can now trace the lead `2026-02-09 12:00 UTC` buy from true emitted levels instead of the raw orchestrator candidate list
+
+## Latest Signal-Fill Bridge Finding
+- `TASK-0188` added `tools/signal_fill_bridge_audit.py` and reproduced the lead-buy geometry on a focused USDJPY run:
+- `backtest/output/task0188_usdjpy_signal_fill_20260321_150416`
+- Report:
+- `backtest/output/task0188_usdjpy_signal_fill_20260321_150416/signal_fill_bridge_audit.md`
+- Ticket `15` confirms the wide-loss burst is not coming from a late execution-management mutation.
+- The accepted setup at `2026-02-09 12:00 UTC` emitted:
+- BUY entry `156.8885`
+- SL `156.174545`
+- TP1 `157.652`
+- The emitted entry sat outside both:
+- signal bar range `156.567 .. 156.663`
+- next execution bar range `156.565 .. 156.643`
+- The backtest still executed at next-bar open `156.618`, then post-fill re-anchored to:
+- SL `155.904`
+- TP `157.381`
+- preserving the original risk/reward distances
+- This isolates the next blocker away from time-management and toward a contract mismatch between:
+- blueprint zone-style entry geometry
+- next-bar scheduled market execution in backtest
+- The next safe slice should audit intended execution semantics before any threshold or stop-width change.
+
+## Latest Contract Summary Finding
+- `TASK-0189` extended `tools/signal_fill_bridge_audit.py` with a multi-trade summary mode and ran it on:
+- `backtest/output/task0183_prewar_1m_20260321_102941`
+- Report:
+- `backtest/output/task0183_prewar_1m_20260321_102941/signal_fill_contract_summary.md`
+- The isolated one-month USDJPY run confirms the contract mismatch is systemic:
+- fill differed from emitted entry: `62 / 62`
+- post-fill re-anchor applied: `62 / 62`
+- emitted entry outside signal bar: `48 / 62`
+- emitted entry outside execution bar: `47 / 62`
+- emitted entry outside both bars: `39 / 62`
+- reward distance preserved after fill: only `20 / 62`
+- Highest concentrations of outside-both cases:
+- `2026-02-09`: `11`
+- `2026-02-18`: `11`
+- This upgrades the blocker from a single-ticket anomaly to a run-level contract failure.
+- The next safe slice should define and enforce one explicit execution semantic:
+- market-ready blueprint entries aligned to next-bar market fills
+- or zone-touch entries that must wait for price interaction before scheduling
