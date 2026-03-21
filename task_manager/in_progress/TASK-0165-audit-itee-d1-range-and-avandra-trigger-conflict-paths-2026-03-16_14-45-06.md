@@ -241,3 +241,15 @@
 - moved SL: `17` trades, mean `-6.72`
 - This narrows the next slice:
 - inspect why the dominant `2026-02-09` long burst never reached time-management protection and why buy-side entries there collapse directly to full stop-loss.
+
+## Latest Time-Management Burst Finding
+- `TASK-0186` added `tools/time_mgmt_burst_audit.py` and generated:
+- `backtest/output/task0183_prewar_1m_20260321_102941/time_mgmt_burst_audit.md`
+- The `2026-02-09 12:15..16:00 UTC` buy burst does not hide a silent time-management failure.
+- Out of the `15` burst trades, only ticket `15` even left grace.
+- Ticket `15` reached protection at `2026-02-09T15:15:00+00:00` with progress `-0.735R`, already outside the active tighten band of `+/-0.2R`, so no protect update was contractually allowed.
+- The other `14` burst trades never left grace at all.
+- Comparator tickets `13` and `14` prove the guardian does tighten when a trade reaches protection inside that band.
+- This means the next blocker is upstream of time-management:
+- abnormal initial-risk / stop width on the lead buy
+- and buy-side setup quality degradation before protection begins

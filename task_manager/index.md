@@ -90,5 +90,6 @@
 | TASK-0183 | Audit symbol-risk cap and isolate single-symbol calibration profile | done | critical | [TASK-0165, TASK-0180] | task_manager/done/TASK-0183-audit-symbol-risk-cap-and-isolate-calibration-profile-2026-03-21_10-29-41.md |
 | TASK-0184 | Finalize portfolio-risk audit package | done | high | [TASK-0165, TASK-0180, TASK-0183] | task_manager/done/TASK-0184-finalize-portfolio-risk-audit-package-2026-03-21_11-02-47.md |
 | TASK-0185 | Build loss-cluster and time-management audit for isolated USDJPY run | done | high | [TASK-0165, TASK-0183] | task_manager/done/TASK-0185-build-loss-cluster-time-management-audit-2026-03-21_12-03-27.md |
+| TASK-0186 | Trace time-management non-engagement on 2026-02-09 USDJPY buy burst | done | critical | [TASK-0165, TASK-0185] | task_manager/done/TASK-0186-trace-time-mgmt-non-engagement-on-2026-02-09-burst-2026-03-21_13-04-47.md |
 
-Last Updated: 2026-03-21 12:19:30
+Last Updated: 2026-03-21 13:10:41
