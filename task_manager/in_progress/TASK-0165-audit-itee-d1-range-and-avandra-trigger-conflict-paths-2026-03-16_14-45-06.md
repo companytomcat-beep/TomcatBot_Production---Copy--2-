@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-21 18:09:08
+- Updated At: 2026-03-21 19:05:56
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -356,3 +356,48 @@
 - This means the signal-to-fill geometry mismatch is no longer the dominant unresolved blocker.
 - The market-ready anchor contract materially cleaned execution geometry, but strategy quality is still far below acceptable and drawdown worsened slightly.
 - The next best slice is to audit the remaining loss clusters and time-management behavior on the corrected `signal_bar_close` run instead of continuing to chase fill-contract mismatches.
+
+## Latest Corrected-Run Loss-Cluster Finding
+- `TASK-0192` reran the loss-cluster and burst-level time-management audits on:
+- `backtest/output/task0191_prewar_1m_20260321_181114`
+- Generated artifacts:
+- `backtest/output/task0191_prewar_1m_20260321_181114/loss_cluster_time_mgmt_audit.md`
+- `backtest/output/task0191_prewar_1m_20260321_181114/time_mgmt_burst_audit.md`
+- Versus the earlier isolated baseline from `TASK-0183`:
+- `2026-02-09` remains the worst loss day, but its net loss improved from `-592.47` to `-466.69`
+- the dominant burst shrank from `15` buy stop-outs / `-427.06` to `10` buy stop-outs / `-279.72`
+- the corrected burst no longer shows any trade leaving the `12`-bar grace window:
+- all `10` trades had `max_age <= 12`
+- `0` protect updates
+- `0` eligible protection bars
+- same-run comparator tickets `14` and `15` still received valid protect updates, so the burst does not indicate a hidden time-management regression
+- The strongest new upstream pattern is repeated acceptance, not management failure:
+- `blueprint_candle_audit.csv` shows `15` consecutive accepted `BUY` signals from `2026-02-09 12:15` through `15:45`
+- all share the same signature:
+- `EXECUTE_READY + BUY + D1_RANGE + Choppy_Wait + SET-READY + DISCOUNT`
+- reconstructed open-position counts show only `10` of those `15` accepted signals executed because the book was already at the global `10`-position cap from `13:00` through `14:00`
+- Strong inference now:
+- the remaining blocker has moved upstream from time-management and fill geometry into repeated same-regime buy re-arming under the active blueprint contract
+- The next safe slice should inspect:
+- setup-family / duplicate gating behavior in that `2026-02-09 12:15..15:45` window
+- and the exact blueprint re-acceptance path that kept producing new buys until `max_open` became the only brake
+
+## Latest Rearm-Key Finding
+- `TASK-0193` added a reusable diagnostic report at:
+- `tools/blueprint_rearm_audit.py`
+- Generated artifact:
+- `backtest/output/task0191_prewar_1m_20260321_181114/blueprint_rearm_audit.md`
+- The corrected `2026-02-09 12:15..15:45 UTC` burst now has a code-backed explanation:
+- accepted blueprint `BUY` rows: `15`
+- executed trades linked by signal time: `10`
+- accepted rows inferred to hit the global `max_open_trades` ceiling: `5`
+- unique effective dedup keys: `15 / 15`
+- unique fallback dedup keys without `signal_id`: `1 / 15`
+- unique setup-family keys: `15 / 15`
+- This means the repeated burst is not primarily a missing gate toggle.
+- It is a contract problem in the identity used by the gates:
+- signal cooldown is bypassed by per-bar timestamp-based blueprint `signal_id`
+- same-family gating is bypassed by per-bar absolute entry-price ATR buckets
+- Therefore the current runtime treats every bar in that burst as a fresh setup until the global book cap becomes the only brake.
+- The next safe slice is now narrower:
+- define and validate a stable blueprint re-arm identity before any threshold tuning or trade-management change
