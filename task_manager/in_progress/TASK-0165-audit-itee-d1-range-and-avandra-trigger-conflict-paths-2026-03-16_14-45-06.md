@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 08:10:15
+- Updated At: 2026-03-22 10:14:15
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -723,3 +723,65 @@
 - `ITEE entry_reason = D1_RANGE_H4_H1_BEARISH`
 - Avandra status `CONDITIONAL`
 - The next safe slice should stay under `TASK-0165` and inspect that non-explicit entry-ready branch, especially why it can still schedule a before-zone buy while the explicit bypass is now hard-blocked.
+
+## Latest Entry-Ready Probe Contract Finding
+- `TASK-0206` closed that remaining `entry_ready` leak without touching unrelated entry-ready branches.
+- `core/strategy_blueprint/runtime_bridge.py` now treats `D1_RANGE_H4_H1_*` rows as a separate probe family after `EXECUTE_READY` and rejects market-style entries that are still outside the active Avandra zone:
+- `D1_RANGE_PROBE_ENTRY_BEFORE_ZONE`
+- `D1_RANGE_PROBE_ENTRY_BEYOND_ZONE`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "d1_range"`
+- `10 passed`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Fresh isolated month rerun:
+- `backtest/output/task0206_prewar_1m_20260322_090458`
+- Real-data impact versus `TASK-0205`:
+- trades: `2 -> 1`
+- blueprint accepted rows: `2 -> 1`
+- buy trades: `1 -> 0`
+- sell trades: `1 -> 1`
+- net profit: `-30.53 -> -14.81`
+- max drawdown: `0.99% -> 0.53%`
+- new reject surfaced exactly once:
+- `D1_RANGE_PROBE_ENTRY_BEFORE_ZONE = 1`
+- Direct candle-audit validation on `2026-02-12 02:00..04:00 UTC` now shows:
+- `2026-02-12T03:15:00+00:00`
+- before: `SIGNAL_ACCEPTED`
+- after: `D1_RANGE_PROBE_ENTRY_BEFORE_ZONE`
+- This means the surviving buy-side leak is now closed too.
+- The remaining open blocker has narrowed again:
+- the month now contains only one trade, the older explicit sell on `2026-02-06T07:45:00+00:00`
+- `ITEE entry_ready = false`
+- `ITEE entry_reason = D1_RANGE`
+- side `SELL`
+- The next safe slice should inspect whether that exhausted explicit sell path should remain executable, especially its `TES` band, zone position, and follow-through quality.
+
+## Latest Exhausted-Path Contract Finding
+- `TASK-0207` hardened the remaining explicit `D1_RANGE` path only after it has already reached:
+- `EXECUTE_READY`
+- Avandra `SET-READY`
+- H4 zone alignment
+- inside-zone entry geometry
+- In that narrow state, an explicit non-entry-ready `D1_RANGE` row now rejects if ITEE phase is `Exhausted`:
+- `D1_RANGE_EXHAUSTED_PHASE`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "d1_range"`
+- `11 passed`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Fresh isolated month rerun:
+- `backtest/output/task0207_prewar_1m_20260322_101252`
+- Real-data impact versus `TASK-0206`:
+- trades: `1 -> 0`
+- blueprint accepted rows: `1 -> 0`
+- net profit: `-14.81 -> 0.0`
+- max drawdown: `0.53% -> 0.0%`
+- exact new reject count:
+- `D1_RANGE_EXHAUSTED_PHASE = 1`
+- Direct candle-audit validation now shows the last surviving explicit sell on `2026-02-06T07:45:00+00:00` moved from:
+- `SIGNAL_ACCEPTED`
+- to `D1_RANGE_EXHAUSTED_PHASE`
+- This means the audited month no longer contains any executed `D1_RANGE` path.
+- The open blocker has shifted again:
+- semantic leak cleanup is no longer the problem
+- the calibrated month now lacks a defensible executable path entirely
+- The next safe slice should inspect the highest-quality non-exhausted and non-`D1_RANGE` candidates that still die upstream, so the next recovery step adds a valid path instead of reopening an invalid exhausted branch.

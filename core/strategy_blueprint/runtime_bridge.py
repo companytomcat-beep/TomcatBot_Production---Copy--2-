@@ -931,6 +931,8 @@ def _can_accept_explicit_d1_range_contract(
         return False
     if bool(getattr(getattr(result, "flags", None), "uncertain", False)):
         return False
+    if str(getattr(result, "trend_phase", "") or "").strip().upper() == "EXHAUSTED":
+        return False
     if str(getattr(setup, "state", "") or "").strip().upper() != STATE_EXECUTE_READY:
         return False
     if str(getattr(actual_avandra.execution, "status", "") or "").strip().upper() != "SET-READY":
@@ -943,6 +945,8 @@ def _can_accept_explicit_d1_range_contract(
     if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side):
         return False
     if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
+        return False
+    if str(getattr(result, "trend_phase", "") or "").strip().upper() == "EXHAUSTED":
         return False
     return True
 
@@ -972,7 +976,43 @@ def _explicit_d1_range_reject_reason(
             return "D1_RANGE_ENTRY_BEFORE_ZONE"
         if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
             return "D1_RANGE_ENTRY_BEYOND_ZONE"
+        if (
+            str(getattr(setup, "state", "") or "").strip().upper() == STATE_EXECUTE_READY
+            and str(getattr(result, "trend_phase", "") or "").strip().upper() == "EXHAUSTED"
+        ):
+            return "D1_RANGE_EXHAUSTED_PHASE"
     return "D1_RANGE"
+
+
+def _is_entry_ready_d1_range_probe(result: Optional[ITEEResult]) -> bool:
+    if result is None:
+        return False
+    mtf_bias = getattr(result, "mtf_bias", None)
+    if mtf_bias is None:
+        return False
+    if not bool(getattr(mtf_bias, "entry_ready", False)):
+        return False
+    if str(getattr(mtf_bias, "D1", "") or "").strip().upper() != "RANGE":
+        return False
+    entry_reason = str(getattr(mtf_bias, "entry_reason", "") or "").strip().upper()
+    return entry_reason.startswith("D1_RANGE_H4_H1_")
+
+
+def _entry_ready_d1_range_probe_reject_reason(
+    *,
+    setup: Any,
+    result: Optional[ITEEResult],
+) -> str:
+    if not _is_entry_ready_d1_range_probe(result):
+        return ""
+    side = str(getattr(setup, "side", "") or "").strip().upper()
+    if side not in {"BUY", "SELL"}:
+        return ""
+    if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side):
+        return "D1_RANGE_PROBE_ENTRY_BEFORE_ZONE"
+    if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
+        return "D1_RANGE_PROBE_ENTRY_BEYOND_ZONE"
+    return ""
 
 
 def _actual_avandra_to_stub(result: Optional[AvandraResult]) -> AvandraResultStub:
@@ -1690,6 +1730,28 @@ def generate_blueprint_signals(
                 av_reason,
             )
             return [], setup
+
+    probe_reject_reason = _entry_ready_d1_range_probe_reject_reason(
+        setup=setup,
+        result=actual_itee,
+    )
+    if probe_reject_reason:
+        emit_diag(
+            detected_count=1,
+            accepted_count=0,
+            state=str(setup.state),
+            reason=probe_reject_reason,
+            symbol=str(symbol),
+            reasons=list(getattr(setup, "reasons", []) or []),
+            setup=setup,
+        )
+        decision_log(
+            "[BLUEPRINT] symbol=%s no-signal: d1-range probe entry blocked reason=%s bias=%s",
+            symbol,
+            probe_reject_reason,
+            getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN") if actual_itee is not None else "UNKNOWN",
+        )
+        return [], setup
 
     entry = _resolve_entry_from_setup(setup)
     sl = None if getattr(setup, "sl", None) is None else float(setup.sl)

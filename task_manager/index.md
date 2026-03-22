@@ -110,5 +110,7 @@
 | TASK-0203 | Block uncertain explicit D1-range contract | done | high | [TASK-0165, TASK-0202] | task_manager/done/TASK-0203-block-uncertain-explicit-d1-range-contract-2026-03-22_06-05-02.md |
 | TASK-0204 | Block explicit D1-range entries beyond Avandra zone | done | high | [TASK-0165, TASK-0203] | task_manager/done/TASK-0204-block-explicit-d1-range-entries-beyond-zone-2026-03-22_07-08-03.md |
 | TASK-0205 | Block explicit D1-range entries before Avandra zone | done | high | [TASK-0165, TASK-0204] | task_manager/done/TASK-0205-block-explicit-d1-range-entries-before-zone-2026-03-22_08-04-41.md |
+| TASK-0206 | Block before-zone entry-ready D1-range probe path | done | high | [TASK-0165, TASK-0205] | task_manager/done/TASK-0206-block-before-zone-entry-ready-d1-range-probe-2026-03-22_09-04-58.md |
+| TASK-0207 | Block exhausted explicit D1-range execution path | done | high | [TASK-0165, TASK-0206] | task_manager/done/TASK-0207-block-exhausted-explicit-d1-range-path-2026-03-22_10-05-28.md |
 
-Last Updated: 2026-03-22 08:10:15
+Last Updated: 2026-03-22 10:14:15
