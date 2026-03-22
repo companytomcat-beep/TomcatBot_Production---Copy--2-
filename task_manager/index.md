@@ -100,5 +100,10 @@
 | TASK-0193 | Audit blueprint re-arm and dedup keys on corrected burst | done | high | [TASK-0165, TASK-0191, TASK-0192] | task_manager/done/TASK-0193-audit-blueprint-rearm-and-dedup-keys-on-corrected-burst-2026-03-21_20-05-32.md |
 | TASK-0194 | Stabilize blueprint rearm identity for duplicate controls | done | critical | [TASK-0165, TASK-0193] | task_manager/done/TASK-0194-stabilize-blueprint-rearm-identity-2026-03-21_21-04-45.md |
 | TASK-0195 | Rerun USDJPY month after stable blueprint rearm key | done | high | [TASK-0165, TASK-0194] | task_manager/done/TASK-0195-rerun-usdjpy-month-after-stable-rearm-2026-03-21_22-02-56.md |
+| TASK-0196 | Expose stable rearm identity in candle audit | done | high | [TASK-0165, TASK-0195] | task_manager/done/TASK-0196-expose-rearm-identity-in-candle-audit-2026-03-21_23-05-16.md |
+| TASK-0197 | Rerun USDJPY month with explicit rearm telemetry | done | high | [TASK-0165, TASK-0196] | task_manager/done/TASK-0197-rerun-usdjpy-month-with-explicit-rearm-telemetry-2026-03-22_00-02-39.md |
+| TASK-0198 | Link blueprint accepted rows to downstream block reasons | done | high | [TASK-0165, TASK-0197] | task_manager/done/TASK-0198-link-blueprint-accepted-rows-to-downstream-block-reasons-2026-03-22_01-03-15.md |
+| TASK-0199 | Classify surviving buy-burst accepted rows with direct downstream links | done | high | [TASK-0165, TASK-0198] | task_manager/done/TASK-0199-classify-buy-burst-downstream-blocks-2026-03-22_02-02-46.md |
+| TASK-0200 | Audit executed burst loss mechanics for surviving USDJPY keys | done | high | [TASK-0195, TASK-0199] | task_manager/done/TASK-0200-audit-executed-burst-loss-mechanics-2026-03-22_03-03-30.md |
 
-Last Updated: 2026-03-21 22:10:10
+Last Updated: 2026-03-22 03:06:26

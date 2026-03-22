@@ -355,7 +355,11 @@ def _build_emitted_signal_snapshot(signal: Optional[Signal]) -> Dict[str, Any]:
         "risk_scale_factor": _diag_float(getattr(signal, "risk_scale_factor", None)),
         "setup_type": str(getattr(signal, "setup_type", "") or ""),
         "signal_id": str(getattr(signal, "signal_id", "") or ""),
+        "rearm_key": str(getattr(signal, "rearm_key", "") or ""),
+        "setup_family_key": str(getattr(signal, "setup_family_key", "") or ""),
         "entry_anchor_mode": str(getattr(signal, "entry_anchor_mode", "") or ""),
+        "blueprint_killzone": str(getattr(signal, "blueprint_killzone", "") or ""),
+        "blueprint_bias": str(getattr(signal, "blueprint_bias", "") or ""),
         "tp_targets": _diag_list_float(getattr(signal, "tp_targets", [])),
         "setup_rr": _diag_float(getattr(signal, "blueprint_rr", None)),
     }

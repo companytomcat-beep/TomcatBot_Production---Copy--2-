@@ -123,3 +123,274 @@ def test_blueprint_rearm_audit_reconstructs_dedup_family_and_max_open() -> None:
         assert "LIKELY_MAX_OPEN_CAP" in report
     finally:
         shutil.rmtree(root_tmp, ignore_errors=True)
+
+
+def test_blueprint_rearm_audit_prefers_explicit_rearm_and_family_keys() -> None:
+    root_tmp = Path("tests") / "_tmp_blueprint_rearm_audit_tool_explicit"
+    if root_tmp.exists():
+        shutil.rmtree(root_tmp, ignore_errors=True)
+    run_dir = root_tmp / "run"
+    raw_dir = run_dir / "raw_data"
+    try:
+        raw_dir.mkdir(parents=True)
+
+        _write_csv(
+            run_dir / "blueprint_candle_audit.csv",
+            [
+                {
+                    "time": "2026-02-18T08:00:00+00:00",
+                    "symbol": "TEST",
+                    "final_reason": "SIGNAL_ACCEPTED",
+                    "final_direction": "SELL",
+                    "emitted_signal_entry": "153.448",
+                    "emitted_signal_sl": "153.769",
+                    "emitted_signal_id": "bp-test-1-sell",
+                    "emitted_signal_setup_type": "BLUEPRINT",
+                    "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                },
+                {
+                    "time": "2026-02-18T08:15:00+00:00",
+                    "symbol": "TEST",
+                    "final_reason": "SIGNAL_ACCEPTED",
+                    "final_direction": "SELL",
+                    "emitted_signal_entry": "153.461",
+                    "emitted_signal_sl": "153.769",
+                    "emitted_signal_id": "bp-test-2-sell",
+                    "emitted_signal_setup_type": "BLUEPRINT",
+                    "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                },
+                {
+                    "time": "2026-02-18T08:30:00+00:00",
+                    "symbol": "TEST",
+                    "final_reason": "SIGNAL_ACCEPTED",
+                    "final_direction": "SELL",
+                    "emitted_signal_entry": "153.430",
+                    "emitted_signal_sl": "153.765",
+                    "emitted_signal_id": "bp-test-3-sell",
+                    "emitted_signal_setup_type": "BLUEPRINT",
+                    "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                },
+            ],
+        )
+
+        _write_csv(
+            run_dir / "backtest_trades.csv",
+            [
+                {
+                    "ticket": "20",
+                    "symbol": "TEST",
+                    "side": "SELL",
+                    "signal_time": "2026-02-18T08:00:00+00:00",
+                    "entry_time": "2026-02-18T08:15:00+00:00",
+                    "exit_time": "2026-02-18T10:30:00+00:00",
+                },
+            ],
+        )
+
+        _write_csv(
+            run_dir / "management_events.csv",
+            [
+                {
+                    "time": "2026-02-18T08:15:00+00:00",
+                    "symbol": "TEST",
+                    "event_type": "SIGNAL_DEDUP_BLOCK",
+                    "reason": "COOLDOWN_ACTIVE",
+                    "direction": "SELL",
+                    "key": "REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "cooldown_remaining": "11",
+                },
+                {
+                    "time": "2026-02-18T08:30:00+00:00",
+                    "symbol": "TEST",
+                    "event_type": "SIGNAL_DEDUP_BLOCK",
+                    "reason": "COOLDOWN_ACTIVE",
+                    "direction": "SELL",
+                    "key": "REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "cooldown_remaining": "10",
+                },
+            ],
+        )
+
+        _write_csv(
+            raw_dir / "TEST_M15.csv",
+            [
+                {"time": "2026-02-18T07:45:00+00:00", "open": "153.44", "high": "153.52", "low": "153.42", "close": "153.45"},
+                {"time": "2026-02-18T08:00:00+00:00", "open": "153.45", "high": "153.52", "low": "153.44", "close": "153.46"},
+                {"time": "2026-02-18T08:15:00+00:00", "open": "153.46", "high": "153.48", "low": "153.40", "close": "153.43"},
+                {"time": "2026-02-18T08:30:00+00:00", "open": "153.43", "high": "153.51", "low": "153.40", "close": "153.45"},
+            ],
+        )
+
+        (run_dir / "backtest_report.json").write_text(
+            json.dumps({"runtime_flow_stats": {"max_open_trades": 10}}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        report = build_report(
+            run_dir,
+            symbol="TEST",
+            timeframe="M15",
+            start="2026-02-18T08:00:00+00:00",
+            end="2026-02-18T08:30:00+00:00",
+            direction="SELL",
+        )
+
+        assert "Unique effective dedup keys: `1 / 3`" in report
+        assert "Unique setup-family keys: `1 / 3`" in report
+        assert "Accepted rows carrying explicit rearm keys: `3`" in report
+        assert "Accepted rows carrying explicit setup-family keys: `3`" in report
+        assert "Accepted-yet-unexecuted rows with direct block links: `2 / 2`" in report
+        assert "Accepted-yet-unexecuted rows still unresolved after direct matching: `0`" in report
+        assert "SIGNAL_DEDUP_BLOCK / COOLDOWN_ACTIVE: `2`" in report
+        assert "EVENT_KEY_EXACT" in report
+        assert "DIRECT_EVENT_LINKED" in report
+        assert "REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.220000|153.254000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT" in report
+    finally:
+        shutil.rmtree(root_tmp, ignore_errors=True)
+
+
+def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
+    root_tmp = Path("tests") / "_tmp_blueprint_rearm_audit_tool_executed"
+    if root_tmp.exists():
+        shutil.rmtree(root_tmp, ignore_errors=True)
+    run_dir = root_tmp / "run"
+    raw_dir = run_dir / "raw_data"
+    try:
+        raw_dir.mkdir(parents=True)
+
+        _write_csv(
+            run_dir / "blueprint_candle_audit.csv",
+            [
+                {
+                    "time": "2026-02-18T08:00:00+00:00",
+                    "symbol": "TEST",
+                    "final_reason": "SIGNAL_ACCEPTED",
+                    "final_direction": "SELL",
+                    "emitted_signal_entry": "153.460",
+                    "emitted_signal_sl": "153.768",
+                    "emitted_signal_rr": "1.31",
+                    "emitted_signal_id": "bp-test-1-sell",
+                    "emitted_signal_setup_type": "BLUEPRINT",
+                    "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                },
+                {
+                    "time": "2026-02-18T08:15:00+00:00",
+                    "symbol": "TEST",
+                    "final_reason": "SIGNAL_ACCEPTED",
+                    "final_direction": "SELL",
+                    "emitted_signal_entry": "153.433",
+                    "emitted_signal_sl": "153.768",
+                    "emitted_signal_rr": "1.12",
+                    "emitted_signal_id": "bp-test-2-sell",
+                    "emitted_signal_setup_type": "BLUEPRINT",
+                    "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                },
+            ],
+        )
+
+        _write_csv(
+            run_dir / "backtest_trades.csv",
+            [
+                {
+                    "ticket": "31",
+                    "symbol": "TEST",
+                    "side": "SELL",
+                    "signal_time": "2026-02-18T08:00:00+00:00",
+                    "entry_time": "2026-02-18T08:15:00+00:00",
+                    "exit_time": "2026-02-18T10:30:00+00:00",
+                    "entry_price": "153.461",
+                    "exit_price": "153.769",
+                    "initial_sl": "153.769",
+                    "initial_tp": "153.057",
+                    "net_pnl": "-13.54",
+                    "exit_reason": "stop_loss",
+                    "duration_bars": "10",
+                    "mfe_price": "0.078",
+                    "mae_price": "0.316",
+                    "rr_realized": "-0.876",
+                    "trail_updates_count": "0",
+                    "be_updates_count": "0",
+                    "sltp_modifications": "0",
+                    "last_sl_update_reason": "",
+                },
+                {
+                    "ticket": "32",
+                    "symbol": "TEST",
+                    "side": "SELL",
+                    "signal_time": "2026-02-18T08:15:00+00:00",
+                    "entry_time": "2026-02-18T08:30:00+00:00",
+                    "exit_time": "2026-02-18T10:30:00+00:00",
+                    "entry_price": "153.430",
+                    "exit_price": "153.765",
+                    "initial_sl": "153.765",
+                    "initial_tp": "153.053",
+                    "net_pnl": "-14.73",
+                    "exit_reason": "stop_loss",
+                    "duration_bars": "9",
+                    "mfe_price": "0.047",
+                    "mae_price": "0.347",
+                    "rr_realized": "-0.952",
+                    "trail_updates_count": "0",
+                    "be_updates_count": "0",
+                    "sltp_modifications": "0",
+                    "last_sl_update_reason": "",
+                },
+            ],
+        )
+
+        _write_csv(
+            run_dir / "management_events.csv",
+            [
+                {
+                    "time": "2026-02-18T09:15:00+00:00",
+                    "ticket": "31",
+                    "symbol": "TEST",
+                    "event_type": "TIME_MGMT_PROTECT_UPDATE",
+                    "reason": "TIME_MGMT_PROTECT",
+                    "direction": "",
+                    "key": "",
+                    "cooldown_remaining": "",
+                },
+            ],
+        )
+
+        _write_csv(
+            raw_dir / "TEST_M15.csv",
+            [
+                {"time": "2026-02-18T07:45:00+00:00", "open": "153.44", "high": "153.52", "low": "153.42", "close": "153.45"},
+                {"time": "2026-02-18T08:00:00+00:00", "open": "153.45", "high": "153.52", "low": "153.44", "close": "153.46"},
+                {"time": "2026-02-18T08:15:00+00:00", "open": "153.46", "high": "153.48", "low": "153.40", "close": "153.43"},
+                {"time": "2026-02-18T08:30:00+00:00", "open": "153.43", "high": "153.51", "low": "153.40", "close": "153.45"},
+            ],
+        )
+
+        (run_dir / "backtest_report.json").write_text(
+            json.dumps({"runtime_flow_stats": {"max_open_trades": 10}}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        report = build_report(
+            run_dir,
+            symbol="TEST",
+            timeframe="M15",
+            start="2026-02-18T08:00:00+00:00",
+            end="2026-02-18T08:15:00+00:00",
+            direction="SELL",
+        )
+
+        assert "## Executed Trade Outcomes" in report
+        assert "Distinct executed effective dedup keys: `2 / 2`" in report
+        assert "Executed trades exiting via stop-loss: `2 / 2`" in report
+        assert "Executed trades with any protect update event: `1 / 2`" in report
+        assert "Executed trades with any stop-loss movement: `0 / 2`" in report
+        assert "Distinct executed exit timestamps: `1 / 2`" in report
+        assert "Dominant executed exit timestamp: `2026-02-18T10:30:00+00:00` (`2` trades)" in report
+        assert "| 2026-02-18T08:00:00+00:00 | 31 | REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT |" in report
+        assert "| 2026-02-18T08:15:00+00:00 | 32 | REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT |" in report
+    finally:
+        shutil.rmtree(root_tmp, ignore_errors=True)

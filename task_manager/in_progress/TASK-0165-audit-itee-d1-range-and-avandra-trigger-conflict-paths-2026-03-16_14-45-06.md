@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-21 19:05:56
+- Updated At: 2026-03-22 02:03:56
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -459,3 +459,134 @@
 - This sharply narrows the next blocker.
 - It is no longer uncontrolled burst re-arming or max-open saturation.
 - The next safe slice should inspect the remaining `2026-02-18` SELL burst semantics and setup quality in the active blueprint path, then compare that sell-side failure mode against the smaller surviving `2026-02-09` BUY burst.
+
+## Latest Observability Finding
+- `TASK-0196` exposed explicit accepted-signal identity in the active telemetry path:
+- `emitted_signal_rearm_key`
+- `emitted_signal_setup_family_key`
+- `emitted_signal_blueprint_killzone`
+- `emitted_signal_blueprint_bias`
+- Wiring changes:
+- `core/strategy_blueprint/runtime_bridge.py` now persists those fields in the emitted signal snapshot
+- `core/strategy_blueprint/telemetry.py` surfaces them into `blueprint_candle_audit.csv`
+- `tools/blueprint_rearm_audit.py` now prefers explicit identity fields and falls back cleanly for older runs
+- Validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py tests/test_blueprint_rearm_audit_tool.py -q`
+- `27 passed`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py core/strategy_blueprint/telemetry.py tools/blueprint_rearm_audit.py tests/test_strategy_blueprint_runtime_bridge.py tests/test_blueprint_rearm_audit_tool.py`
+- Backward-compatible comparison artifacts on the existing `TASK-0195` run:
+- `backtest/output/task0195_prewar_1m_20260321_220259/blueprint_rearm_sell_burst_2026-02-18.md`
+- `backtest/output/task0195_prewar_1m_20260321_220259/blueprint_rearm_buy_burst_2026-02-09.md`
+- Fallback reconstruction on the historical run now shows:
+- `2026-02-18` SELL burst: `13` accepted, `5` executed, `12` unique setup-family keys, `0` inferred max-open skips
+- `2026-02-09` BUY burst: `4` accepted, `2` executed, `4` unique setup-family keys, `0` inferred max-open skips
+- Important limitation:
+- those counts still come from fallback reconstruction because the existing `TASK-0195` candle-audit file predates the new telemetry fields
+- This means the current evidence no longer points to a simple remaining dedup leak or max-open saturation on those surviving bursts.
+- The next safe slice should rerun a focused corrected burst window or the next isolated calibration with the new telemetry, then compare explicit accepted `rearm_key` clusters against:
+- the `2026-02-18` SELL loss burst
+- the `2026-02-09` BUY loss burst
+- unresolved accepted-but-unexecuted rows
+
+## Latest Explicit-Telemetry Rerun Finding
+- `TASK-0197` reran the isolated one-month USDJPY calibration on:
+- `backtest/output/task0197_prewar_1m_20260322_000239`
+- Behavior stayed exactly aligned with `TASK-0195`:
+- trades `22`
+- net profit `-338.9141834395733`
+- profit factor `0.0073574043077613005`
+- win rate `13.636363636363635%`
+- max drawdown unchanged at `10.75%`
+- Fresh focused reports with explicit accepted identities:
+- `backtest/output/task0197_prewar_1m_20260322_000239/blueprint_rearm_sell_burst_2026-02-18.md`
+- `backtest/output/task0197_prewar_1m_20260322_000239/blueprint_rearm_buy_burst_2026-02-09.md`
+- Explicit identity coverage on the targeted bursts is now complete:
+- sell burst `2026-02-18 07:00..10:00 UTC`: explicit `rearm_key` rows `13 / 13`, explicit `setup_family_key` rows `13 / 13`
+- buy burst `2026-02-09 12:15..13:00 UTC`: explicit `rearm_key` rows `4 / 4`, explicit `setup_family_key` rows `4 / 4`
+- The surviving bursts compress into repeated structural identities:
+- sell burst: `13` accepted rows collapse into `6` explicit rearm keys
+- buy burst: `4` accepted rows collapse into `3` explicit rearm keys
+- The formerly unresolved no-trade rows now have a narrower explanation:
+- sell cluster `153.381000..153.395000` had already produced a linked trade at `2026-02-18T06:00:00+00:00`; later accepted rows at `07:00`, `07:15`, and `07:30` share the same explicit key and coincide with downstream `SIGNAL_DEDUP_BLOCK` events
+- buy cluster `156.455000..156.455000` had already produced a linked trade at `2026-02-09T10:00:00+00:00`; the later `12:15` accepted row shares that key and coincides with a `SIGNAL_DEDUP_BLOCK` event showing cooldown remaining `3`
+- Within the target windows:
+- sell-side management events include `8` `SIGNAL_DEDUP_BLOCK` rows
+- buy-side management events include `2` `SIGNAL_DEDUP_BLOCK` rows
+- This means the fresh telemetry does not indicate a remaining identity leak or max-open saturation bug.
+- The next blocker is now narrower:
+- expose a direct accepted-row to downstream block-reason linkage so repeated accepted-but-unexecuted sell rows can be classified without manual event correlation.
+
+## Latest Direct-Block Linkage Finding
+- `TASK-0198` closed the remaining sell-side observability gap in the focused audit tool.
+- `tools/blueprint_rearm_audit.py` now loads `management_events.csv` and upgrades an unexecuted accepted row only when it finds:
+- an exact same-time `event.key == effective_dedup_key`, or
+- an exact same-time `detail.signal_key == fallback_dedup_key`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_blueprint_rearm_audit_tool.py -q`
+- `python -m py_compile tools/blueprint_rearm_audit.py tests/test_blueprint_rearm_audit_tool.py`
+- Regenerated focused real-data report:
+- `backtest/output/task0197_prewar_1m_20260322_000239/blueprint_rearm_sell_burst_2026-02-18.md`
+- Result on the surviving sell burst `2026-02-18 07:00..10:00 UTC`:
+- accepted-yet-unexecuted rows with direct block links: `8 / 8`
+- unresolved after direct matching: `0`
+- linked downstream reason: `SIGNAL_DEDUP_BLOCK / COOLDOWN_ACTIVE = 8`
+- row-level link basis for all eight no-trade rows: `EVENT_KEY_EXACT`
+- This means the remaining sell burst no longer has any accepted-but-unexecuted rows that require manual correlation or loose inference.
+- The next safe slice should shift away from observability plumbing and toward the surviving executed keys:
+- apply the same direct-link classification to the smaller `2026-02-09` buy burst for completeness
+- then inspect the setup quality and loss mechanics of the sell-side keys that still do execute
+
+## Latest Buy-Side Direct-Link Finding
+- `TASK-0199` applied the same exact management-event linkage to the focused buy burst:
+- `backtest/output/task0197_prewar_1m_20260322_000239/blueprint_rearm_buy_burst_2026-02-09.md`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_blueprint_rearm_audit_tool.py -q`
+- Regenerated buy-burst result on `2026-02-09 12:15..13:00 UTC`:
+- accepted-yet-unexecuted rows with direct block links: `2 / 2`
+- unresolved after direct matching: `0`
+- linked downstream reason: `SIGNAL_DEDUP_BLOCK / COOLDOWN_ACTIVE = 2`
+- row-level link basis for both no-trade rows: `EVENT_KEY_EXACT`
+- direct cooldown evidence:
+- `12:15` row matched cooldown `3`
+- `13:00` row matched cooldown `11`
+- This means neither surviving burst now contains accepted-but-unexecuted rows that still rely on manual inference.
+- The observability question is closed on both sides.
+- The next safe slice should move to executed-key diagnosis:
+- inspect the setup quality and loss mechanics of the surviving executed `SELL` keys on `2026-02-18`
+- then compare that sell-side failure mode against the smaller executed `BUY` burst on `2026-02-09`
+
+## Latest Executed-Burst Loss-Mechanics Finding
+- `TASK-0200` extended `tools/blueprint_rearm_audit.py` so the focused burst report now classifies executed trades as well as accepted-but-unexecuted rows.
+- Fresh regenerated reports on:
+- `backtest/output/task0197_prewar_1m_20260322_000239/blueprint_rearm_sell_burst_2026-02-18.md`
+- `backtest/output/task0197_prewar_1m_20260322_000239/blueprint_rearm_buy_burst_2026-02-09.md`
+- The surviving executed bursts now show a common failure signature:
+- all executed rows exit via `stop_loss`
+- no executed row receives a `TIME_MGMT_PROTECT_UPDATE`
+- no executed row shows any stop-loss movement
+- exits are tightly clustered onto one shared exit timestamp per burst
+- `2026-02-18` sell burst:
+- executed trades `5`
+- distinct executed keys `5`
+- dominant exit time `2026-02-18T10:30:00+00:00` for all `5`
+- median setup RR `1.311`
+- median realized RR `-0.913`
+- median favorable excursion `0.168R`
+- median adverse excursion `1.026R`
+- `2026-02-09` buy burst:
+- executed trades `2`
+- distinct executed keys `2`
+- dominant exit time `2026-02-09T15:00:00+00:00` for both `2`
+- median setup RR `1.343`
+- median realized RR `-0.948`
+- median favorable excursion `0.081R`
+- median adverse excursion `1.120R`
+- This means the blocker has narrowed again:
+- remaining burst losses are no longer explained by accepted-row linkage gaps
+- and are no longer explained by duplicate-control leakage
+- they are distinct accepted setups that still collapse together before management can engage
+- The next safe slice should inspect the shared upstream structure of those executed keys:
+- same `ASIA` killzone
+- same `D1_RANGE` entry reason
+- same `Choppy_Wait` blueprint bias
+- plus the zone bounds and price-path context around the common exit timestamps

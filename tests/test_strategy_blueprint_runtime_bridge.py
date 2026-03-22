@@ -439,11 +439,21 @@ def test_generate_blueprint_signals_emits_stable_rearm_identity_across_bars(monk
     assert len(signals_2) == 1
     sig1 = signals_1[0]
     sig2 = signals_2[0]
+    diag = rb.snapshot_blueprint_diagnostics()
+    row = build_candle_audit_row(diag, bar_time=frames_2["M15"]["time"].iat[-1].isoformat(), symbol="EURUSD")
 
     assert sig1.entry_price != pytest.approx(sig2.entry_price)
     assert getattr(sig1, "rearm_key") == getattr(sig2, "rearm_key")
     assert getattr(sig1, "setup_family_key") == getattr(sig2, "setup_family_key")
     assert getattr(sig1, "rearm_key") == "EURUSD|BUY|BLUEPRINT|M15|OB_FVG|1.100000|1.102000|DISCOUNT|ASIA|D1_RANGE|CHOPPY_WAIT"
+    assert diag.get("emitted_signal_snapshot", {}).get("rearm_key") == getattr(sig2, "rearm_key")
+    assert diag.get("emitted_signal_snapshot", {}).get("setup_family_key") == getattr(sig2, "setup_family_key")
+    assert diag.get("emitted_signal_snapshot", {}).get("blueprint_killzone") == "ASIA"
+    assert diag.get("emitted_signal_snapshot", {}).get("blueprint_bias") == "Choppy_Wait"
+    assert row["emitted_signal_rearm_key"] == getattr(sig2, "rearm_key")
+    assert row["emitted_signal_setup_family_key"] == getattr(sig2, "setup_family_key")
+    assert row["emitted_signal_blueprint_killzone"] == "ASIA"
+    assert row["emitted_signal_blueprint_bias"] == "Choppy_Wait"
 
 
 def test_candle_audit_row_keeps_orchestrator_tp_and_emitted_tp_separate(monkeypatch):
