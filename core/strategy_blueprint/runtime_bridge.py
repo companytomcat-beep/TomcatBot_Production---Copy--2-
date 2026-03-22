@@ -984,6 +984,70 @@ def _explicit_d1_range_reject_reason(
     return "D1_RANGE"
 
 
+def _can_accept_wait_h4_range_contract(
+    *,
+    setup: Any,
+    result: Optional[ITEEResult],
+    actual_avandra: Optional[AvandraResult],
+    actual_ghost: Optional[GhostSLResult],
+) -> bool:
+    if setup is None or result is None or actual_avandra is None:
+        return False
+    mtf_bias = getattr(result, "mtf_bias", None)
+    if mtf_bias is None:
+        return False
+    if bool(getattr(mtf_bias, "entry_ready", False)):
+        return False
+    if str(getattr(mtf_bias, "entry_reason", "") or "").strip().upper() != "WAIT_H4_RANGE":
+        return False
+    if str(getattr(mtf_bias, "D1", "") or "").strip().upper() not in {"UP", "DOWN"}:
+        return False
+    if str(getattr(mtf_bias, "H4", "") or "").strip().upper() != "RANGE":
+        return False
+    if str(getattr(mtf_bias, "H1", "") or "").strip().upper() != "RANGE":
+        return False
+    if bool(getattr(getattr(result, "flags", None), "uncertain", False)):
+        return False
+    if str(getattr(setup, "state", "") or "").strip().upper() != STATE_EXECUTE_READY:
+        return False
+    if str(getattr(actual_avandra.execution, "status", "") or "").strip().upper() != "SET-READY":
+        return False
+    if str(getattr(actual_avandra.flags, "reason", "") or "").strip().upper() != "OK":
+        return False
+    if str(getattr(actual_avandra, "killzone", "") or "").strip().upper() != "ASIA":
+        return False
+    if not _avandra_h4_zone_matches_side(actual_avandra):
+        return False
+    if _ghost_failed_coherence(actual_ghost):
+        return False
+    return True
+
+
+def _wait_h4_range_reject_reason(
+    *,
+    result: Optional[ITEEResult],
+    actual_avandra: Optional[AvandraResult],
+    actual_ghost: Optional[GhostSLResult],
+) -> str:
+    if (
+        result is not None
+        and str(getattr(getattr(result, "mtf_bias", None), "entry_reason", "") or "").strip().upper() == "WAIT_H4_RANGE"
+        and _ghost_failed_coherence(actual_ghost)
+    ):
+        return "WAIT_H4_RANGE_GHOST_COHERENCE_FAILED"
+    if (
+        result is not None
+        and actual_avandra is not None
+        and str(getattr(getattr(result, "mtf_bias", None), "entry_reason", "") or "").strip().upper() == "WAIT_H4_RANGE"
+        and str(getattr(actual_avandra.execution, "status", "") or "").strip().upper() == "SET-READY"
+        and str(getattr(actual_avandra.flags, "reason", "") or "").strip().upper() == "OK"
+        and _avandra_h4_zone_matches_side(actual_avandra)
+        and str(getattr(actual_avandra, "killzone", "") or "").strip().upper() != "ASIA"
+    ):
+        return "WAIT_H4_RANGE_NON_ASIA_KILLZONE"
+    return "WAIT_H4_RANGE"
+
+
 def _is_entry_ready_d1_range_probe(result: Optional[ITEEResult]) -> bool:
     if result is None:
         return False
@@ -1605,6 +1669,7 @@ def generate_blueprint_signals(
 
     actual_itee: Optional[ITEEResult] = actual_results.get("itee")
     actual_avandra: Optional[AvandraResult] = actual_results.get("avandra")
+    actual_ghost: Optional[GhostSLResult] = actual_results.get("ghost_sl")
     setup_side = str(getattr(setup, "side", "NONE") or "").upper()
 
     if _itee_direction_conflicts(result=actual_itee, side=setup_side):
@@ -1630,21 +1695,81 @@ def generate_blueprint_signals(
 
     if actual_itee is not None and not bool(actual_itee.mtf_bias.entry_ready):
         entry_reason = str(getattr(actual_itee.mtf_bias, "entry_reason", "WAIT"))
-        if not _can_accept_explicit_d1_range_contract(
-            setup=setup,
-            result=actual_itee,
-            actual_avandra=actual_avandra,
-        ):
-            reject_reason = _explicit_d1_range_reject_reason(
+        if entry_reason == "D1_RANGE":
+            if not _can_accept_explicit_d1_range_contract(
                 setup=setup,
                 result=actual_itee,
                 actual_avandra=actual_avandra,
-            ) if entry_reason == "D1_RANGE" else entry_reason
+            ):
+                reject_reason = _explicit_d1_range_reject_reason(
+                    setup=setup,
+                    result=actual_itee,
+                    actual_avandra=actual_avandra,
+                )
+                emit_diag(
+                    detected_count=1,
+                    accepted_count=0,
+                    state=str(setup.state),
+                    reason=reject_reason,
+                    symbol=str(symbol),
+                    reasons=list(getattr(setup, "reasons", []) or []),
+                    setup=setup,
+                )
+                decision_log(
+                    "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
+                    symbol,
+                    reject_reason,
+                    getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
+                )
+                return [], setup
+            decision_log(
+                "[BLUEPRINT] symbol=%s explicit d1-range contract accepted side=%s zone=%s avandra_score=%s",
+                symbol,
+                str(getattr(actual_avandra.execution, "side", "NONE") if actual_avandra is not None else "NONE"),
+                str(getattr(actual_avandra.metrics, "h4_zone", "UNKNOWN") if actual_avandra is not None else "UNKNOWN"),
+                getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
+            )
+        elif entry_reason == "WAIT_H4_RANGE":
+            if not _can_accept_wait_h4_range_contract(
+                setup=setup,
+                result=actual_itee,
+                actual_avandra=actual_avandra,
+                actual_ghost=actual_ghost,
+            ):
+                reject_reason = _wait_h4_range_reject_reason(
+                    result=actual_itee,
+                    actual_avandra=actual_avandra,
+                    actual_ghost=actual_ghost,
+                )
+                emit_diag(
+                    detected_count=1,
+                    accepted_count=0,
+                    state=str(setup.state),
+                    reason=reject_reason,
+                    symbol=str(symbol),
+                    reasons=list(getattr(setup, "reasons", []) or []),
+                    setup=setup,
+                )
+                decision_log(
+                    "[BLUEPRINT] symbol=%s no-signal: wait_h4_range contract blocked reason=%s bias=%s",
+                    symbol,
+                    reject_reason,
+                    getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
+                )
+                return [], setup
+            decision_log(
+                "[BLUEPRINT] symbol=%s explicit wait_h4_range contract accepted side=%s killzone=%s avandra_score=%s",
+                symbol,
+                str(getattr(actual_avandra.execution, "side", "NONE") if actual_avandra is not None else "NONE"),
+                str(getattr(actual_avandra, "killzone", "UNKNOWN") if actual_avandra is not None else "UNKNOWN"),
+                getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
+            )
+        else:
             emit_diag(
                 detected_count=1,
                 accepted_count=0,
                 state=str(setup.state),
-                reason=reject_reason,
+                reason=entry_reason,
                 symbol=str(symbol),
                 reasons=list(getattr(setup, "reasons", []) or []),
                 setup=setup,
@@ -1652,19 +1777,12 @@ def generate_blueprint_signals(
             decision_log(
                 "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
                 symbol,
-                reject_reason,
+                entry_reason,
                 getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
             )
             return [], setup
-        decision_log(
-            "[BLUEPRINT] symbol=%s explicit d1-range contract accepted side=%s zone=%s avandra_score=%s",
-            symbol,
-            str(getattr(actual_avandra.execution, "side", "NONE") if actual_avandra is not None else "NONE"),
-            str(getattr(actual_avandra.metrics, "h4_zone", "UNKNOWN") if actual_avandra is not None else "UNKNOWN"),
-            getattr(actual_avandra.trap_info, "confidence_score", None) if actual_avandra is not None else None,
-        )
 
-    ghost_coherence_failed = _ghost_failed_coherence(actual_results.get("ghost_sl"))
+    ghost_coherence_failed = _ghost_failed_coherence(actual_ghost)
     if ghost_coherence_failed:
         if _ghost_coherence_hard_block_enabled(cfg):
             emit_diag(

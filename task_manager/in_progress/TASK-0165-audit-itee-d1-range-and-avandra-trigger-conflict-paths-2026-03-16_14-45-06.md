@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 10:14:15
+- Updated At: 2026-03-22 14:13:30
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -785,3 +785,120 @@
 - semantic leak cleanup is no longer the problem
 - the calibrated month now lacks a defensible executable path entirely
 - The next safe slice should inspect the highest-quality non-exhausted and non-`D1_RANGE` candidates that still die upstream, so the next recovery step adds a valid path instead of reopening an invalid exhausted branch.
+
+## Latest Non-D1-Range Candidate Finding
+- `TASK-0208` added a reusable read-only audit tool:
+- `tools/blocked_candidate_audit.py`
+- Fresh report on the isolated zero-trade month:
+- `backtest/output/task0207_prewar_1m_20260322_101252/blocked_candidate_audit.md`
+- The report filters to:
+- rejected rows only
+- final state `EXECUTE_READY`
+- Avandra status `SET-READY` or `CONDITIONAL`
+- excludes every `D1_RANGE*` lineage
+- excludes every `Exhausted` ITEE path
+- Result on `TASK-0207`:
+- candidate rows `14`
+- candidate families `3`
+- The strongest remaining non-`D1_RANGE*` family is now explicit:
+- `WAIT_H4_RANGE + SET-READY + SELL`
+- `5` rows
+- window `2026-01-21 08:30 UTC -> 2026-01-22 15:45 UTC`
+- ITEE signature `UP/RANGE/RANGE`, phase `Weakening`, combined bias `Conflict`
+- Avandra signature `SELL + SET-READY + flags OK + score 69`
+- finite RR rows `3 / 5`, all `3` positive, median RR `1.063`
+- The weaker competitor is:
+- `WAIT_H1_BULLISH_FLIP + CONDITIONAL + BUY`
+- `8` rows
+- still carries `MTF_CONFLICT_H4_BEARISH_H1_BULLISH`
+- median RR `-0.383`
+- only `1 / 3` finite RR rows is positive
+- This means the next safe slice is no longer ambiguous:
+- do not revisit any `D1_RANGE*` family
+- do not prioritize the `WAIT_H1_BULLISH_FLIP` branch
+- inspect whether `WAIT_H4_RANGE + SET-READY + SELL` deserves a narrow explicit contract, or whether it is still semantically invalid on `D1=UP / H4=RANGE / H1=RANGE` days despite Avandra readiness
+- The best next step is a focused real-data audit of those five `WAIT_H4_RANGE` rows:
+- exact zone position
+- next-bar execution geometry under `signal_bar_close`
+- and first-touch outcome quality before any runtime change
+
+## Latest WAIT_H4_RANGE Geometry Finding
+- `TASK-0209` added a second read-only audit tool:
+- `tools/wait_h4_range_candidate_audit.py`
+- Fresh report on the isolated zero-trade month:
+- `backtest/output/task0207_prewar_1m_20260322_101252/wait_h4_range_candidate_audit.md`
+- The previously top-ranked `WAIT_H4_RANGE + SET-READY + SELL` family is not one uniform executable path.
+- It splits into two real-data clusters:
+- `2026-01-21 ASIA`
+- `2026-01-22 NY`
+- `2026-01-21 ASIA` cluster:
+- `3` rows
+- all `3` rows sit `BEFORE_ZONE` by only `0.039 .. 0.082`
+- all `3` keep finite positive signal-bar-close RR (`0.756 .. 1.252`)
+- first execution-entry touch arrives together at `2026-01-21T09:15:00+00:00`
+- all `3` rows classify cleanly as `TP1_BEFORE_SL`
+- `0` `Ghost` coherence failures
+- `2026-01-22 NY` cluster:
+- `2` rows
+- both rows sit much farther `BEFORE_ZONE` by `0.197 .. 0.227`
+- signal-bar-close RR is invalid on both rows because the close is already beyond the proposed stop
+- both rows carry `Ghost` coherence failure
+- first execution-entry touch arrives late at `2026-01-22T17:00:00+00:00`
+- both rows classify as `ENTRY_TOUCH_BAR_SL_OVERLAP`
+- This narrows the recovery question again:
+- do not treat the full `WAIT_H4_RANGE + SET-READY + SELL` family as one reopenable contract
+- the only defensible evidence currently belongs to the smaller `2026-01-21 ASIA` subset
+- the next safe slice should inspect whether that clean `ASIA` subset can be isolated by an explicit semantic condition, instead of reopening the unsafe `NY` subset with `Ghost` coherence failure and invalid market-style geometry
+
+## Latest WAIT_H4_RANGE Signal-Bar-Close Finding
+- `TASK-0210` extended the same audit so it now reconstructs the actual active-runtime entry semantic as well:
+- immediate `signal_bar_close` market entry
+- Fresh regenerated report on:
+- `backtest/output/task0207_prewar_1m_20260322_101252/wait_h4_range_candidate_audit.md`
+- The clean-vs-unsafe split survives under the active entry contract too:
+- `2026-01-21 ASIA` cluster:
+- `3 / 3` rows remain `TP1_BEFORE_SL` under immediate `signal_bar_close` market entry
+- still `0 / 3` `Ghost` coherence failures
+- still only small before-zone gap `0.039 .. 0.082`
+- `2026-01-22 NY` cluster:
+- `2 / 2` rows are already `INVALID_SIGNAL_CLOSE_GEOMETRY` under immediate `signal_bar_close` entry
+- still `2 / 2` `Ghost` coherence failures
+- still larger before-zone gap `0.197 .. 0.227`
+- This means the `ASIA` subset is not only defensible under later zone-touch reconstruction.
+- It is also compatible with the current runtime entry semantic, while the `NY` subset remains structurally invalid before any reopening.
+- The next safe slice is now narrower and implementation-ready:
+- evaluate a minimal explicit `WAIT_H4_RANGE` contract that admits only the clean `ASIA` subset
+- validate it with targeted runtime-bridge tests first, then with a short real-data rerun on the isolated month
+
+## Latest WAIT_H4_RANGE ASIA Contract Finding
+- `TASK-0211` added a narrow explicit `WAIT_H4_RANGE` contract in `core/strategy_blueprint/runtime_bridge.py`.
+- The contract only admits rows where:
+- non-entry-ready `ITEE` reason is `WAIT_H4_RANGE`
+- `D1` is directional while `H4` and `H1` stay `RANGE`
+- setup has already reached `EXECUTE_READY`
+- `Avandra` is `SET-READY` with `flags_reason = OK`
+- H4 zone matches side
+- `killzone = ASIA`
+- Ghost coherence has not failed
+- New explicit reject reasons now surface for the unsafe branch:
+- `WAIT_H4_RANGE_NON_ASIA_KILLZONE`
+- `WAIT_H4_RANGE_GHOST_COHERENCE_FAILED`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "wait_h4_range" -q`
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "d1_range or wait_h4_range" -q`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Fresh isolated month rerun:
+- `backtest/output/task0211_prewar_1m_20260322_140939`
+- Real-data impact versus `TASK-0207`:
+- trades: `0 -> 1`
+- net profit: `0.0 -> 37.133795961942035`
+- accepted `WAIT_H4_RANGE` rows: `0 -> 3`
+- all `3` accepted rows belong to `2026-01-21 ASIA`
+- accepted non-`ASIA` `WAIT_H4_RANGE` rows remain `0`
+- the previously unsafe near-execution `NY` subset is still not reopened:
+- `WAIT_H4_RANGE_GHOST_COHERENCE_FAILED = 2`
+- the `ASIA` trio still collapses to one executed trade because downstream dedup blocks the other `2`
+- the single executed trade exits at `take_profit`
+- This means the isolated month is no longer semantically dead.
+- A valid non-`D1_RANGE` recovery path now exists, but it is still intentionally narrow and data-light.
+- The next safe slice should inspect whether the `ASIA` trio is being deduped exactly as intended, or whether the reopened path needs broader out-of-sample confirmation before any further expansion.

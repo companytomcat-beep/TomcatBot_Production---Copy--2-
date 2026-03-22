@@ -112,5 +112,9 @@
 | TASK-0205 | Block explicit D1-range entries before Avandra zone | done | high | [TASK-0165, TASK-0204] | task_manager/done/TASK-0205-block-explicit-d1-range-entries-before-zone-2026-03-22_08-04-41.md |
 | TASK-0206 | Block before-zone entry-ready D1-range probe path | done | high | [TASK-0165, TASK-0205] | task_manager/done/TASK-0206-block-before-zone-entry-ready-d1-range-probe-2026-03-22_09-04-58.md |
 | TASK-0207 | Block exhausted explicit D1-range execution path | done | high | [TASK-0165, TASK-0206] | task_manager/done/TASK-0207-block-exhausted-explicit-d1-range-path-2026-03-22_10-05-28.md |
+| TASK-0208 | Audit non-D1-range blocked candidates near execution | done | high | [TASK-0165, TASK-0207] | task_manager/done/TASK-0208-audit-non-d1-range-blocked-candidates-2026-03-22_11-05-39.md |
+| TASK-0209 | Audit WAIT_H4_RANGE candidate geometry and first-touch quality | done | high | [TASK-0165, TASK-0208] | task_manager/done/TASK-0209-wait-h4-range-geometry-and-first-touch-audit-2026-03-22_12-04-38.md |
+| TASK-0210 | Audit WAIT_H4_RANGE signal-bar-close outcome quality | done | high | [TASK-0165, TASK-0209] | task_manager/done/TASK-0210-audit-wait-h4-range-signal-bar-close-outcome-2026-03-22_13-04-31.md |
+| TASK-0211 | Enable ASIA-only WAIT_H4_RANGE contract | done | high | [TASK-0165, TASK-0210] | task_manager/done/TASK-0211-enable-asia-only-wait-h4-range-contract-2026-03-22_14-06-33.md |
 
-Last Updated: 2026-03-22 10:14:15
+Last Updated: 2026-03-22 14:13:30

@@ -159,6 +159,31 @@ def _itee_d1_range_result(*, uncertain: bool = False, tes: float = 40.0, phase=N
     )
 
 
+def _itee_wait_h4_range_result() -> ITEEResult:
+    return ITEEResult(
+        per_tf={
+            "D1": _tf_result("UP"),
+            "H4": _tf_result("RANGE"),
+            "H1": _tf_result("RANGE"),
+        },
+        mtf_bias=MTFBiasResult(
+            D1="UP",
+            H4="RANGE",
+            H1="RANGE",
+            combined_bias="Conflict",
+            entry_ready=False,
+            entry_reason="WAIT_H4_RANGE",
+        ),
+        trend_exhaustion_score=35.0,
+        exhaustion_probability=35.0,
+        trend_phase="Weakening",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=False, choppy=False, reason="OK"),
+    )
+
+
 def _avandra_result() -> AvandraResult:
     return AvandraResult(
         asset="EURUSD",
@@ -923,6 +948,163 @@ def test_generate_blueprint_signals_accepts_explicit_d1_range_inside_zone(monkey
     assert len(signals) == 1
     diag = rb.snapshot_blueprint_diagnostics()
     assert diag.get("reason") == "SIGNAL_ACCEPTED"
+
+
+def test_generate_blueprint_signals_accepts_asia_wait_h4_range_contract(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    frames["M15"].loc[frames["M15"].index[-1], ["open", "high", "low", "close"]] = [1.1007, 1.1009, 1.1005, 1.1008]
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "entry_anchor_mode": "signal_bar_close",
+            "ghost_coherence_hard_block": False,
+        },
+        "strategy": {
+            "entry_tf": "M15",
+            "min_rr_quality_floor": 1.0,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    av = _avandra_range_result(side="SELL", zone="PREMIUM")
+    av.killzone = "ASIA"
+    av.levels.poi_zone = POIZone(top=1.1000, bottom=1.0990, tf="M15", kind="OB_FVG", direction="SELL")
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_wait_h4_range_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: av)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+        bar_time=frames["M15"]["time"].iat[-1],
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    assert getattr(signals[0], "blueprint_killzone") == "ASIA"
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "SIGNAL_ACCEPTED"
+
+
+def test_generate_blueprint_signals_blocks_non_asia_wait_h4_range_contract(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    frames["M15"].loc[frames["M15"].index[-1], ["open", "high", "low", "close"]] = [1.1007, 1.1009, 1.1005, 1.1008]
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "entry_anchor_mode": "signal_bar_close",
+            "ghost_coherence_hard_block": False,
+        },
+        "strategy": {
+            "entry_tf": "M15",
+            "min_rr_quality_floor": 1.0,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    av = _avandra_range_result(side="SELL", zone="PREMIUM")
+    av.killzone = "NY"
+    av.levels.poi_zone = POIZone(top=1.1000, bottom=1.0990, tf="M15", kind="OB_FVG", direction="SELL")
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_wait_h4_range_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: av)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+        bar_time=frames["M15"]["time"].iat[-1],
+    )
+
+    assert setup is not None
+    assert signals == []
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "WAIT_H4_RANGE_NON_ASIA_KILLZONE"
+
+
+def test_generate_blueprint_signals_blocks_wait_h4_range_when_ghost_coherence_fails(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    frames["M15"].loc[frames["M15"].index[-1], ["open", "high", "low", "close"]] = [1.1007, 1.1009, 1.1005, 1.1008]
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "entry_anchor_mode": "signal_bar_close",
+            "ghost_coherence_hard_block": False,
+        },
+        "strategy": {
+            "entry_tf": "M15",
+            "min_rr_quality_floor": 1.0,
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    av = _avandra_range_result(side="SELL", zone="PREMIUM")
+    av.killzone = "ASIA"
+    av.levels.poi_zone = POIZone(top=1.1000, bottom=1.0990, tf="M15", kind="OB_FVG", direction="SELL")
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_wait_h4_range_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: av)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_failed_coherence_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+        bar_time=frames["M15"]["time"].iat[-1],
+    )
+
+    assert setup is not None
+    assert signals == []
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("reason") == "WAIT_H4_RANGE_GHOST_COHERENCE_FAILED"
 
 
 def test_generate_blueprint_signals_blocks_exhausted_explicit_d1_range_contract(monkeypatch):
