@@ -14,7 +14,7 @@ if ROOT not in sys.path:
 from core.strategy_blueprint import runtime_bridge as rb
 from core.strategy_blueprint.telemetry import build_candle_audit_row
 from core.itee.models import ITEEResult, ITEEFlags, IndicatorSnapshot, MTFBiasResult, TFResult
-from core.avandra_v9.models import AvandraResult, Execution, Flags, Levels, Metrics, TrapInfo
+from core.avandra_v9.models import AvandraResult, Execution, Flags, Levels, Metrics, POIZone, TrapInfo
 from core.sl_finder_ghost.models import GhostSLResult, GhostTFResult
 
 
@@ -377,6 +377,73 @@ def test_generate_blueprint_signals_can_anchor_entry_to_signal_bar_close(monkeyp
     row = build_candle_audit_row(diag, bar_time=start.isoformat(), symbol="EURUSD")
     assert row["emitted_signal_entry"] == pytest.approx(expected_entry)
     assert row["emitted_signal_entry_anchor_mode"] == "SIGNAL_BAR_CLOSE"
+
+
+def test_generate_blueprint_signals_emits_stable_rearm_identity_across_bars(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames_1 = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    frames_2 = {
+        "D1": frames_1["D1"],
+        "H4": frames_1["H4"],
+        "H1": frames_1["H1"],
+        "M15": _mk_df(121, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "entry_anchor_mode": "signal_bar_close",
+        },
+        "strategy": {
+            "entry_tf": "M15",
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "ghost_sl": {"tick_size": 0.001},
+    }
+
+    av = _avandra_range_result(side="BUY", zone="DISCOUNT")
+    av.levels.poi_zone = POIZone(top=1.1020, bottom=1.1000, tf="M15", kind="OB_FVG", direction="BUY")
+    av.killzone = "ASIA"
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_d1_range_result())
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: av)
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals_1, _ = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames_1,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.001},
+        bar_time=frames_1["M15"]["time"].iat[-1],
+    )
+    signals_2, _ = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames_2,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.001},
+        bar_time=frames_2["M15"]["time"].iat[-1],
+    )
+
+    assert len(signals_1) == 1
+    assert len(signals_2) == 1
+    sig1 = signals_1[0]
+    sig2 = signals_2[0]
+
+    assert sig1.entry_price != pytest.approx(sig2.entry_price)
+    assert getattr(sig1, "rearm_key") == getattr(sig2, "rearm_key")
+    assert getattr(sig1, "setup_family_key") == getattr(sig2, "setup_family_key")
+    assert getattr(sig1, "rearm_key") == "EURUSD|BUY|BLUEPRINT|M15|OB_FVG|1.100000|1.102000|DISCOUNT|ASIA|D1_RANGE|CHOPPY_WAIT"
 
 
 def test_candle_audit_row_keeps_orchestrator_tp_and_emitted_tp_separate(monkeypatch):

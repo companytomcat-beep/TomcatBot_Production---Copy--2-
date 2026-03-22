@@ -455,6 +455,29 @@ def _make_setup_family_key(
     return f"{sym}|{direction}|{setup}|{bucket}"
 
 
+def _resolve_signal_setup_family_key(
+    signal: Any,
+    *,
+    symbol: str,
+    side: str,
+    setup_type: Any,
+    entry_price: Any,
+    atr_value: Any,
+    bucket_atr_mult: Any,
+) -> str:
+    explicit = str(getattr(signal, "setup_family_key", "") or "").strip()
+    if explicit:
+        return explicit
+    return _make_setup_family_key(
+        symbol=symbol,
+        side=side,
+        setup_type=setup_type,
+        entry_price=entry_price,
+        atr_value=atr_value,
+        bucket_atr_mult=bucket_atr_mult,
+    )
+
+
 def _position_matches_setup_family(
     position: Dict[str, Any],
     *,
@@ -4001,7 +4024,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                     sig_entry = float(getattr(sig, "entry_price", 0.0) or 0.0)
                     sig_sl = float(getattr(sig, "sl", 0.0) or 0.0)
                     sig_tp = float(getattr(sig, "tp", 0.0) or 0.0)
-                    setup_family_key = _make_setup_family_key(
+                    setup_family_key = _resolve_signal_setup_family_key(
+                        sig,
                         symbol=symbol,
                         side=side,
                         setup_type=setup_type,

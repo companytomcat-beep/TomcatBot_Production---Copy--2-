@@ -401,3 +401,61 @@
 - Therefore the current runtime treats every bar in that burst as a fresh setup until the global book cap becomes the only brake.
 - The next safe slice is now narrower:
 - define and validate a stable blueprint re-arm identity before any threshold tuning or trade-management change
+
+## Latest Stable-Rearm Fix Finding
+- `TASK-0194` implemented the stable rearm identity in the active blueprint path.
+- The new runtime key is anchored to structural setup context instead of per-bar timestamps or emitted entry drift:
+- `symbol + side + entry_zone(tf/kind/bounds) + AVANDRA h4_zone/killzone + ITEE entry_reason/combined_bias`
+- Wiring changes:
+- `core/strategy_blueprint/runtime_bridge.py` emits stable `rearm_key` and `setup_family_key`
+- `core/signal_dedup.py` prefers `rearm_key` over `signal_id`
+- `backtest/run_backtest.py` prefers explicit signal `setup_family_key` over the old ATR entry bucket
+- Focused real-data validation on:
+- `backtest/output/task0194_preburst_20260321_210445`
+- burst window `2026-02-09 12:15..15:45 UTC` versus the prior corrected run from `TASK-0191`:
+- `SIGNAL_DEDUP_BLOCK: 0 -> 11`
+- BUY trades linked by signal time: `10 -> 3`
+- the blocked burst collapsed into only two stable rearm identities:
+- `156.455000..156.455000`
+- `156.643000..156.646000`
+- This means the repeated same-regime burst is no longer free to re-arm every bar through timestamp-only identity churn.
+- The remaining open question is no longer the absence of a stable duplicate-control identity.
+- The next best slice is to rerun the full corrected one-month USDJPY calibration and measure whether this local burst suppression improves:
+- trade throughput quality
+- profit factor
+- drawdown
+- remaining cluster structure
+
+## Latest Full-Month Stable-Rearm Validation Finding
+- `TASK-0195` reran the corrected one-month isolated `USDJPY` calibration on:
+- `backtest/output/task0195_prewar_1m_20260321_220259`
+- Versus the prior corrected month run from `TASK-0191`:
+- generated signals: `80 -> 24`
+- scheduled signals: `69 -> 22`
+- executed trades: `69 -> 22`
+- dedup cooldown blocks: `0 -> 50`
+- max-open blocks: `10 -> 0`
+- max open positions observed: `10 -> 6`
+- net profit: `-1064.34 -> -338.91`
+- max drawdown: `32.02% -> 10.75%`
+- win rate: `13.04% -> 13.64%`
+- profit factor worsened slightly but remains unusably low:
+- `0.011634349030477805 -> 0.0073574043077613005`
+- Management events on the original `2026-02-09 12:15..15:45 UTC` burst now show explicit `SIGNAL_DEDUP_BLOCK` rows keyed by stable `REARM|...` identities, while only one row hit `OPEN_POSITION_SAME_SETUP_FAMILY_LIMIT`.
+- This means the stable rearm identity is no longer a local-only fix.
+- It is materially suppressing repeated same-regime signals across the full month.
+- `TASK-0195` also added a fresh loss-cluster audit:
+- `backtest/output/task0195_prewar_1m_20260321_220259/loss_cluster_time_mgmt_audit.md`
+- The dominant remaining loss concentrations are now:
+- `2026-02-09`: `9` trades, `-136.66`
+- `2026-02-18`: `8` trades, `-107.47`
+- Worst remaining bursts:
+- `2026-02-09 12:15..13:00 UTC`: `3` BUY stop-loss trades, `-76.22`
+- `2026-02-18 08:00..09:30 UTC`: `5` SELL stop-loss trades, `-70.33`
+- Both bursts show no meaningful time-management protection:
+- `0` protected trades
+- `0` time-management closes
+- `0` protect updates
+- This sharply narrows the next blocker.
+- It is no longer uncontrolled burst re-arming or max-open saturation.
+- The next safe slice should inspect the remaining `2026-02-18` SELL burst semantics and setup quality in the active blueprint path, then compare that sell-side failure mode against the smaller surviving `2026-02-09` BUY burst.

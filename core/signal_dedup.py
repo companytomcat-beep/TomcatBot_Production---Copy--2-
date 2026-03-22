@@ -116,6 +116,17 @@ def _resolve_signal_id(signal: Any) -> Optional[str]:
     return val or None
 
 
+def _resolve_rearm_key(signal: Any) -> Optional[str]:
+    for attr in ("rearm_key", "setup_family_key"):
+        raw = getattr(signal, attr, None)
+        if raw is None:
+            continue
+        val = str(raw).strip()
+        if val:
+            return val
+    return None
+
+
 def _make_dedup_key(
     signal: Any,
     *,
@@ -124,6 +135,9 @@ def _make_dedup_key(
     atr_value: float,
     bucket_atr_mult: float = 0.25,
 ) -> Tuple[Any, ...]:
+    rearm_key = _resolve_rearm_key(signal)
+    if rearm_key:
+        return ("REARM", rearm_key)
     signal_id = _resolve_signal_id(signal)
     if signal_id:
         sym = str(symbol or getattr(signal, "symbol", "") or "").strip().upper()

@@ -473,6 +473,63 @@ def _blueprint_entry_anchor_mode(cfg: Dict[str, Any]) -> str:
     return raw if raw in _BLUEPRINT_ENTRY_ANCHOR_MODES else "SETUP_ENTRY"
 
 
+def _identity_token(value: Any, default: str = "NONE") -> str:
+    text = str(value or "").strip().upper()
+    return text or str(default).strip().upper() or "NONE"
+
+
+def _identity_price(value: Any, *, tick_size: Any = None) -> str:
+    num = _diag_float(value)
+    if num is None:
+        return "NA"
+    tick = _diag_float(tick_size)
+    if tick is not None and tick > 0:
+        try:
+            num = round(float(num) / float(tick)) * float(tick)
+        except Exception:
+            pass
+    return f"{float(num):.6f}"
+
+
+def _build_blueprint_rearm_key(
+    *,
+    symbol: str,
+    side: str,
+    setup: Any,
+    actual_itee: Optional[ITEEResult],
+    actual_avandra: Optional[AvandraResult],
+    tick_size: Any,
+) -> str:
+    zone = getattr(setup, "entry_zone", None)
+    if not isinstance(zone, dict):
+        return ""
+    zone_top = zone.get("top")
+    zone_bottom = zone.get("bottom")
+    if zone_top is None and zone_bottom is None:
+        return ""
+    if zone_top is None:
+        zone_top = zone_bottom
+    if zone_bottom is None:
+        zone_bottom = zone_top
+    mtf_bias = getattr(actual_itee, "mtf_bias", None) if actual_itee is not None else None
+    av_metrics = getattr(actual_avandra, "metrics", None) if actual_avandra is not None else None
+    return "|".join(
+        [
+            _identity_token(symbol, "UNKNOWN"),
+            _identity_token(side, "NONE"),
+            "BLUEPRINT",
+            _identity_token(zone.get("tf"), "M15"),
+            _identity_token(zone.get("kind"), "ENTRY"),
+            _identity_price(zone_bottom, tick_size=tick_size),
+            _identity_price(zone_top, tick_size=tick_size),
+            _identity_token(getattr(av_metrics, "h4_zone", None), "UNKNOWN"),
+            _identity_token(getattr(actual_avandra, "killzone", None), "NONE"),
+            _identity_token(getattr(mtf_bias, "entry_reason", None), "UNKNOWN"),
+            _identity_token(getattr(mtf_bias, "combined_bias", None), "UNKNOWN"),
+        ]
+    )
+
+
 def _resolve_signal_bar_close_entry(
     *,
     frames_by_tf: Dict[str, pd.DataFrame],
@@ -1645,6 +1702,17 @@ def generate_blueprint_signals(
         setattr(signal, "blueprint_killzone", str(actual_avandra.killzone))
     if actual_itee is not None:
         setattr(signal, "blueprint_bias", str(actual_itee.mtf_bias.combined_bias))
+    stable_rearm_key = _build_blueprint_rearm_key(
+        symbol=str(symbol),
+        side=side,
+        setup=setup,
+        actual_itee=actual_itee,
+        actual_avandra=actual_avandra,
+        tick_size=getattr(bundle.meta, "tick_size", None),
+    )
+    if stable_rearm_key:
+        setattr(signal, "rearm_key", stable_rearm_key)
+        setattr(signal, "setup_family_key", stable_rearm_key)
     emitted_signal_snapshot = _build_emitted_signal_snapshot(signal)
 
     emit_diag(

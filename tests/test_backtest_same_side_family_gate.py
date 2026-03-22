@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from backtest import run_backtest as rb
 
@@ -125,3 +126,18 @@ def test_open_trade_persists_setup_family_metadata():
     assert position["setup_family_key"] == "USDJPY|SELL|BLUEPRINT|4"
     assert position["setup_type"] == "BLUEPRINT"
     assert position["setup_level_bucket"] == 4
+
+
+def test_resolve_signal_setup_family_key_prefers_explicit_signal_key():
+    sig = SimpleNamespace(setup_family_key="USDJPY|BUY|BLUEPRINT|M15|OB_FVG|156.455000|156.455000|DISCOUNT|ASIA|D1_RANGE|CHOPPY_WAIT")
+    family = rb._resolve_signal_setup_family_key(
+        sig,
+        symbol="USDJPY",
+        side="BUY",
+        setup_type="BLUEPRINT",
+        entry_price=156.63,
+        atr_value=0.15,
+        bucket_atr_mult=0.25,
+    )
+
+    assert family == "USDJPY|BUY|BLUEPRINT|M15|OB_FVG|156.455000|156.455000|DISCOUNT|ASIA|D1_RANGE|CHOPPY_WAIT"

@@ -98,5 +98,7 @@
 | TASK-0191 | Isolate backtest audit summary output and rerun USDJPY calibration | done | high | [TASK-0165, TASK-0190] | task_manager/done/TASK-0191-isolate-backtest-audit-summary-output-2026-03-21_18-03-06.md |
 | TASK-0192 | Re-audit loss clusters on signal-bar-close USDJPY run | done | high | [TASK-0165, TASK-0185, TASK-0186, TASK-0191] | task_manager/done/TASK-0192-reaudit-loss-clusters-on-signal-bar-close-run-2026-03-21_19-02-21.md |
 | TASK-0193 | Audit blueprint re-arm and dedup keys on corrected burst | done | high | [TASK-0165, TASK-0191, TASK-0192] | task_manager/done/TASK-0193-audit-blueprint-rearm-and-dedup-keys-on-corrected-burst-2026-03-21_20-05-32.md |
+| TASK-0194 | Stabilize blueprint rearm identity for duplicate controls | done | critical | [TASK-0165, TASK-0193] | task_manager/done/TASK-0194-stabilize-blueprint-rearm-identity-2026-03-21_21-04-45.md |
+| TASK-0195 | Rerun USDJPY month after stable blueprint rearm key | done | high | [TASK-0165, TASK-0194] | task_manager/done/TASK-0195-rerun-usdjpy-month-after-stable-rearm-2026-03-21_22-02-56.md |
 
-Last Updated: 2026-03-21 20:10:35
+Last Updated: 2026-03-21 22:10:10
