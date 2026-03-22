@@ -108,5 +108,7 @@
 | TASK-0201 | Audit upstream structure of surviving USDJPY burst losses | done | high | [TASK-0197, TASK-0200] | task_manager/done/TASK-0201-audit-upstream-structure-of-surviving-usdjpy-bursts-2026-03-22_04-06-15.md |
 | TASK-0202 | Expose accepted ITEE regime context in burst audit | done | high | [TASK-0201] | task_manager/done/TASK-0202-expose-accepted-itee-regime-context-in-burst-audit-2026-03-22_05-05-56.md |
 | TASK-0203 | Block uncertain explicit D1-range contract | done | high | [TASK-0165, TASK-0202] | task_manager/done/TASK-0203-block-uncertain-explicit-d1-range-contract-2026-03-22_06-05-02.md |
+| TASK-0204 | Block explicit D1-range entries beyond Avandra zone | done | high | [TASK-0165, TASK-0203] | task_manager/done/TASK-0204-block-explicit-d1-range-entries-beyond-zone-2026-03-22_07-08-03.md |
+| TASK-0205 | Block explicit D1-range entries before Avandra zone | done | high | [TASK-0165, TASK-0204] | task_manager/done/TASK-0205-block-explicit-d1-range-entries-before-zone-2026-03-22_08-04-41.md |
 
-Last Updated: 2026-03-22 06:10:14
+Last Updated: 2026-03-22 08:10:15

@@ -870,6 +870,48 @@ def _avandra_h4_zone_matches_side(result: Optional[AvandraResult]) -> bool:
     return False
 
 
+def _entry_zone_trade_direction_position(*, setup: Any, side: str) -> str:
+    entry = _resolve_entry_from_setup(setup)
+    entry_num = _diag_float(entry)
+    if entry_num is None:
+        return ""
+    zone = _diag_dict(getattr(setup, "entry_zone", None))
+    if not zone:
+        return ""
+    zone_top = _diag_float(zone.get("top"))
+    zone_bottom = _diag_float(zone.get("bottom"))
+    if zone_top is None and zone_bottom is None:
+        return ""
+    if zone_top is None:
+        zone_top = zone_bottom
+    if zone_bottom is None:
+        zone_bottom = zone_top
+    if zone_bottom is not None and zone_top is not None and zone_bottom > zone_top:
+        zone_bottom, zone_top = zone_top, zone_bottom
+    side_up = str(side or "").strip().upper()
+    if side_up == "BUY":
+        if zone_bottom is not None and entry_num < float(zone_bottom):
+            return "BEFORE_ZONE"
+        if zone_top is not None and entry_num > float(zone_top):
+            return "BEYOND_ZONE"
+        return "IN_ZONE"
+    if side_up == "SELL":
+        if zone_top is not None and entry_num > float(zone_top):
+            return "BEFORE_ZONE"
+        if zone_bottom is not None and entry_num < float(zone_bottom):
+            return "BEYOND_ZONE"
+        return "IN_ZONE"
+    return ""
+
+
+def _entry_is_before_setup_zone_in_trade_direction(*, setup: Any, side: str) -> bool:
+    return _entry_zone_trade_direction_position(setup=setup, side=side) == "BEFORE_ZONE"
+
+
+def _entry_is_beyond_setup_zone_in_trade_direction(*, setup: Any, side: str) -> bool:
+    return _entry_zone_trade_direction_position(setup=setup, side=side) == "BEYOND_ZONE"
+
+
 def _can_accept_explicit_d1_range_contract(
     *,
     setup: Any,
@@ -895,7 +937,14 @@ def _can_accept_explicit_d1_range_contract(
         return False
     if str(getattr(actual_avandra.flags, "reason", "") or "").strip().upper() != "OK":
         return False
-    return _avandra_h4_zone_matches_side(actual_avandra)
+    if not _avandra_h4_zone_matches_side(actual_avandra):
+        return False
+    side = str(getattr(actual_avandra.execution, "side", "") or getattr(setup, "side", "") or "").strip().upper()
+    if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side):
+        return False
+    if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
+        return False
+    return True
 
 
 def _explicit_d1_range_reject_reason(
@@ -910,6 +959,19 @@ def _explicit_d1_range_reject_reason(
         and bool(getattr(getattr(result, "flags", None), "uncertain", False))
     ):
         return "D1_RANGE_UNCERTAIN_REGIME"
+    if (
+        result is not None
+        and actual_avandra is not None
+        and str(getattr(getattr(result, "mtf_bias", None), "entry_reason", "") or "").strip().upper() == "D1_RANGE"
+        and str(getattr(actual_avandra.execution, "status", "") or "").strip().upper() == "SET-READY"
+        and str(getattr(actual_avandra.flags, "reason", "") or "").strip().upper() == "OK"
+        and _avandra_h4_zone_matches_side(actual_avandra)
+    ):
+        side = str(getattr(actual_avandra.execution, "side", "") or getattr(setup, "side", "") or "").strip().upper()
+        if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side):
+            return "D1_RANGE_ENTRY_BEFORE_ZONE"
+        if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
+            return "D1_RANGE_ENTRY_BEYOND_ZONE"
     return "D1_RANGE"
 
 

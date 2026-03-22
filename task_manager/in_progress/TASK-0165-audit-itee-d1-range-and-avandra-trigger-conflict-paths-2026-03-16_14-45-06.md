@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 06:10:14
+- Updated At: 2026-03-22 08:10:15
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -660,3 +660,66 @@
 - `9` buy trades
 - `-136.66` net
 - The next safe slice should inspect why the surviving `BUY + D1_RANGE + Choppy_Wait + Weakening + ASIA + DISCOUNT` path on `2026-02-09` still re-arms into repeated stop-losses even after the uncertain branch is gone.
+
+## Latest Beyond-Zone Contract Finding
+- `TASK-0204` tightened the same explicit `D1_RANGE` path again, but only for entries whose effective market price had already crossed the active setup zone in trade direction.
+- The gate now surfaces that narrower contract failure explicitly as:
+- `D1_RANGE_ENTRY_BEYOND_ZONE`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "d1_range"`
+- `6 passed`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Fresh isolated month rerun:
+- `backtest/output/task0204_prewar_1m_20260322_070803`
+- Real-data impact versus `TASK-0203`:
+- trades: `13 -> 10`
+- blueprint accepted rows: `44 -> 29`
+- buy trades: `10 -> 7`
+- sell trades: `3 -> 3`
+- explicit `D1_RANGE_ENTRY_BEYOND_ZONE` rejects surfaced: `15`
+- net profit: `-216.67 -> -186.44`
+- max drawdown: `7.13% -> 5.70%`
+- profit factor worsened slightly: `0.011461 -> 0.009839`
+- win rate slipped: `23.08% -> 20.00%`
+- Focused `2026-02-09` buy-day audit now proves the targeted leak is closed:
+- accepted buy rows: `30 -> 20`
+- executed buy trades: `9 -> 6`
+- executed rows already beyond zone in trade direction: `5 -> 0`
+- surviving executed buys are all still `BEFORE_ZONE`
+- `TP1` hits remain `0 / 6`
+- This means the overshot-zone market-entry leak is no longer the active blocker.
+- The remaining blocker is narrower and more semantic:
+- the surviving `BUY + D1_RANGE + Choppy_Wait + Weakening + ASIA + DISCOUNT` path is still being scheduled before zone interaction, not after it
+- The next safe slice should inspect whether the surviving before-zone branch needs:
+- an explicit zone-touch / reclaim condition
+- or a tighter readiness contract before a market-style schedule is allowed
+
+## Latest Before-Zone Contract Finding
+- `TASK-0205` tightened the same explicit `D1_RANGE` path one step further by classifying the emitted entry relative to the active Avandra zone as `BEFORE_ZONE`, `IN_ZONE`, or `BEYOND_ZONE`.
+- The gate now rejects the remaining premature market-style branch explicitly as:
+- `D1_RANGE_ENTRY_BEFORE_ZONE`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "d1_range"`
+- `7 passed`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Fresh isolated month rerun:
+- `backtest/output/task0205_prewar_1m_20260322_080603`
+- Real-data impact versus `TASK-0204`:
+- trades: `10 -> 2`
+- blueprint accepted rows: `29 -> 2`
+- buy trades: `7 -> 1`
+- sell trades: `3 -> 1`
+- explicit `D1_RANGE_ENTRY_BEFORE_ZONE` rejects surfaced: `27`
+- net profit: `-186.44 -> -30.53`
+- max drawdown: `5.70% -> 0.99%`
+- profit factor degraded to `0.0` because no winners remain in the month
+- Direct `blueprint_candle_audit.csv` validation on `2026-02-09` confirms the targeted buy branch is fully closed:
+- accepted rows on the day: `0`
+- accepted buy rows: `0`
+- before-zone rejects on the day: `20`
+- This means the explicit `D1_RANGE` before-zone leak is no longer the active blocker.
+- The remaining surviving buy trade is on `2026-02-12`, but it is not from the explicit bypass:
+- `ITEE entry_ready = true`
+- `ITEE entry_reason = D1_RANGE_H4_H1_BEARISH`
+- Avandra status `CONDITIONAL`
+- The next safe slice should stay under `TASK-0165` and inspect that non-explicit entry-ready branch, especially why it can still schedule a before-zone buy while the explicit bypass is now hard-blocked.
