@@ -276,6 +276,18 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
                     "emitted_signal_setup_type": "BLUEPRINT",
                     "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
                     "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_blueprint_killzone": "ASIA",
+                    "emitted_signal_blueprint_bias": "Choppy_Wait",
+                    "itee_entry_reason": "D1_RANGE",
+                    "itee_combined_bias": "Choppy_Wait",
+                    "avandra_h4_zone": "PREMIUM",
+                    "avandra_killzone": "ASIA",
+                    "orchestrator_json": json.dumps(
+                        {
+                            "entry_zone": {"bottom": 153.546, "top": 153.546, "kind": "OB_FVG", "tf": "M15"},
+                            "reasons": ["SOFT_UNCERTAIN_REGIME"],
+                        }
+                    ),
                 },
                 {
                     "time": "2026-02-18T08:15:00+00:00",
@@ -289,6 +301,18 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
                     "emitted_signal_setup_type": "BLUEPRINT",
                     "emitted_signal_rearm_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
                     "emitted_signal_setup_family_key": "TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT",
+                    "emitted_signal_blueprint_killzone": "ASIA",
+                    "emitted_signal_blueprint_bias": "Choppy_Wait",
+                    "itee_entry_reason": "D1_RANGE",
+                    "itee_combined_bias": "Choppy_Wait",
+                    "avandra_h4_zone": "PREMIUM",
+                    "avandra_killzone": "ASIA",
+                    "orchestrator_json": json.dumps(
+                        {
+                            "entry_zone": {"bottom": 153.523, "top": 153.523, "kind": "OB_FVG", "tf": "M15"},
+                            "reasons": ["SOFT_UNCERTAIN_REGIME"],
+                        }
+                    ),
                 },
             ],
         )
@@ -366,6 +390,9 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
                 {"time": "2026-02-18T08:00:00+00:00", "open": "153.45", "high": "153.52", "low": "153.44", "close": "153.46"},
                 {"time": "2026-02-18T08:15:00+00:00", "open": "153.46", "high": "153.48", "low": "153.40", "close": "153.43"},
                 {"time": "2026-02-18T08:30:00+00:00", "open": "153.43", "high": "153.51", "low": "153.40", "close": "153.45"},
+                {"time": "2026-02-18T08:45:00+00:00", "open": "153.45", "high": "153.47", "low": "153.38", "close": "153.41"},
+                {"time": "2026-02-18T09:00:00+00:00", "open": "153.41", "high": "153.54", "low": "153.409", "close": "153.531"},
+                {"time": "2026-02-18T10:30:00+00:00", "open": "153.648", "high": "153.777", "low": "153.628", "close": "153.770"},
             ],
         )
 
@@ -390,7 +417,20 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
         assert "Executed trades with any stop-loss movement: `0 / 2`" in report
         assert "Distinct executed exit timestamps: `1 / 2`" in report
         assert "Dominant executed exit timestamp: `2026-02-18T10:30:00+00:00` (`2` trades)" in report
+        assert "## Executed Setup Structure" in report
+        assert "Shared blueprint killzone: `ASIA` `2 / 2`" in report
+        assert "Shared ITEE entry reason: `D1_RANGE` `2 / 2`" in report
+        assert "Shared blueprint bias: `Choppy_Wait` `2 / 2`" in report
+        assert "Shared H4 zone: `PREMIUM` `2 / 2`" in report
+        assert "Executed rows carrying `SOFT_UNCERTAIN_REGIME`: `2 / 2`" in report
+        assert "Executed emitted entries already outside their entry zone in trade direction: `2 / 2`" in report
+        assert "Raw path reaching TP1 before exit: `0 / 2`" in report
+        assert "## Common Exit Candle Context" in report
+        assert "Dominant exit candle on `M15`: `2026-02-18T10:30:00+00:00` O/H/L/C `153.648 / 153.777 / 153.628 / 153.770`" in report
+        assert "Executed SL band: `153.765 .. 153.769`" in report
+        assert "Dominant exit candle swept the full executed SL band: `yes`" in report
         assert "| 2026-02-18T08:00:00+00:00 | 31 | REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT |" in report
         assert "| 2026-02-18T08:15:00+00:00 | 32 | REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT |" in report
+        assert "| 2026-02-18T08:00:00+00:00 | 31 | M15 | OB_FVG | 153.546 | 153.546 | 153.460 | 153.769 | 153.057 | PREMIUM | ASIA | D1_RANGE | Choppy_Wait | yes | no |" in report
     finally:
         shutil.rmtree(root_tmp, ignore_errors=True)

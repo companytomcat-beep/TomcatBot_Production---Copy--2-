@@ -44,6 +44,14 @@ def _to_num(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce")
 
 
+def _to_float(value: object) -> float:
+    try:
+        num = float(value)
+    except Exception:
+        return float("nan")
+    return num if math.isfinite(num) else float("nan")
+
+
 def _canon_side(raw: object) -> str:
     text = str(raw or "").strip().upper()
     if text.startswith("B"):
@@ -166,7 +174,15 @@ def _load_candle_audit(run_dir: Path) -> pd.DataFrame:
             .astype(str)
             .replace({"nan": "", "NaN": "", "None": ""})
         )
-    for col in ("emitted_signal_entry", "emitted_signal_sl", "emitted_signal_rr"):
+    for col in (
+        "emitted_signal_entry",
+        "emitted_signal_sl",
+        "emitted_signal_rr",
+        "emitted_signal_setup_rr",
+        "emitted_signal_tp1",
+        "emitted_signal_risk_scale_factor",
+        "emitted_signal_confidence_score",
+    ):
         audit[f"{col}_num"] = _to_num(audit.get(col, pd.Series(dtype=object)))
     return audit
 
@@ -323,6 +339,67 @@ def _bool_from_count(value: object) -> bool:
     return math.isfinite(num) and num > 0
 
 
+def _top_counter_entry(values: list[str]) -> tuple[str, int]:
+    cleaned: list[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text.upper() != "NONE":
+            cleaned.append(text)
+    if not cleaned:
+        return "-", 0
+    return Counter(cleaned).most_common(1)[0]
+
+
+def _extract_entry_zone(row: pd.Series) -> Dict[str, Any]:
+    orchestrator_json = _safe_json_object(row.get("orchestrator_json"))
+    zone = orchestrator_json.get("entry_zone")
+    if isinstance(zone, dict) and zone:
+        return zone
+    avandra_json = _safe_json_object(row.get("avandra_json"))
+    zone = avandra_json.get("entry_zone")
+    return zone if isinstance(zone, dict) else {}
+
+
+def _directional_entry_outside_zone(entry: object, bottom: object, top: object, side: str) -> bool:
+    entry_num = _to_float(entry)
+    bottom_num = _to_float(bottom)
+    top_num = _to_float(top)
+    if not all(math.isfinite(value) for value in (entry_num, bottom_num, top_num)):
+        return False
+    if bottom_num > top_num:
+        bottom_num, top_num = top_num, bottom_num
+    side_key = _canon_side(side)
+    if side_key == "BUY":
+        return entry_num > top_num
+    if side_key == "SELL":
+        return entry_num < bottom_num
+    return False
+
+
+def _trade_path_reached_tp(
+    raw: pd.DataFrame,
+    *,
+    start_time: pd.Timestamp,
+    end_time: pd.Timestamp,
+    side: str,
+    tp_price: object,
+) -> bool:
+    if raw.empty or pd.isna(start_time) or pd.isna(end_time):
+        return False
+    tp_num = _to_float(tp_price)
+    if not math.isfinite(tp_num):
+        return False
+    window = raw[(raw["time_ts"] >= start_time) & (raw["time_ts"] <= end_time)]
+    if window.empty:
+        return False
+    side_key = _canon_side(side)
+    if side_key == "BUY":
+        return bool(window["high_num"].max() >= tp_num)
+    if side_key == "SELL":
+        return bool(window["low_num"].min() <= tp_num)
+    return False
+
+
 def build_report(
     run_dir: Path,
     *,
@@ -384,6 +461,32 @@ def build_report(
         entry = row.get("emitted_signal_entry_num")
         raw_bar = raw_indexed.loc[signal_time] if not raw.empty and signal_time in raw_indexed.index else None
         atr14 = raw_bar.get("atr14_num") if isinstance(raw_bar, pd.Series) else None
+        entry_zone = _extract_entry_zone(row)
+        entry_zone_bottom = _to_float(entry_zone.get("bottom"))
+        entry_zone_top = _to_float(entry_zone.get("top"))
+        if math.isfinite(entry_zone_bottom) and math.isfinite(entry_zone_top) and entry_zone_bottom > entry_zone_top:
+            entry_zone_bottom, entry_zone_top = entry_zone_top, entry_zone_bottom
+        entry_zone_kind = str(entry_zone.get("kind") or "").strip()
+        entry_zone_tf = str(entry_zone.get("tf") or "").strip()
+        blueprint_killzone = (
+            str(row.get("emitted_signal_blueprint_killzone") or row.get("avandra_killzone") or "").strip()
+        )
+        blueprint_bias = (
+            str(row.get("emitted_signal_blueprint_bias") or row.get("itee_combined_bias") or "").strip()
+        )
+        itee_entry_reason = str(row.get("itee_entry_reason") or "").strip()
+        h4_zone = str(row.get("avandra_h4_zone") or "").strip()
+        orchestrator_json = _safe_json_object(row.get("orchestrator_json"))
+        orchestrator_reasons = orchestrator_json.get("reasons")
+        soft_uncertain = False
+        if isinstance(orchestrator_reasons, list):
+            soft_uncertain = "SOFT_UNCERTAIN_REGIME" in {str(item or "").strip() for item in orchestrator_reasons}
+        entry_outside_zone_directional = _directional_entry_outside_zone(
+            entry,
+            entry_zone_bottom,
+            entry_zone_top,
+            side,
+        )
         family_bucket, family_bucket_size = _family_bucket(entry, atr14, bucket_mult=0.25)
         fallback_family_key = (
             f"{str(symbol).upper()}|{side}|{setup_type}|{family_bucket}"
@@ -448,13 +551,23 @@ def build_report(
             tm_close_events = (
                 int(ticket_events["event_type"].str.startswith("TIME_MGMT_CLOSE").sum()) if not ticket_events.empty else 0
             )
+            entry_time_ts = trade.get("entry_time_ts")
+            exit_time_ts = trade.get("exit_time_ts")
+            initial_tp = trade.get("initial_tp_num")
             executed_rows.append(
                 {
                     "signal_time": _fmt_ts(signal_time),
+                    "signal_time_ts": signal_time,
                     "ticket": trade_ticket,
                     "effective_dedup_key": effective_dedup_key,
                     "entry_time": _fmt_ts(trade.get("entry_time_ts")),
+                    "entry_time_ts": entry_time_ts,
                     "exit_time": _fmt_ts(trade.get("exit_time_ts")),
+                    "exit_time_ts": exit_time_ts,
+                    "entry_price": trade.get("entry_price_num"),
+                    "initial_sl": trade.get("initial_sl_num"),
+                    "initial_tp": initial_tp,
+                    "emitted_entry": entry,
                     "setup_rr": row.get("emitted_signal_rr_num"),
                     "realized_rr": trade.get("rr_realized_num"),
                     "initial_risk_price": initial_risk_price,
@@ -469,6 +582,25 @@ def build_report(
                     or _bool_from_count(trade.get("be_updates_count_num"))
                     or _bool_from_count(trade.get("sltp_modifications_num"))
                     or bool(str(trade.get("last_sl_update_reason") or "").strip()),
+                    "blueprint_killzone": blueprint_killzone,
+                    "blueprint_bias": blueprint_bias,
+                    "itee_entry_reason": itee_entry_reason,
+                    "h4_zone": h4_zone,
+                    "entry_zone_tf": entry_zone_tf,
+                    "entry_zone_kind": entry_zone_kind,
+                    "entry_zone_bottom": entry_zone_bottom,
+                    "entry_zone_top": entry_zone_top,
+                    "entry_outside_zone_directional": entry_outside_zone_directional,
+                    "soft_uncertain_regime": soft_uncertain,
+                    "risk_scale_factor": row.get("emitted_signal_risk_scale_factor_num"),
+                    "confidence_score": row.get("emitted_signal_confidence_score_num"),
+                    "tp1_reached_before_exit": _trade_path_reached_tp(
+                        raw,
+                        start_time=entry_time_ts,
+                        end_time=exit_time_ts,
+                        side=side,
+                        tp_price=initial_tp,
+                    ),
                 }
             )
 
@@ -517,6 +649,52 @@ def build_report(
     median_realized_rr = pd.Series([row["realized_rr"] for row in executed_rows], dtype=float).dropna().median()
     median_mfe_r = pd.Series([row["mfe_r"] for row in executed_rows], dtype=float).dropna().median()
     median_mae_r = pd.Series([row["mae_r"] for row in executed_rows], dtype=float).dropna().median()
+    top_killzone, top_killzone_count = _top_counter_entry([row["blueprint_killzone"] for row in executed_rows])
+    top_itee_reason, top_itee_reason_count = _top_counter_entry([row["itee_entry_reason"] for row in executed_rows])
+    top_bias, top_bias_count = _top_counter_entry([row["blueprint_bias"] for row in executed_rows])
+    top_h4_zone, top_h4_zone_count = _top_counter_entry([row["h4_zone"] for row in executed_rows])
+    soft_uncertain_total = sum(1 for row in executed_rows if row["soft_uncertain_regime"])
+    entry_outside_zone_total = sum(1 for row in executed_rows if row["entry_outside_zone_directional"])
+    tp1_reached_total = sum(1 for row in executed_rows if row["tp1_reached_before_exit"])
+    zone_bottoms = pd.Series([row["entry_zone_bottom"] for row in executed_rows], dtype=float).dropna()
+    zone_tops = pd.Series([row["entry_zone_top"] for row in executed_rows], dtype=float).dropna()
+    emitted_entries = pd.Series([row["emitted_entry"] for row in executed_rows], dtype=float).dropna()
+    sl_prices = pd.Series([row["initial_sl"] for row in executed_rows], dtype=float).dropna()
+    dominant_exit_ts = pd.to_datetime(dominant_exit_time, utc=True, errors="coerce")
+    dominant_exit_bar_obj = raw_indexed.loc[dominant_exit_ts] if not raw.empty and dominant_exit_ts in raw_indexed.index else None
+    dominant_exit_bar: Optional[pd.Series]
+    if isinstance(dominant_exit_bar_obj, pd.DataFrame):
+        dominant_exit_bar = dominant_exit_bar_obj.iloc[0] if not dominant_exit_bar_obj.empty else None
+    elif isinstance(dominant_exit_bar_obj, pd.Series):
+        dominant_exit_bar = dominant_exit_bar_obj
+    else:
+        dominant_exit_bar = None
+    full_sl_band_swept = False
+    if dominant_exit_bar is not None and not sl_prices.empty:
+        exit_low = _to_float(dominant_exit_bar.get("low_num"))
+        exit_high = _to_float(dominant_exit_bar.get("high_num"))
+        if math.isfinite(exit_low) and math.isfinite(exit_high):
+            sl_min = float(sl_prices.min())
+            sl_max = float(sl_prices.max())
+            full_sl_band_swept = exit_low <= sl_min <= exit_high and exit_low <= sl_max <= exit_high
+    path_high = float("nan")
+    path_high_time = "-"
+    path_low = float("nan")
+    path_low_time = "-"
+    if executed_rows and not raw.empty and not pd.isna(dominant_exit_ts):
+        first_entry_ts = min(
+            row["entry_time_ts"] for row in executed_rows if not pd.isna(row["entry_time_ts"])
+        )
+        price_window = raw[(raw["time_ts"] >= first_entry_ts) & (raw["time_ts"] <= dominant_exit_ts)].copy()
+        if not price_window.empty:
+            high_idx = price_window["high_num"].idxmax()
+            low_idx = price_window["low_num"].idxmin()
+            high_row = price_window.loc[high_idx]
+            low_row = price_window.loc[low_idx]
+            path_high = _to_float(high_row.get("high_num"))
+            path_high_time = _fmt_ts(high_row.get("time_ts"))
+            path_low = _to_float(low_row.get("low_num"))
+            path_low_time = _fmt_ts(low_row.get("time_ts"))
 
     lines = ["# Blueprint Rearm Audit", "", "## Coverage", ""]
     lines.append(f"- Run directory: `{run_dir}`")
@@ -593,6 +771,72 @@ def build_report(
             )
     else:
         lines.append("- No executed trades were linked to accepted rows in this window.")
+    lines.append("")
+
+    lines.append("## Executed Setup Structure")
+    lines.append("")
+    if executed_rows:
+        lines.append(f"- Shared blueprint killzone: `{top_killzone}` `{top_killzone_count} / {executed_total}`")
+        lines.append(f"- Shared ITEE entry reason: `{top_itee_reason}` `{top_itee_reason_count} / {executed_total}`")
+        lines.append(f"- Shared blueprint bias: `{top_bias}` `{top_bias_count} / {executed_total}`")
+        lines.append(f"- Shared H4 zone: `{top_h4_zone}` `{top_h4_zone_count} / {executed_total}`")
+        lines.append(f"- Executed rows carrying `SOFT_UNCERTAIN_REGIME`: `{soft_uncertain_total} / {executed_total}`")
+        lines.append(
+            f"- Executed emitted entries already outside their entry zone in trade direction: `{entry_outside_zone_total} / {executed_total}`"
+        )
+        lines.append(f"- Raw path reaching TP1 before exit: `{tp1_reached_total} / {executed_total}`")
+        if not zone_bottoms.empty and not zone_tops.empty:
+            lines.append(
+                f"- Executed entry-zone price span: `{_fmt_num(zone_bottoms.min())} .. {_fmt_num(zone_tops.max())}`"
+            )
+        if not emitted_entries.empty:
+            lines.append(
+                f"- Executed emitted-entry span: `{_fmt_num(emitted_entries.min())} .. {_fmt_num(emitted_entries.max())}`"
+            )
+        if not sl_prices.empty:
+            lines.append(f"- Executed initial-SL span: `{_fmt_num(sl_prices.min())} .. {_fmt_num(sl_prices.max())}`")
+        lines.append("")
+        lines.append("| Signal time | Ticket | Zone TF | Zone kind | Zone bottom | Zone top | Emitted entry | Initial SL | Initial TP | H4 zone | Killzone | ITEE reason | Bias | Soft uncertain | TP1 hit |")
+        lines.append("|---|---|---|---|---:|---:|---:|---:|---:|---|---|---|---|---|---|")
+        for row in executed_rows:
+            lines.append(
+                "| {signal_time} | {ticket} | {zone_tf} | {zone_kind} | {zone_bottom} | {zone_top} | {emitted_entry} | {initial_sl} | {initial_tp} | {h4_zone} | {killzone} | {itee_reason} | {bias} | {soft_uncertain} | {tp_hit} |".format(
+                    signal_time=row["signal_time"],
+                    ticket=row["ticket"] or "-",
+                    zone_tf=row["entry_zone_tf"] or "-",
+                    zone_kind=row["entry_zone_kind"] or "-",
+                    zone_bottom=_fmt_num(row["entry_zone_bottom"]),
+                    zone_top=_fmt_num(row["entry_zone_top"]),
+                    emitted_entry=_fmt_num(row["emitted_entry"]),
+                    initial_sl=_fmt_num(row["initial_sl"]),
+                    initial_tp=_fmt_num(row["initial_tp"]),
+                    h4_zone=row["h4_zone"] or "-",
+                    killzone=row["blueprint_killzone"] or "-",
+                    itee_reason=row["itee_entry_reason"] or "-",
+                    bias=row["blueprint_bias"] or "-",
+                    soft_uncertain="yes" if row["soft_uncertain_regime"] else "no",
+                    tp_hit="yes" if row["tp1_reached_before_exit"] else "no",
+                )
+            )
+    else:
+        lines.append("- No executed setup structure is available because the window did not produce linked trades.")
+    lines.append("")
+
+    lines.append("## Common Exit Candle Context")
+    lines.append("")
+    if dominant_exit_bar is not None:
+        lines.append(
+            f"- Dominant exit candle on `{str(timeframe).upper()}`: `{dominant_exit_time}` O/H/L/C `{_fmt_num(dominant_exit_bar.get('open_num'))} / {_fmt_num(dominant_exit_bar.get('high_num'))} / {_fmt_num(dominant_exit_bar.get('low_num'))} / {_fmt_num(dominant_exit_bar.get('close_num'))}`"
+        )
+        if not sl_prices.empty:
+            lines.append(f"- Executed SL band: `{_fmt_num(sl_prices.min())} .. {_fmt_num(sl_prices.max())}`")
+            lines.append(f"- Dominant exit candle swept the full executed SL band: `{'yes' if full_sl_band_swept else 'no'}`")
+        if math.isfinite(path_high):
+            lines.append(f"- Raw path highest high before the dominant exit: `{_fmt_num(path_high)}` at `{path_high_time}`")
+        if math.isfinite(path_low):
+            lines.append(f"- Raw path lowest low before the dominant exit: `{_fmt_num(path_low)}` at `{path_low_time}`")
+    else:
+        lines.append("- Raw exit-candle context could not be reconstructed from the requested timeframe data.")
     lines.append("")
 
     lines.append("## Interpretation")

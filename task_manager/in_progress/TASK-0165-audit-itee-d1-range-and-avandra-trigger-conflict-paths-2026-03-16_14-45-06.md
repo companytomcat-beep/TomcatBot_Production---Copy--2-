@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 02:03:56
+- Updated At: 2026-03-22 04:09:40
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -590,3 +590,23 @@
 - same `D1_RANGE` entry reason
 - same `Choppy_Wait` blueprint bias
 - plus the zone bounds and price-path context around the common exit timestamps
+
+## Latest Upstream-Structure Finding
+- `TASK-0201` extended `tools/blueprint_rearm_audit.py` with executed-row setup-context and dominant exit-candle reporting.
+- The focused reports on `backtest/output/task0197_prewar_1m_20260322_000239` now prove that both surviving executed bursts still share the same upstream acceptance contract:
+- `ASIA` killzone
+- `D1_RANGE` entry reason
+- `Choppy_Wait` blueprint bias
+- zone-bounded `OB_FVG` entries on `M15`
+- Both windows still show no follow-through to `TP1` before the shared stop-out candle:
+- sell burst `2026-02-18`: `0 / 5`
+- buy burst `2026-02-09`: `0 / 2`
+- Both windows also end with one dominant `M15` stop-out candle that sweeps the full executed stop band:
+- sell: `2026-02-18T10:30:00+00:00`, `SL band 153.765 .. 153.769`
+- buy: `2026-02-09T15:00:00+00:00`, `SL band 156.174 .. 156.175`
+- The strongest remaining asymmetry is now sell-side only:
+- sell burst rows carrying `SOFT_UNCERTAIN_REGIME`: `5 / 5`
+- buy burst rows carrying `SOFT_UNCERTAIN_REGIME`: `0 / 2`
+- This shifts the next safe slice toward upstream semantic quality, especially:
+- whether `D1_RANGE + Choppy_Wait + ASIA + SOFT_UNCERTAIN_REGIME` should still stay executable on the surviving sell path
+- and whether the shared `D1_RANGE + Choppy_Wait` contract needs a sharper distinction between low-follow-through trap confirmations and valid continuation entries
