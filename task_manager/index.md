@@ -95,5 +95,6 @@
 | TASK-0188 | Audit signal-to-fill geometry on USDJPY burst lead buy | done | high | [TASK-0165, TASK-0187] | task_manager/done/TASK-0188-audit-signal-to-fill-geometry-on-usdjpy-burst-2026-03-21_15-04-16.md |
 | TASK-0189 | Quantify blueprint entry-fill contract mismatch | done | high | [TASK-0165, TASK-0188] | task_manager/done/TASK-0189-quantify-blueprint-entry-fill-contract-mismatch-2026-03-21_16-04-01.md |
 | TASK-0190 | Add explicit blueprint entry-anchor mode | done | high | [TASK-0165, TASK-0189] | task_manager/done/TASK-0190-blueprint-entry-anchor-mode-2026-03-21_17-05-50.md |
+| TASK-0191 | Isolate backtest audit summary output and rerun USDJPY calibration | done | high | [TASK-0165, TASK-0190] | task_manager/done/TASK-0191-isolate-backtest-audit-summary-output-2026-03-21_18-03-06.md |
 
-Last Updated: 2026-03-21 17:09:08
+Last Updated: 2026-03-21 18:09:08

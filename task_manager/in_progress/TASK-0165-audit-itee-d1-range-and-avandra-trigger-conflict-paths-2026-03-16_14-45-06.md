@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-21 14:08:12
+- Updated At: 2026-03-21 18:09:08
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -328,3 +328,31 @@
 - signal/fill mismatch frequency
 - trade throughput
 - PF and drawdown
+
+## Latest Signal-Bar-Close Validation Finding
+- `TASK-0191` isolated `trade_execution_audit_summary.md` to each run directory, so month reruns no longer overwrite the dirty shared `docs/trade_execution_audit_summary.md`.
+- The rerun also exposed and fixed one real runtime bug in the new anchor path:
+- `core/strategy_blueprint/runtime_bridge.py` used `math.isfinite` without importing `math`
+- Targeted validation passed after the fix:
+- `python -m pytest -p no:cacheprovider -q tests/test_backtest_trade_execution_summary.py`
+- `python -m pytest -p no:cacheprovider -q tests/test_strategy_blueprint_runtime_bridge.py -k "entry_anchor or executable_signal or candle_audit"`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py backtest/run_backtest.py tests/test_backtest_trade_execution_summary.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Isolated rerun:
+- `backtest/output/task0191_prewar_1m_20260321_181114/backtest_report.json`
+- Fresh mismatch report:
+- `backtest/output/task0191_prewar_1m_20260321_181114/signal_fill_contract_summary.md`
+- Result versus the isolated baseline from `TASK-0183`:
+- trades: `62 -> 69`
+- profit factor: `0.002046075704803714 -> 0.011634349030477805`
+- net profit: `-1044.49 -> -1064.34`
+- max drawdown: `31.27% -> 32.02%`
+- win rate: `8.06% -> 13.04%`
+- RR quality blocks: `11 -> 0`
+- fill differed from emitted entry: `62 / 62 -> 61 / 69`
+- emitted entry outside signal bar: `48 / 62 -> 0 / 69`
+- emitted entry outside execution bar: `47 / 62 -> 6 / 69`
+- emitted entry outside both bars: `39 / 62 -> 0 / 69`
+- reward distance preserved after fill: `20 / 62 -> 69 / 69`
+- This means the signal-to-fill geometry mismatch is no longer the dominant unresolved blocker.
+- The market-ready anchor contract materially cleaned execution geometry, but strategy quality is still far below acceptable and drawdown worsened slightly.
+- The next best slice is to audit the remaining loss clusters and time-management behavior on the corrected `signal_bar_close` run instead of continuing to chase fill-contract mismatches.

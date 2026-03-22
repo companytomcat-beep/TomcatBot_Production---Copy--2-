@@ -1632,6 +1632,10 @@ def _write_progress_payload(progress_file: str, payload: Dict[str, Any]) -> None
         return
 
 
+def _trade_execution_audit_summary_path(*, run_dir: str) -> str:
+    return os.path.join(run_dir, "trade_execution_audit_summary.md")
+
+
 def _build_trade_execution_audit_summary_md(
     *,
     run_id: str,
@@ -4503,7 +4507,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         oos_summary_path = os.path.join(run_dir, "out_of_sample_summary.json")
         walk_forward_path = os.path.join(run_dir, "walk_forward_folds.csv")
         pending_path = os.path.join(run_dir, "pending_orders_remaining.json")
-        audit_summary_path = os.path.join(base_dir, "docs", "trade_execution_audit_summary.md")
+        audit_summary_path = _trade_execution_audit_summary_path(run_dir=run_dir)
 
         trades_df.to_csv(trades_path, index=False)
         equity_df.to_csv(equity_path, index=False)
