@@ -282,9 +282,18 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
                     "itee_combined_bias": "Choppy_Wait",
                     "avandra_h4_zone": "PREMIUM",
                     "avandra_killzone": "ASIA",
+                    "itee_json": json.dumps(
+                        {
+                            "tes": 54.963868652114584,
+                            "phase": "Near Exhaustion",
+                            "labels": {"D1": "RANGE", "H4": "RANGE", "H1": "UP"},
+                            "uncertain_regime": True,
+                        }
+                    ),
                     "orchestrator_json": json.dumps(
                         {
                             "entry_zone": {"bottom": 153.546, "top": 153.546, "kind": "OB_FVG", "tf": "M15"},
+                            "size_factor": 0.5,
                             "reasons": ["SOFT_UNCERTAIN_REGIME"],
                         }
                     ),
@@ -307,9 +316,18 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
                     "itee_combined_bias": "Choppy_Wait",
                     "avandra_h4_zone": "PREMIUM",
                     "avandra_killzone": "ASIA",
+                    "itee_json": json.dumps(
+                        {
+                            "tes": 51.25970820296448,
+                            "phase": "Near Exhaustion",
+                            "labels": {"D1": "RANGE", "H4": "RANGE", "H1": "UP"},
+                            "uncertain_regime": True,
+                        }
+                    ),
                     "orchestrator_json": json.dumps(
                         {
                             "entry_zone": {"bottom": 153.523, "top": 153.523, "kind": "OB_FVG", "tf": "M15"},
+                            "size_factor": 0.5,
                             "reasons": ["SOFT_UNCERTAIN_REGIME"],
                         }
                     ),
@@ -417,6 +435,14 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
         assert "Executed trades with any stop-loss movement: `0 / 2`" in report
         assert "Distinct executed exit timestamps: `1 / 2`" in report
         assert "Dominant executed exit timestamp: `2026-02-18T10:30:00+00:00` (`2` trades)" in report
+        assert "## Accepted ITEE Regime Context" in report
+        assert "Dominant ITEE phase on accepted rows: `Near Exhaustion` `2 / 2`" in report
+        assert "Accepted rows carrying ITEE uncertain regime: `2 / 2`" in report
+        assert "Accepted rows carrying `SOFT_UNCERTAIN_REGIME`: `2 / 2`" in report
+        assert "Accepted rows sharing ITEE label signature: `RANGE / RANGE / UP` `2 / 2`" in report
+        assert "Accepted ITEE TES span: `51.260 .. 54.964`" in report
+        assert "Accepted orchestrator size-factor span: `0.500 .. 0.500`" in report
+        assert "Dominant accepted reason signature: `SOFT_UNCERTAIN_REGIME` `2 / 2`" in report
         assert "## Executed Setup Structure" in report
         assert "Shared blueprint killzone: `ASIA` `2 / 2`" in report
         assert "Shared ITEE entry reason: `D1_RANGE` `2 / 2`" in report
@@ -429,6 +455,8 @@ def test_blueprint_rearm_audit_reports_executed_trade_outcomes() -> None:
         assert "Dominant exit candle on `M15`: `2026-02-18T10:30:00+00:00` O/H/L/C `153.648 / 153.777 / 153.628 / 153.770`" in report
         assert "Executed SL band: `153.765 .. 153.769`" in report
         assert "Dominant exit candle swept the full executed SL band: `yes`" in report
+        assert "| 2026-02-18T08:00:00+00:00 | 54.964 | Near Exhaustion | RANGE | RANGE | UP | yes | 0.500 | SOFT_UNCERTAIN_REGIME |" in report
+        assert "| 2026-02-18T08:15:00+00:00 | 51.260 | Near Exhaustion | RANGE | RANGE | UP | yes | 0.500 | SOFT_UNCERTAIN_REGIME |" in report
         assert "| 2026-02-18T08:00:00+00:00 | 31 | REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.546000|153.546000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT |" in report
         assert "| 2026-02-18T08:15:00+00:00 | 32 | REARM|TEST|SELL|BLUEPRINT|M15|OB_FVG|153.523000|153.523000|PREMIUM|ASIA|D1_RANGE|CHOPPY_WAIT |" in report
         assert "| 2026-02-18T08:00:00+00:00 | 31 | M15 | OB_FVG | 153.546 | 153.546 | 153.460 | 153.769 | 153.057 | PREMIUM | ASIA | D1_RANGE | Choppy_Wait | yes | no |" in report

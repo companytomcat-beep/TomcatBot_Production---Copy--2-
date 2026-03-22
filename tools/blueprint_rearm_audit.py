@@ -350,6 +350,13 @@ def _top_counter_entry(values: list[str]) -> tuple[str, int]:
     return Counter(cleaned).most_common(1)[0]
 
 
+def _itee_label_signature(d1: object, h4: object, h1: object) -> str:
+    parts = [str(d1 or "").strip(), str(h4 or "").strip(), str(h1 or "").strip()]
+    if not any(parts):
+        return "-"
+    return " / ".join(part or "-" for part in parts)
+
+
 def _extract_entry_zone(row: pd.Series) -> Dict[str, Any]:
     orchestrator_json = _safe_json_object(row.get("orchestrator_json"))
     zone = orchestrator_json.get("entry_zone")
@@ -449,6 +456,7 @@ def build_report(
     explicit_family_total = 0
     linked_block_total = 0
     linked_block_reasons: Counter[str] = Counter()
+    accepted_itee_rows: list[Dict[str, Any]] = []
     executed_rows: list[Dict[str, Any]] = []
 
     for _, row in subset.iterrows():
@@ -476,11 +484,40 @@ def build_report(
         )
         itee_entry_reason = str(row.get("itee_entry_reason") or "").strip()
         h4_zone = str(row.get("avandra_h4_zone") or "").strip()
+        itee_json = _safe_json_object(row.get("itee_json"))
+        itee_labels = itee_json.get("labels")
+        if not isinstance(itee_labels, dict):
+            itee_labels = {}
+        itee_d1 = str(itee_labels.get("D1") or "").strip()
+        itee_h4 = str(itee_labels.get("H4") or "").strip()
+        itee_h1 = str(itee_labels.get("H1") or "").strip()
+        itee_phase = str(itee_json.get("phase") or "").strip()
+        itee_tes = _to_float(itee_json.get("tes"))
+        itee_uncertain_regime = bool(itee_json.get("uncertain_regime"))
         orchestrator_json = _safe_json_object(row.get("orchestrator_json"))
         orchestrator_reasons = orchestrator_json.get("reasons")
+        orchestrator_size_factor = _to_float(orchestrator_json.get("size_factor"))
         soft_uncertain = False
+        reason_tokens: list[str] = []
         if isinstance(orchestrator_reasons, list):
-            soft_uncertain = "SOFT_UNCERTAIN_REGIME" in {str(item or "").strip() for item in orchestrator_reasons}
+            reason_tokens = [str(item or "").strip() for item in orchestrator_reasons if str(item or "").strip()]
+            soft_uncertain = "SOFT_UNCERTAIN_REGIME" in set(reason_tokens)
+        accepted_itee_rows.append(
+            {
+                "signal_time": _fmt_ts(signal_time),
+                "signal_time_ts": signal_time,
+                "tes": itee_tes,
+                "phase": itee_phase,
+                "label_d1": itee_d1,
+                "label_h4": itee_h4,
+                "label_h1": itee_h1,
+                "label_signature": _itee_label_signature(itee_d1, itee_h4, itee_h1),
+                "uncertain_regime": itee_uncertain_regime,
+                "orchestrator_size_factor": orchestrator_size_factor,
+                "reason_signature": " + ".join(reason_tokens) if reason_tokens else "NONE",
+                "soft_uncertain_regime": soft_uncertain,
+            }
+        )
         entry_outside_zone_directional = _directional_entry_outside_zone(
             entry,
             entry_zone_bottom,
@@ -649,6 +686,19 @@ def build_report(
     median_realized_rr = pd.Series([row["realized_rr"] for row in executed_rows], dtype=float).dropna().median()
     median_mfe_r = pd.Series([row["mfe_r"] for row in executed_rows], dtype=float).dropna().median()
     median_mae_r = pd.Series([row["mae_r"] for row in executed_rows], dtype=float).dropna().median()
+    top_itee_phase, top_itee_phase_count = _top_counter_entry([row["phase"] for row in accepted_itee_rows])
+    top_itee_label_signature, top_itee_label_signature_count = _top_counter_entry(
+        [row["label_signature"] for row in accepted_itee_rows]
+    )
+    top_reason_signature, top_reason_signature_count = _top_counter_entry(
+        [row["reason_signature"] for row in accepted_itee_rows]
+    )
+    accepted_uncertain_total = sum(1 for row in accepted_itee_rows if row["uncertain_regime"])
+    accepted_soft_uncertain_total = sum(1 for row in accepted_itee_rows if row["soft_uncertain_regime"])
+    accepted_tes = pd.Series([row["tes"] for row in accepted_itee_rows], dtype=float).dropna()
+    accepted_size_factors = pd.Series(
+        [row["orchestrator_size_factor"] for row in accepted_itee_rows], dtype=float
+    ).dropna()
     top_killzone, top_killzone_count = _top_counter_entry([row["blueprint_killzone"] for row in executed_rows])
     top_itee_reason, top_itee_reason_count = _top_counter_entry([row["itee_entry_reason"] for row in executed_rows])
     top_bias, top_bias_count = _top_counter_entry([row["blueprint_bias"] for row in executed_rows])
@@ -771,6 +821,48 @@ def build_report(
             )
     else:
         lines.append("- No executed trades were linked to accepted rows in this window.")
+    lines.append("")
+
+    lines.append("## Accepted ITEE Regime Context")
+    lines.append("")
+    lines.append(f"- Dominant ITEE phase on accepted rows: `{top_itee_phase}` `{top_itee_phase_count} / {accepted_total}`")
+    lines.append(
+        f"- Accepted rows carrying ITEE uncertain regime: `{accepted_uncertain_total} / {accepted_total}`"
+    )
+    lines.append(
+        f"- Accepted rows carrying `SOFT_UNCERTAIN_REGIME`: `{accepted_soft_uncertain_total} / {accepted_total}`"
+    )
+    lines.append(
+        f"- Accepted rows sharing ITEE label signature: `{top_itee_label_signature}` `{top_itee_label_signature_count} / {accepted_total}`"
+    )
+    if not accepted_tes.empty:
+        lines.append(
+            f"- Accepted ITEE TES span: `{_fmt_num(accepted_tes.min())} .. {_fmt_num(accepted_tes.max())}`"
+        )
+    if not accepted_size_factors.empty:
+        lines.append(
+            f"- Accepted orchestrator size-factor span: `{_fmt_num(accepted_size_factors.min())} .. {_fmt_num(accepted_size_factors.max())}`"
+        )
+    lines.append(
+        f"- Dominant accepted reason signature: `{top_reason_signature}` `{top_reason_signature_count} / {accepted_total}`"
+    )
+    lines.append("")
+    lines.append("| Signal time | TES | Phase | D1 | H4 | H1 | Uncertain | Size factor | Reasons |")
+    lines.append("|---|---:|---|---|---|---|---|---:|---|")
+    for row in accepted_itee_rows:
+        lines.append(
+            "| {signal_time} | {tes} | {phase} | {d1} | {h4} | {h1} | {uncertain} | {size_factor} | {reasons} |".format(
+                signal_time=row["signal_time"],
+                tes=_fmt_num(row["tes"], 3),
+                phase=row["phase"] or "-",
+                d1=row["label_d1"] or "-",
+                h4=row["label_h4"] or "-",
+                h1=row["label_h1"] or "-",
+                uncertain="yes" if row["uncertain_regime"] else "no",
+                size_factor=_fmt_num(row["orchestrator_size_factor"], 3),
+                reasons=row["reason_signature"] or "-",
+            )
+        )
     lines.append("")
 
     lines.append("## Executed Setup Structure")

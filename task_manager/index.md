@@ -106,5 +106,6 @@
 | TASK-0199 | Classify surviving buy-burst accepted rows with direct downstream links | done | high | [TASK-0165, TASK-0198] | task_manager/done/TASK-0199-classify-buy-burst-downstream-blocks-2026-03-22_02-02-46.md |
 | TASK-0200 | Audit executed burst loss mechanics for surviving USDJPY keys | done | high | [TASK-0195, TASK-0199] | task_manager/done/TASK-0200-audit-executed-burst-loss-mechanics-2026-03-22_03-03-30.md |
 | TASK-0201 | Audit upstream structure of surviving USDJPY burst losses | done | high | [TASK-0197, TASK-0200] | task_manager/done/TASK-0201-audit-upstream-structure-of-surviving-usdjpy-bursts-2026-03-22_04-06-15.md |
+| TASK-0202 | Expose accepted ITEE regime context in burst audit | done | high | [TASK-0201] | task_manager/done/TASK-0202-expose-accepted-itee-regime-context-in-burst-audit-2026-03-22_05-05-56.md |
 
-Last Updated: 2026-03-22 04:09:40
+Last Updated: 2026-03-22 05:08:28

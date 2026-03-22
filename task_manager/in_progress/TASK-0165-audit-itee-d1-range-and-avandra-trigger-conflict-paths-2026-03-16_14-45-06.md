@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 04:09:40
+- Updated At: 2026-03-22 05:08:28
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -610,3 +610,23 @@
 - This shifts the next safe slice toward upstream semantic quality, especially:
 - whether `D1_RANGE + Choppy_Wait + ASIA + SOFT_UNCERTAIN_REGIME` should still stay executable on the surviving sell path
 - and whether the shared `D1_RANGE + Choppy_Wait` contract needs a sharper distinction between low-follow-through trap confirmations and valid continuation entries
+
+## Latest Accepted-Regime Context Finding
+- `TASK-0202` extended `tools/blueprint_rearm_audit.py` again, but still in read-only mode, so accepted rows now expose their direct ITEE regime signature instead of requiring manual JSON inspection.
+- Fresh focused reports on `backtest/output/task0197_prewar_1m_20260322_000239` now make the sell vs buy asymmetry explicit at acceptance time:
+- sell burst `2026-02-18 07:00..10:00 UTC`:
+- accepted rows `13 / 13` are `Near Exhaustion`
+- accepted rows `13 / 13` carry ITEE uncertain regime and `SOFT_UNCERTAIN_REGIME`
+- accepted label signature is fully concentrated on `D1/H4/H1 = RANGE / RANGE / UP`
+- accepted `TES` stays in `51.260 .. 54.964`
+- orchestrator size factor spans `0.250 .. 0.500`
+- buy burst `2026-02-09 12:15..13:00 UTC`:
+- accepted rows `4 / 4` are `Weakening`
+- accepted rows `0 / 4` carry ITEE uncertain regime
+- accepted label signature is fully concentrated on `D1/H4/H1 = RANGE / UP / DOWN`
+- accepted `TES` stays at `36.719`
+- This means the remaining sell-side question is now much narrower and code-backed:
+- the active runtime is still allowing one specific accepted regime path
+- `D1_RANGE + Choppy_Wait + RANGE/RANGE/UP + TES 51..55 + SOFT_UNCERTAIN_REGIME`
+- while the smaller buy comparator keeps the same `D1_RANGE + Choppy_Wait` umbrella but without the uncertainty band
+- The next safe slice should stay under `TASK-0165` and decide, using this now-explicit contrast, whether that sell-side uncertain path should be hard-blocked or otherwise semantically separated from the non-uncertain comparator path.
