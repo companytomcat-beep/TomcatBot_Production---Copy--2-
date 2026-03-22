@@ -169,6 +169,7 @@ def build_candle_audit_row(
         "emitted_signal_confidence_score": emitted_signal.get("confidence_score"),
         "emitted_signal_id": str(emitted_signal.get("signal_id") or ""),
         "emitted_signal_setup_type": str(emitted_signal.get("setup_type") or ""),
+        "emitted_signal_entry_anchor_mode": str(emitted_signal.get("entry_anchor_mode") or ""),
         "itee_phase": str(itee.get("phase") or ""),
         "itee_combined_bias": str(itee.get("combined_bias") or ""),
         "itee_entry_ready": itee_entry_ready,

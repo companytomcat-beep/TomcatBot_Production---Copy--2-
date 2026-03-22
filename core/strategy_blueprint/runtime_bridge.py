@@ -40,6 +40,7 @@ _ITEE_RUNTIME_CACHE: Dict[Tuple[Any, ...], Tuple[Optional[ITEEResult], ITEEResul
 _ITEE_RUNTIME_CACHE_MAX = 4096
 _BUNDLE_TF_CACHE: Dict[Tuple[Any, ...], Tuple[Candle, ...]] = {}
 _BUNDLE_TF_CACHE_MAX = 16384
+_BLUEPRINT_ENTRY_ANCHOR_MODES = {"SETUP_ENTRY", "SIGNAL_BAR_CLOSE"}
 
 
 def is_primary_strategy_enabled(cfg: Dict[str, Any]) -> bool:
@@ -353,6 +354,7 @@ def _build_emitted_signal_snapshot(signal: Optional[Signal]) -> Dict[str, Any]:
         "risk_scale_factor": _diag_float(getattr(signal, "risk_scale_factor", None)),
         "setup_type": str(getattr(signal, "setup_type", "") or ""),
         "signal_id": str(getattr(signal, "signal_id", "") or ""),
+        "entry_anchor_mode": str(getattr(signal, "entry_anchor_mode", "") or ""),
         "tp_targets": _diag_list_float(getattr(signal, "tp_targets", [])),
         "setup_rr": _diag_float(getattr(signal, "blueprint_rr", None)),
     }
@@ -460,6 +462,39 @@ def _decision_log_method(cfg: Dict[str, Any], logger: logging.Logger) -> Any:
     src = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
     verbose = bool(isinstance(src, dict) and src.get("verbose_decision_logs", False))
     return logger.info if verbose else logger.debug
+
+
+def _blueprint_entry_anchor_mode(cfg: Dict[str, Any]) -> str:
+    src = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(src, dict):
+        return "SETUP_ENTRY"
+    raw = str(src.get("entry_anchor_mode", "SETUP_ENTRY") or "SETUP_ENTRY").strip().upper()
+    return raw if raw in _BLUEPRINT_ENTRY_ANCHOR_MODES else "SETUP_ENTRY"
+
+
+def _resolve_signal_bar_close_entry(
+    *,
+    frames_by_tf: Dict[str, pd.DataFrame],
+    cfg: Dict[str, Any],
+) -> Optional[float]:
+    strategy_cfg = cfg.get("strategy", {}) if isinstance(cfg, dict) else {}
+    preferred_tf = _norm_timeframe(strategy_cfg.get("entry_tf", "M15")) if isinstance(strategy_cfg, dict) else "M15"
+    candidates: List[str] = []
+    for raw_tf in (preferred_tf, "M15", "H1", "H4", "D1"):
+        tf = _norm_timeframe(raw_tf)
+        if tf and tf not in candidates:
+            candidates.append(tf)
+    for tf in candidates:
+        frame = _frame_with_time(frames_by_tf.get(tf))
+        if frame.empty or "close" not in frame.columns:
+            continue
+        try:
+            close_val = float(frame["close"].iat[-1])
+        except Exception:
+            continue
+        if math.isfinite(close_val) and close_val > 0:
+            return float(close_val)
+    return None
 
 
 def _expected_tf_seconds(tf: str) -> int:
@@ -1333,11 +1368,17 @@ def generate_blueprint_signals(
         )
         return [], None
 
+    entry_anchor_mode = _blueprint_entry_anchor_mode(cfg)
+    bundle_entry_price = None
+    if entry_anchor_mode == "SIGNAL_BAR_CLOSE":
+        bundle_entry_price = _resolve_signal_bar_close_entry(frames_by_tf=frames_by_tf, cfg=cfg)
+
     bundle = build_data_bundle(
         symbol=str(symbol),
         frames_by_tf=frames_by_tf,
         cfg=cfg,
         symbol_info=symbol_info,
+        entry_price=bundle_entry_price,
         exclude_last_unclosed=False,
     )
     if not bundle.timeframes:
@@ -1598,6 +1639,7 @@ def generate_blueprint_signals(
     setattr(signal, "blueprint_reasons", list(getattr(setup, "reasons", []) or []))
     setattr(signal, "blueprint_rr", getattr(setup, "rr", None))
     setattr(signal, "tp_targets", list(tp_values))
+    setattr(signal, "entry_anchor_mode", str(entry_anchor_mode))
     if actual_avandra is not None:
         setattr(signal, "blueprint_killzone", str(actual_avandra.killzone))
     if actual_itee is not None:

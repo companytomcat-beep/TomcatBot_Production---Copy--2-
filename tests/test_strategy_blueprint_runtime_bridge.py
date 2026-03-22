@@ -322,6 +322,63 @@ def test_generate_blueprint_signals_builds_executable_signal(monkeypatch):
     assert diag.get("final_decision_snapshot", {}).get("emitted_signal", {}).get("signal_id") == getattr(sig, "signal_id")
 
 
+def test_generate_blueprint_signals_can_anchor_entry_to_signal_bar_close(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {
+            "enabled": True,
+            "shadow_mode": False,
+            "dump_json": False,
+            "entry_anchor_mode": "signal_bar_close",
+        },
+        "strategy": {
+            "entry_tf": "M15",
+        },
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": False},
+        },
+        "itee": {"min_candles": 10, "analysis_window": 20},
+        "avandra": {"tehran_offset_minutes": 210},
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+
+    monkeypatch.setattr(rb, "analyze_itee", lambda *args, **kwargs: _itee_result(entry_ready=True))
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+        bar_time=start,
+    )
+
+    assert setup is not None
+    assert len(signals) == 1
+    sig = signals[0]
+    expected_entry = float(frames["M15"]["close"].iat[-1])
+    assert sig.entry_price == pytest.approx(expected_entry)
+    assert getattr(sig, "entry_anchor_mode") == "SIGNAL_BAR_CLOSE"
+
+    diag = rb.snapshot_blueprint_diagnostics()
+    assert diag.get("emitted_signal_snapshot", {}).get("entry") == pytest.approx(expected_entry)
+    assert diag.get("emitted_signal_snapshot", {}).get("entry_anchor_mode") == "SIGNAL_BAR_CLOSE"
+
+    row = build_candle_audit_row(diag, bar_time=start.isoformat(), symbol="EURUSD")
+    assert row["emitted_signal_entry"] == pytest.approx(expected_entry)
+    assert row["emitted_signal_entry_anchor_mode"] == "SIGNAL_BAR_CLOSE"
+
+
 def test_candle_audit_row_keeps_orchestrator_tp_and_emitted_tp_separate(monkeypatch):
     start = datetime(2026, 2, 20, tzinfo=timezone.utc)
     frames = {
@@ -378,6 +435,7 @@ def test_candle_audit_row_keeps_orchestrator_tp_and_emitted_tp_separate(monkeypa
     assert row["emitted_signal_rr"] == pytest.approx(2.0)
     assert row["emitted_signal_risk_scale_factor"] == pytest.approx(0.5)
     assert row["emitted_signal_id"] == getattr(sig, "signal_id")
+    assert row["emitted_signal_entry_anchor_mode"] == "SETUP_ENTRY"
     assert "\"tp1\": 1.104" in row["emitted_signal_json"]
     assert "\"tp1\": 1.104" in row["final_decision_json"]
 

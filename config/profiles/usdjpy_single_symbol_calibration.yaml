@@ -107,6 +107,7 @@ strategy_blueprint:
   dump_path: backtest/output
   min_size_factor: 0.25
   mode: aggressive
+  entry_anchor_mode: signal_bar_close
   ghost_coherence_hard_block: false
 modules:
   itee:

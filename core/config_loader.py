@@ -273,6 +273,10 @@ class StrategyBlueprintConfig(BaseModel):
     dump_path: str = "backtest/output"
     min_size_factor: float = 0.25
     mode: str = "conservative"
+    # Explicit entry anchor for emitted blueprint signals.
+    # SETUP_ENTRY preserves legacy setup-level coordinates.
+    # SIGNAL_BAR_CLOSE aligns emitted entry with market-order scheduling.
+    entry_anchor_mode: str = "SETUP_ENTRY"
     verbose_decision_logs: bool = False
     # Optional soft bypass for strict ITEE entry gate (OFF by default).
     itee_soft_entry_enabled: bool = False

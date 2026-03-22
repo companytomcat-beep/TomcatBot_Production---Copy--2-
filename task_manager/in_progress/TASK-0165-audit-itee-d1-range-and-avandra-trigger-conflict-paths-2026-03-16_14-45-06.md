@@ -309,3 +309,22 @@
 - The next safe slice should define and enforce one explicit execution semantic:
 - market-ready blueprint entries aligned to next-bar market fills
 - or zone-touch entries that must wait for price interaction before scheduling
+
+## Latest Entry-Anchor Contract Finding
+- `TASK-0190` converted the execution semantic from an implicit assumption into an explicit, opt-in contract.
+- Added `strategy_blueprint.entry_anchor_mode` with:
+- `SETUP_ENTRY` as the legacy default
+- `SIGNAL_BAR_CLOSE` as the market-order-aligned alternative
+- Runtime bridge now resolves signal-bar close from the configured entry timeframe only when that opt-in mode is enabled.
+- Emitted telemetry now records the chosen anchor mode so future candle-audit and signal-fill reports can distinguish runs cleanly.
+- The isolated USDJPY calibration profile now enables:
+- `strategy_blueprint.entry_anchor_mode: signal_bar_close`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider -q tests/test_strategy_blueprint_runtime_bridge.py -k "entry_anchor or executable_signal or candle_audit"`
+- `3 passed`
+- No backtest rerun was performed in this slice because `docs/trade_execution_audit_summary.md` was already dirty and the current backtest path would overwrite that shared artifact.
+- This means the contract is now explicitly codified, but its run-level effect is still unmeasured.
+- The next safe slice should isolate or redirect the shared audit-summary output, then rerun the one-month USDJPY calibration with `signal_bar_close` and compare:
+- signal/fill mismatch frequency
+- trade throughput
+- PF and drawdown
