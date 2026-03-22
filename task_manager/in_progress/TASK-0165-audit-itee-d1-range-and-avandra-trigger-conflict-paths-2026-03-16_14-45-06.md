@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 05:08:28
+- Updated At: 2026-03-22 06:10:14
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -630,3 +630,33 @@
 - `D1_RANGE + Choppy_Wait + RANGE/RANGE/UP + TES 51..55 + SOFT_UNCERTAIN_REGIME`
 - while the smaller buy comparator keeps the same `D1_RANGE + Choppy_Wait` umbrella but without the uncertainty band
 - The next safe slice should stay under `TASK-0165` and decide, using this now-explicit contrast, whether that sell-side uncertain path should be hard-blocked or otherwise semantically separated from the non-uncertain comparator path.
+
+## Latest Explicit Uncertain-Gate Finding
+- `TASK-0203` tightened the explicit `D1_RANGE` bypass in `core/strategy_blueprint/runtime_bridge.py` so ITEE-uncertain rows can no longer promote through the range contract.
+- The gate now surfaces a dedicated rejection reason:
+- `D1_RANGE_UNCERTAIN_REGIME`
+- Targeted validation passed:
+- `python -m pytest -p no:cacheprovider tests/test_strategy_blueprint_runtime_bridge.py -k "d1_range"`
+- `4 passed`
+- `python -m py_compile core/strategy_blueprint/runtime_bridge.py tests/test_strategy_blueprint_runtime_bridge.py`
+- Fresh isolated month rerun:
+- `backtest/output/task0203_prewar_1m_20260322_060502`
+- Real-data impact versus `TASK-0197`:
+- trades: `22 -> 13`
+- blueprint accepted rows: `74 -> 44`
+- accepted uncertain rows: `30 -> 0`
+- explicit `D1_RANGE_UNCERTAIN_REGIME` rejects surfaced: `212`
+- sell trades: `11 -> 3`
+- net profit: `-338.91 -> -216.67`
+- profit factor: `0.007357 -> 0.011461`
+- max drawdown: `10.75% -> 7.13%`
+- The uncertain sell-side leak is now closed.
+- Remaining sell losses are only the older `2026-02-06` `Exhausted`-phase path:
+- `D1_RANGE + Choppy_Wait + ASIA + PREMIUM`
+- `TES 71.35 .. 73.57`
+- `3` trades, all stop-loss
+- The dominant remaining loss concentration has shifted back to the non-uncertain buy path:
+- `2026-02-09`
+- `9` buy trades
+- `-136.66` net
+- The next safe slice should inspect why the surviving `BUY + D1_RANGE + Choppy_Wait + Weakening + ASIA + DISCOUNT` path on `2026-02-09` still re-arms into repeated stop-losses even after the uncertain branch is gone.

@@ -887,6 +887,8 @@ def _can_accept_explicit_d1_range_contract(
         return False
     if str(getattr(mtf_bias, "entry_reason", "") or "").strip().upper() != "D1_RANGE":
         return False
+    if bool(getattr(getattr(result, "flags", None), "uncertain", False)):
+        return False
     if str(getattr(setup, "state", "") or "").strip().upper() != STATE_EXECUTE_READY:
         return False
     if str(getattr(actual_avandra.execution, "status", "") or "").strip().upper() != "SET-READY":
@@ -894,6 +896,21 @@ def _can_accept_explicit_d1_range_contract(
     if str(getattr(actual_avandra.flags, "reason", "") or "").strip().upper() != "OK":
         return False
     return _avandra_h4_zone_matches_side(actual_avandra)
+
+
+def _explicit_d1_range_reject_reason(
+    *,
+    setup: Any,
+    result: Optional[ITEEResult],
+    actual_avandra: Optional[AvandraResult],
+) -> str:
+    if (
+        result is not None
+        and str(getattr(getattr(result, "mtf_bias", None), "entry_reason", "") or "").strip().upper() == "D1_RANGE"
+        and bool(getattr(getattr(result, "flags", None), "uncertain", False))
+    ):
+        return "D1_RANGE_UNCERTAIN_REGIME"
+    return "D1_RANGE"
 
 
 def _actual_avandra_to_stub(result: Optional[AvandraResult]) -> AvandraResultStub:
@@ -1516,11 +1533,16 @@ def generate_blueprint_signals(
             result=actual_itee,
             actual_avandra=actual_avandra,
         ):
+            reject_reason = _explicit_d1_range_reject_reason(
+                setup=setup,
+                result=actual_itee,
+                actual_avandra=actual_avandra,
+            ) if entry_reason == "D1_RANGE" else entry_reason
             emit_diag(
                 detected_count=1,
                 accepted_count=0,
                 state=str(setup.state),
-                reason=entry_reason,
+                reason=reject_reason,
                 symbol=str(symbol),
                 reasons=list(getattr(setup, "reasons", []) or []),
                 setup=setup,
@@ -1528,7 +1550,7 @@ def generate_blueprint_signals(
             decision_log(
                 "[BLUEPRINT] symbol=%s no-signal: itee entry gate blocked reason=%s bias=%s",
                 symbol,
-                entry_reason,
+                reject_reason,
                 getattr(actual_itee.mtf_bias, "combined_bias", "UNKNOWN"),
             )
             return [], setup
