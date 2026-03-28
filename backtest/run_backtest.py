@@ -1093,6 +1093,7 @@ class BacktestBroker:
         risk_percent: float,
         confidence: float,
         source_bar_index: int,
+        entry_bar_index: Optional[int] = None,
         signal_key: str = "",
         setup_family_key: str = "",
         setup_type: str = "GENERIC",
@@ -1120,7 +1121,8 @@ class BacktestBroker:
             "initial_tp": float(tp) if tp is not None else None,
             "signal_time": signal_time,
             "entry_time": entry_time,
-            "entry_bar_index": int(source_bar_index),
+            "signal_bar_index": int(source_bar_index),
+            "entry_bar_index": int(entry_bar_index if entry_bar_index is not None else source_bar_index),
             "confidence_score": float(confidence),
             "signal_key": str(signal_key or ""),
             "setup_family_key": str(setup_family_key or signal_key or ""),
@@ -2802,6 +2804,9 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             or strategy_blueprint_cfg.get("runtime_profile_enabled", False)
             or stage_trace_enabled
         )
+        candle_audit_enabled = bool(
+            strategy_blueprint_cfg.get("candle_audit_enabled", True)
+        )
 
         def _apply_blueprint_diag_flags(target_cfg: Any) -> None:
             if not isinstance(target_cfg, dict):
@@ -2812,6 +2817,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 target_cfg["strategy_blueprint"] = bp_node
             bp_node["stage_trace_enabled"] = bool(stage_trace_enabled)
             bp_node["runtime_profile_enabled"] = bool(runtime_profile_enabled)
+            bp_node["candle_audit_enabled"] = bool(candle_audit_enabled)
 
         _apply_blueprint_diag_flags(cfg)
         for _sym_cfg in symbol_cfg_map.values():
@@ -3699,6 +3705,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                         risk_percent=order_risk_percent,
                         confidence=order.confidence,
                         source_bar_index=order.source_bar_index,
+                        entry_bar_index=idx,
                         signal_key=order.signal_key,
                         setup_family_key=str(getattr(order, "setup_family_key", "") or ""),
                         setup_type=order.setup_type,
@@ -3903,13 +3910,14 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
                 )
                 try:
                     bp_diag = snapshot_blueprint_diagnostics() or {}
-                    candle_audit_row = build_candle_audit_row(
-                        bp_diag,
-                        bar_time=_to_iso(bar_time),
-                        symbol=str(symbol),
-                    )
-                    if candle_audit_row:
-                        blueprint_candle_audit_rows.append(candle_audit_row)
+                    if bool(candle_audit_enabled):
+                        candle_audit_row = build_candle_audit_row(
+                            bp_diag,
+                            bar_time=_to_iso(bar_time),
+                            symbol=str(symbol),
+                        )
+                        if candle_audit_row:
+                            blueprint_candle_audit_rows.append(candle_audit_row)
                     if bool(runtime_profile_enabled):
                         _accumulate_blueprint_stage_profile(runtime_stats, bp_diag)
                     if "itee_cache_hit" in bp_diag:

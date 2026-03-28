@@ -112,8 +112,8 @@ def build_candle_audit_row(
 
     itee = module_snapshots.get("itee", {})
     avandra = module_snapshots.get("avandra", {})
-    ghost_sl = module_snapshots.get("ghost_sl", {})
-    wall_hunter = module_snapshots.get("wall_hunter", {})
+    ghost_sl = module_snapshots.get("ghost_sl", module_snapshots.get("ghost", {}))
+    wall_hunter = module_snapshots.get("wall_hunter", module_snapshots.get("wall", {}))
     if not isinstance(itee, dict):
         itee = {}
     if not isinstance(avandra, dict):
@@ -122,6 +122,15 @@ def build_candle_audit_row(
         ghost_sl = {}
     if not isinstance(wall_hunter, dict):
         wall_hunter = {}
+    shadow_v1 = diag.get("shadow_v1", {})
+    shadow_v2 = diag.get("shadow_v2", {})
+    shadow_diff = diag.get("shadow_diff", {})
+    if not isinstance(shadow_v1, dict):
+        shadow_v1 = {}
+    if not isinstance(shadow_v2, dict):
+        shadow_v2 = {}
+    if not isinstance(shadow_diff, dict):
+        shadow_diff = {}
 
     final_symbol = str(symbol or diag.get("symbol") or "").upper()
     final_time = bar_time if bar_time is not None else diag.get("bar_time")
@@ -141,6 +150,7 @@ def build_candle_audit_row(
     return {
         "time": final_time,
         "symbol": final_symbol,
+        "engine_version": str(diag.get("engine_version") or ""),
         "final_state": final_state,
         "final_reason": final_reason,
         "final_direction": final_direction,
@@ -148,7 +158,7 @@ def build_candle_audit_row(
         "accepted_count": accepted,
         "generation_elapsed_ms": generation_elapsed_ms,
         "itee_cache_hit": bool(diag.get("itee_cache_hit", False)),
-        "orchestrator_state": str(orchestrator_snapshot.get("state") or ""),
+        "orchestrator_state": str(orchestrator_snapshot.get("state") or orchestrator_snapshot.get("status") or ""),
         "orchestrator_side": str(orchestrator_snapshot.get("side") or ""),
         "orchestrator_rr": orchestrator_snapshot.get("rr"),
         "orchestrator_size_factor": orchestrator_snapshot.get("size_factor"),
@@ -174,7 +184,7 @@ def build_candle_audit_row(
         "emitted_signal_entry_anchor_mode": str(emitted_signal.get("entry_anchor_mode") or ""),
         "emitted_signal_blueprint_killzone": str(emitted_signal.get("blueprint_killzone") or ""),
         "emitted_signal_blueprint_bias": str(emitted_signal.get("blueprint_bias") or ""),
-        "itee_phase": str(itee.get("phase") or ""),
+        "itee_phase": str(itee.get("phase") or itee.get("trend_phase") or ""),
         "itee_combined_bias": str(itee.get("combined_bias") or ""),
         "itee_entry_ready": itee_entry_ready,
         "itee_entry_reason": str(itee.get("entry_reason") or ""),
@@ -186,17 +196,29 @@ def build_candle_audit_row(
         "avandra_trap_type": str(avandra.get("trap_type") or ""),
         "avandra_flags_reason": str(avandra.get("flags_reason") or ""),
         "avandra_killzone": str(avandra.get("killzone") or ""),
-        "ghost_sl": ghost_sl.get("sl"),
-        "ghost_risk_status": str(ghost_sl.get("risk_status") or ""),
+        "ghost_sl": ghost_sl.get("sl", ghost_sl.get("selected_sl")),
+        "ghost_risk_status": str(ghost_sl.get("risk_status") or ghost_sl.get("blocking_reason") or ""),
         "ghost_coherence_failed": ghost_coherence_failed,
         "wall_targets_count": int(len(wall_hunter.get("targets", []) or [])),
         "wall_poi_count": int(len(wall_hunter.get("poi", []) or [])),
         "wall_pools_count": int(len(wall_hunter.get("pools", []) or [])),
+        "shadow_v1_state": str(shadow_diff.get("v1_state") or ""),
+        "shadow_v2_state": str(shadow_diff.get("v2_state") or ""),
+        "shadow_v1_count": shadow_diff.get("v1_count"),
+        "shadow_v2_count": shadow_diff.get("v2_count"),
+        "shadow_accepted_changed": shadow_diff.get("accepted_changed"),
+        "shadow_direction_changed": shadow_diff.get("direction_changed"),
+        "shadow_entry_delta": shadow_diff.get("entry_delta"),
+        "shadow_sl_delta": shadow_diff.get("sl_delta"),
+        "shadow_tp_delta": shadow_diff.get("tp_delta"),
         "reasons_json": _json_cell(diag.get("reasons", [])),
         "module_snapshots_json": _json_cell(module_snapshots),
         "orchestrator_json": _json_cell(orchestrator_snapshot),
         "final_decision_json": _json_cell(final_decision),
         "emitted_signal_json": _json_cell(emitted_signal),
+        "shadow_diff_json": _json_cell(shadow_diff),
+        "shadow_v1_json": _json_cell(shadow_v1),
+        "shadow_v2_json": _json_cell(shadow_v2),
         "itee_json": _json_cell(itee),
         "avandra_json": _json_cell(avandra),
         "ghost_sl_json": _json_cell(ghost_sl),

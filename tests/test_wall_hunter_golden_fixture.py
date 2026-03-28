@@ -48,3 +48,14 @@ def test_wall_hunter_golden_fixture_stable_fields():
     assert isinstance(result.projected_path.target_type, str)
     assert "structure_events" in result.to_json()
 
+
+def test_wall_hunter_respects_top_k_liquidity_limit():
+    candles = _golden_candles()
+    result = analyze_4h_context(
+        candles,
+        symbol="XAUUSD",
+        pip_size=0.01,
+        atr_mode="TR",
+        top_k_liquidity=3,
+    )
+    assert len(result.liquidity_pools) == 3

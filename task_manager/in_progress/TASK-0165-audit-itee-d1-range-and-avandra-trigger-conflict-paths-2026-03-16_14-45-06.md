@@ -4,7 +4,7 @@
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 14:13:30
+- Updated At: 2026-03-22 18:13:55
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -902,3 +902,122 @@
 - This means the isolated month is no longer semantically dead.
 - A valid non-`D1_RANGE` recovery path now exists, but it is still intentionally narrow and data-light.
 - The next safe slice should inspect whether the `ASIA` trio is being deduped exactly as intended, or whether the reopened path needs broader out-of-sample confirmation before any further expansion.
+
+## Latest WAIT_H4_RANGE ASIA Dedup Finding
+- `TASK-0212` confirmed the `2026-01-21 ASIA` trio is collapsing exactly through the intended explicit dedup contract.
+- Focused report:
+- `backtest/output/task0211_prewar_1m_20260322_140939/blueprint_rearm_wait_h4_range_asia.md`
+- In the focused window `2026-01-21T08:30:00+00:00 .. 2026-01-21T09:00:00+00:00`:
+- accepted rows: `3`
+- executed trades: `1`
+- accepted-but-unexecuted rows: `2`
+- unique effective dedup keys: `1 / 3`
+- unique setup-family keys: `1 / 3`
+- All three accepted rows carry the same explicit `rearm_key` and `setup_family_key`:
+- `USDJPY|SELL|BLUEPRINT|M15|OB_FVG|158.039000|158.057000|PREMIUM|ASIA|WAIT_H4_RANGE|CONFLICT`
+- The two unexecuted rows are directly linked to `management_events.csv` dedup events, not inferred indirectly:
+- `2026-01-21T08:45:00+00:00` -> `SIGNAL_DEDUP_BLOCK / COOLDOWN_ACTIVE / cooldown=11`
+- `2026-01-21T09:00:00+00:00` -> `SIGNAL_DEDUP_BLOCK / COOLDOWN_ACTIVE / cooldown=10`
+- `backtest_report.json` also records `duplicate_signal_blocks_dedup = 2` and `duplicate_signal_blocks = 0` on this rerun.
+- No global max-open cap, same-family-open cap, or hidden post-acceptance blocker was needed to explain the missing two trades.
+- The single surviving trade stayed clean and profitable:
+- entry `2026-01-21T08:45:00+00:00`
+- exit `take_profit` at `2026-01-21T09:45:00+00:00`
+- realized RR `1.107`
+- This means the reopened `WAIT_H4_RANGE` `ASIA` path is not leaking duplicate executions.
+- The next safe slice should move from dedup diagnosis to broader evidence:
+- either a narrow out-of-sample confirmation for the same contract
+- or the next symbol in the priority list under the same isolated validation discipline
+
+## Latest Shock-Window OOS Finding
+- `TASK-0213` ran the same isolated USDJPY calibration profile on the fixed real-data `SHOCK_16D` window:
+- `2026-02-28` to `2026-03-15`
+- run directory:
+- `backtest/output/task0213_shock_16d_20260322_160301`
+- Real-data impact versus the `TASK-0211` pre-war month:
+- accepted `WAIT_H4_RANGE` rows: `3 -> 0`
+- executed `WAIT_H4_RANGE` trades: `1 -> 0`
+- explicit `WAIT_H4_RANGE_NON_ASIA_KILLZONE` rejects: `0 -> 12`
+- total trades in the window: `1`
+- net profit: `-8.262594806374883`
+- max drawdown: `0.24635781646367189%`
+- The only accepted trade in the shock run is unrelated to the reopened contract:
+- `2026-03-10T10:00:00+00:00`
+- `TREND_ALIGNED`
+- `Bullish_Trend`
+- `LONDON`
+- `CONDITIONAL`
+- It stopped out on the same bar after entry.
+- The reusable candidate audit on the shock run found:
+- `Candidate rows found: 0`
+- This means the explicit `ASIA`-only `WAIT_H4_RANGE` contract remains clean out of sample:
+- it did not leak into the shock-window `LONDON` cluster
+- but it also remains too sparse to claim robustness
+- The next safe slice should stay on USDJPY and search a broader real-data window for additional `WAIT_H4_RANGE + ASIA` occurrences before moving to the next symbol.
+
+## Latest Broader WAIT_H4_RANGE History Finding
+- `TASK-0214` widened the USDJPY scan to the full currently available real-data range:
+- `2025-11-17` to `2026-03-12`
+- run directory:
+- `backtest/output/task0214_full_history_20260322_170300`
+- Full-window result:
+- total trades `12`
+- net profit `-63.11902966315979`
+- profit factor `0.5258586097013428`
+- The reopened `WAIT_H4_RANGE` path is now proven recurrent, but still highly concentrated:
+- total `WAIT_H4_RANGE` rows: `1404`
+- accepted rows: `38`
+- accepted killzone: `ASIA` only
+- accepted rows collapse into only `5` unique rearm keys and `5` executed trades
+- executed trade outcomes:
+- `2025-11-27 16:00` sell -> `EDGE_INVALID_AFTER_TIME`, `+6.378834`
+- `2025-11-27 16:30` sell -> `EDGE_INVALID_AFTER_TIME`, `+7.566616`
+- `2025-11-28 02:00` sell -> `stop_loss`, `-33.559578`
+- `2025-11-28 15:00` buy -> `stop_loss`, `-32.918552`
+- `2026-01-21 08:30` sell -> `take_profit`, `+35.784314`
+- net PnL across all executed `WAIT_H4_RANGE` keys: `-16.748366`
+- Explicit non-ASIA and ghost blocks stayed active on the broader history:
+- `WAIT_H4_RANGE_GHOST_COHERENCE_FAILED = 32`
+- `WAIT_H4_RANGE_NON_ASIA_KILLZONE = 18`
+- The existing candidate-geometry audit on surviving `SET-READY SELL` rows found a new internal split inside `ASIA`:
+- `2025-11-26 ASIA`: `5` rows, all clean `TP1_BEFORE_SL` after delayed entry touch, but none clean under immediate `signal_bar_close` market-style evaluation
+- `2025-11-27 ASIA`: `8` rows, mostly market-valid RR yet all resolve `SL_BEFORE_TP1` after the first execution touch, with one row already invalid at signal close
+- This moves the open blocker again:
+- the explicit gate is no longer too sparse to study
+- but the reopened family is still semantically mixed and not robust enough to expand
+- The next safe slice should stay read-only and explain the `2025-11-27` and `2025-11-28` ASIA clusters more deeply:
+- why two sell keys only exit via time-management with small gains
+- why one sell key and one buy key still go straight to full stop-loss
+- and whether the deciding factor is entry semantic quality, or downstream management behavior for this family
+
+## Latest WAIT_H4_RANGE Outcome Finding
+- `TASK-0215` added a reusable read-only audit tool:
+- `tools/wait_h4_range_outcome_audit.py`
+- Focused tool coverage was added at:
+- `tests/test_wait_h4_range_outcome_audit_tool.py`
+- Fresh report on the broader-history run:
+- `backtest/output/task0214_full_history_20260322_170300/wait_h4_range_outcome_audit.md`
+- Accepted-window scope:
+- `2025-11-27T00:00:00+00:00 .. 2025-11-28T23:59:59+00:00`
+- Accepted rows `35`
+- distinct rearm clusters `4`
+- executed trades `4`
+- Post-acceptance collapse is now explicit per cluster:
+- `2025-11-28 BUY` cluster `156.330000..156.368000`: accepted `16`, dedup `14`, same-bar `RR_QUALITY_BLOCK = 1`, executed `1`, exit `stop_loss`
+- `2025-11-27 SELL` cluster `156.161000..156.207000`: accepted `14`, dedup `12`, same-bar `SIGNAL_BLOCK = 1`, executed `1`, exit `EDGE_INVALID_AFTER_TIME`
+- `2025-11-28 SELL` cluster `156.279000..156.292000`: accepted `3`, dedup `2`, executed `1`, exit `stop_loss`
+- `2025-11-27 SELL` cluster `156.315000..156.324000`: accepted `2`, dedup `1`, executed `1`, exit `EDGE_INVALID_AFTER_TIME`
+- The executed-outcome diagnosis is now decisive:
+- all `4` executed trades resolve `SL_BEFORE_TP` on the raw `M15` path when replayed with their actual recorded fill, stop, and target levels
+- the two profitable sells were not intrinsically strong winners:
+- target RR `1.310` and `2.484`
+- realized RR only `0.190` and `0.226`
+- each needed exactly one `TIME_MGMT_PROTECT_UPDATE`
+- both were later closed by `EDGE_INVALID_AFTER_TIME`
+- the two stop-loss trades never gave management a contractual chance to help:
+- durations only `3` and `2` bars
+- both died before leaving the `12`-bar grace window
+- This isolates the dominant issue away from downstream management:
+- time management is salvaging a subset of weak entries
+- the main weakness is entry semantic quality of the accepted `WAIT_H4_RANGE + ASIA` family
+- The next safe slice should stay read-only and compare the lone clean `2026-01-21` take-profit cluster against these four `SL_BEFORE_TP` clusters to find the smallest upstream semantic discriminator before widening the contract again.

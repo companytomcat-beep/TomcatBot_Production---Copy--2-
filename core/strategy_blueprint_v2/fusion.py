@@ -1,0 +1,337 @@
+"""Fusion rules for blueprint v2."""
+
+from __future__ import annotations
+
+from typing import List, Optional, Tuple
+
+from .contracts import EntryZone, FusionContext, FusionSetup, WallTarget
+
+
+def _compute_rr(side: str, entry: float, sl: float, tp1: float) -> Optional[float]:
+    d = str(side or "").upper()
+    if d == "BUY":
+        denom = float(entry) - float(sl)
+        num = float(tp1) - float(entry)
+        if denom <= 0 or num <= 0:
+            return None
+        return num / denom
+    if d == "SELL":
+        denom = float(sl) - float(entry)
+        num = float(entry) - float(tp1)
+        if denom <= 0 or num <= 0:
+            return None
+        return num / denom
+    return None
+
+
+def _pick_entry(entry_zone: Optional[EntryZone], explicit_entry: Optional[float]) -> Tuple[Optional[float], Optional[EntryZone], str]:
+    if entry_zone is not None:
+        return float(entry_zone.midpoint()), entry_zone, str(entry_zone.source)
+    if explicit_entry is not None:
+        zone = EntryZone(top=float(explicit_entry), bottom=float(explicit_entry), source="AVANDRA_ENTRY")
+        return float(explicit_entry), zone, "AVANDRA_ENTRY"
+    return None, None, "NONE"
+
+
+def _stop_is_valid_for_side(side: str, entry: float, sl: float) -> bool:
+    side_norm = str(side or "").upper()
+    if side_norm == "BUY":
+        return float(sl) < float(entry)
+    if side_norm == "SELL":
+        return float(sl) > float(entry)
+    return False
+
+
+def _pick_stop(ctx: FusionContext, *, side: str, entry: float) -> Tuple[Optional[float], str, List[str]]:
+    reasons: List[str] = []
+    if ctx.ghost.data_error:
+        reasons.append("GHOST_DATA_ERROR")
+        if ctx.ghost.blocking_reason and str(ctx.ghost.blocking_reason).upper() != "GHOST_DATA_ERROR":
+            reasons.append(str(ctx.ghost.blocking_reason))
+        return None, "NONE", reasons
+    for candidate in list(ctx.ghost.candidates or []):
+        candidate_sl = float(candidate.sl)
+        if _stop_is_valid_for_side(side, entry, candidate_sl):
+            return candidate_sl, f"GHOST_{candidate.timeframe}", reasons
+    if list(ctx.ghost.candidates or []):
+        reasons.append("GHOST_SL_INVALID_FOR_SIDE")
+    if ctx.avandra.sl is not None and _stop_is_valid_for_side(side, entry, float(ctx.avandra.sl)):
+        reasons.append("SL_FALLBACK_TO_AVANDRA")
+        return float(ctx.avandra.sl), "AVANDRA_FALLBACK", reasons
+    reasons.append("NO_VALID_SL")
+    return None, "NONE", reasons
+
+
+def _valid_target(side: str, entry: float, price: float) -> bool:
+    if str(side).upper() == "BUY":
+        return float(price) > float(entry)
+    if str(side).upper() == "SELL":
+        return float(price) < float(entry)
+    return False
+
+
+def _target_semantically_matches_side(side: str, target: WallTarget) -> bool:
+    side_norm = str(side or "").upper()
+    target_type = str(getattr(target, "target_type", "NONE") or "NONE").upper()
+    if side_norm == "BUY":
+        return target_type == "BSL"
+    if side_norm == "SELL":
+        return target_type == "SSL"
+    return False
+
+
+def _wall_path_conflicts_with_side(side: str, projected_path: str, *, strong_path: bool) -> bool:
+    if not bool(strong_path):
+        return False
+    text = str(projected_path or "").strip().upper()
+    if not text or text in {"NONE", "UNDEFINED", "FALLBACK_TO_HIGHEST_SCORE_POOL"}:
+        return False
+    if str(side).upper() == "BUY":
+        return ("BEARISH" in text) or ("SELL_SIDE" in text)
+    if str(side).upper() == "SELL":
+        return ("BULLISH" in text) or ("BUY_SIDE" in text)
+    return False
+
+
+def _pick_rr_promoted_index(
+    side: str,
+    entry: float,
+    sl: float,
+    rr_floor: float,
+    prices: List[float],
+) -> Optional[int]:
+    promoted: Optional[int] = None
+    for idx, price in enumerate(prices):
+        rr = _compute_rr(side, entry, sl, price)
+        if rr is not None and float(rr) >= float(rr_floor):
+            promoted = idx
+            break
+    return promoted
+
+
+def _pick_targets(
+    ctx: FusionContext,
+    side: str,
+    entry: float,
+    *,
+    sl: float,
+    rr_floor: float,
+) -> Tuple[List[Optional[float]], List[str], List[str]]:
+    reasons: List[str] = []
+    chosen: List[Optional[float]] = []
+    chosen_sources: List[str] = []
+    wall_candidates: List[WallTarget] = []
+    for target in list(ctx.wall.targets or []):
+        if _valid_target(side, entry, float(target.price)) and _target_semantically_matches_side(side, target):
+            wall_candidates.append(target)
+    wall_candidates = sorted(wall_candidates, key=lambda item: abs(float(item.price) - float(entry)))
+    if wall_candidates:
+        wall_prices = [float(item.price) for item in wall_candidates]
+        promoted_idx = _pick_rr_promoted_index(side, entry, sl, rr_floor, wall_prices)
+        if promoted_idx not in (None, 0):
+            promoted = wall_candidates.pop(promoted_idx)
+            wall_candidates.insert(0, promoted)
+            reasons.append("TP_PROMOTED_FOR_RR")
+    for item in wall_candidates:
+        if len(chosen) >= 3:
+            break
+        if any(prev is not None and abs(float(prev) - float(item.price)) <= 1e-9 for prev in chosen):
+            continue
+        chosen.append(float(item.price))
+        chosen_sources.append(str(item.source))
+    if not chosen:
+        reasons.append("TP_FALLBACK_TO_AVANDRA")
+        fallback_candidates: List[Tuple[float, str]] = []
+        for idx, val in enumerate(list(ctx.avandra.tp or [])):
+            if val is None or not _valid_target(side, entry, float(val)):
+                continue
+            fallback_candidates.append((float(val), f"AVANDRA_TP{idx + 1}"))
+        if fallback_candidates:
+            promoted_idx = _pick_rr_promoted_index(
+                side,
+                entry,
+                sl,
+                rr_floor,
+                [price for price, _src in fallback_candidates],
+            )
+            if promoted_idx not in (None, 0):
+                promoted = fallback_candidates.pop(promoted_idx)
+                fallback_candidates.insert(0, promoted)
+                reasons.append("TP_FALLBACK_PROMOTED_FOR_RR")
+        for val, source in fallback_candidates:
+            chosen.append(float(val))
+            chosen_sources.append(str(source))
+            if len(chosen) >= 3:
+                break
+    while len(chosen) < 3:
+        chosen.append(None)
+        chosen_sources.append("NONE")
+    return chosen[:3], chosen_sources[:3], reasons
+
+
+def _zone_supports_side(side: str, h4_zone: str) -> bool:
+    side_norm = str(side or "").upper()
+    zone_norm = str(h4_zone or "").upper()
+    if side_norm == "BUY":
+        return zone_norm in {"DISCOUNT", "EQUILIBRIUM"}
+    if side_norm == "SELL":
+        return zone_norm in {"PREMIUM", "EQUILIBRIUM"}
+    return False
+
+
+def _itee_range_override_allowed(ctx: FusionContext) -> bool:
+    phase = str(ctx.itee.trend_phase or "").strip().upper()
+    tes = float(ctx.itee.tes or 100.0)
+    if phase != "WEAKENING":
+        return False
+    if tes >= 70.0:
+        return False
+    return True
+
+
+def _resolve_itee_gate(ctx: FusionContext) -> Tuple[bool, str, str, Optional[str], List[str]]:
+    regime_class = str(ctx.itee.regime_class or "blocked")
+    itee_side = str(ctx.itee.allowed_side or "NONE").upper()
+    reasons: List[str] = []
+    if not bool(ctx.itee.blocked):
+        return True, itee_side, regime_class, None, reasons
+
+    blocked_reason = str(ctx.itee.blocking_reason or "ITEE_BLOCKED").upper()
+    if blocked_reason == "D1_RANGE":
+        av_status = str(ctx.avandra.status or "").upper()
+        av_side = str(ctx.avandra.side or "NONE").upper()
+        av_zone = str(ctx.avandra.h4_zone or "UNKNOWN").upper()
+        if (
+            av_status == "SET-READY"
+            and av_side in {"BUY", "SELL"}
+            and _zone_supports_side(av_side, av_zone)
+            and _itee_range_override_allowed(ctx)
+        ):
+            return True, av_side, "range_probe", "D1_RANGE_TO_AVANDRA", reasons
+    reasons.append(blocked_reason)
+    return False, itee_side, regime_class, None, reasons
+
+
+def _no_trade(ctx: FusionContext, reasons: List[str], *, side: str = "NONE", entry: Optional[float] = None, entry_zone: Optional[EntryZone] = None) -> FusionSetup:
+    return FusionSetup(
+        status="NO_TRADE",
+        symbol=ctx.symbol,
+        ts_utc=ctx.ts_utc,
+        side=str(side),
+        regime_class=str(ctx.itee.regime_class),
+        entry=None if entry is None else float(entry),
+        entry_zone=entry_zone,
+        sl=None,
+        sl_source="NONE",
+        tp=[None, None, None],
+        tp_sources=["NONE", "NONE", "NONE"],
+        rr=None,
+        size_factor=0.0,
+        reasons=list(reasons or []),
+        metadata={},
+    )
+
+
+def fuse_context(ctx: FusionContext, *, rr_floor: float = 1.0) -> FusionSetup:
+    reasons: List[str] = []
+    itee_ok, effective_itee_side, regime_class, itee_override, itee_reasons = _resolve_itee_gate(ctx)
+    reasons.extend(list(itee_reasons or []))
+    if not itee_ok:
+        return _no_trade(ctx, reasons)
+    if ctx.avandra.data_error or not ctx.avandra.executable:
+        reasons.append(ctx.avandra.reason or "AVANDRA_NOT_EXECUTABLE")
+        return _no_trade(ctx, reasons)
+
+    side = str(ctx.avandra.side or "NONE").upper()
+    if side != str(effective_itee_side or "NONE").upper():
+        reasons.append("ITEE_AVANDRA_SIDE_CONFLICT")
+        return _no_trade(ctx, reasons, side=side, entry_zone=ctx.avandra.entry_zone)
+    if _wall_path_conflicts_with_side(side, ctx.wall.projected_path, strong_path=ctx.wall.strong_path):
+        reasons.append("WALL_PATH_SIDE_CONFLICT")
+        return _no_trade(ctx, reasons, side=side, entry_zone=ctx.avandra.entry_zone)
+
+    entry, entry_zone, entry_source = _pick_entry(ctx.avandra.entry_zone, ctx.avandra.entry)
+    if entry is None or entry_zone is None:
+        reasons.append("AVANDRA_ENTRY_MISSING")
+        setup = _no_trade(ctx, reasons, side=side)
+        setup.metadata["entry_source"] = entry_source
+        return setup
+    if not entry_zone.contains(float(entry)):
+        reasons.append("ENTRY_OUTSIDE_ZONE")
+        setup = _no_trade(ctx, reasons, side=side, entry=float(entry), entry_zone=entry_zone)
+        setup.metadata["entry_source"] = entry_source
+        return setup
+
+    sl, sl_source, sl_reasons = _pick_stop(ctx, side=side, entry=float(entry))
+    reasons.extend(sl_reasons)
+    if sl is None:
+        setup = _no_trade(ctx, reasons, side=side, entry=float(entry), entry_zone=entry_zone)
+        setup.metadata["entry_source"] = entry_source
+        return setup
+
+    tp_values, tp_sources, tp_reasons = _pick_targets(
+        ctx,
+        side,
+        float(entry),
+        sl=float(sl),
+        rr_floor=float(rr_floor),
+    )
+    reasons.extend(tp_reasons)
+    if tp_values[0] is None:
+        reasons.append("NO_VALID_TARGETS")
+        setup = _no_trade(ctx, reasons, side=side, entry=float(entry), entry_zone=entry_zone)
+        setup.sl = float(sl)
+        setup.sl_source = str(sl_source)
+        setup.metadata["entry_source"] = entry_source
+        return setup
+
+    rr = _compute_rr(side, float(entry), float(sl), float(tp_values[0]))
+    status = "EXECUTE_READY"
+    if rr is None or float(rr) < float(rr_floor):
+        status = "SETUP_READY"
+        reasons.append("RR_BELOW_FLOOR")
+    if str(itee_override or "").strip():
+        status = "SETUP_READY"
+        reasons.append("ITEE_OVERRIDE_ONLY")
+    if not bool(ctx.wall.strong_path):
+        status = "SETUP_READY"
+        reasons.append("WALL_WEAK_PATH_ONLY")
+    if str(sl_source) == "AVANDRA_FALLBACK":
+        status = "SETUP_READY"
+        reasons.append("SL_MODULE_FALLBACK_ONLY")
+    if str(tp_sources[0]).upper().startswith("AVANDRA_"):
+        status = "SETUP_READY"
+        reasons.append("TP_MODULE_FALLBACK_ONLY")
+
+    size_factor = float(ctx.avandra.size_factor or 1.0)
+    if regime_class in {"pullback", "range_probe"}:
+        size_factor *= 0.75
+    if str(sl_source) == "AVANDRA_FALLBACK":
+        size_factor *= 0.5
+    if not bool(ctx.wall.strong_path):
+        size_factor *= 0.75
+
+    return FusionSetup(
+        status=status,
+        symbol=ctx.symbol,
+        ts_utc=ctx.ts_utc,
+        side=side,
+        regime_class=regime_class,
+        entry=float(entry),
+        entry_zone=entry_zone,
+        sl=float(sl),
+        sl_source=str(sl_source),
+        tp=tp_values,
+        tp_sources=tp_sources,
+        rr=None if rr is None else float(rr),
+        size_factor=float(size_factor),
+        reasons=reasons,
+        metadata={
+            "entry_source": entry_source,
+            "wall_strong_path": bool(ctx.wall.strong_path),
+            "wall_projected_path": str(ctx.wall.projected_path),
+            "itee_bias": str(ctx.itee.combined_bias),
+            "itee_override": str(itee_override or ""),
+            "avandra_score": int(ctx.avandra.score),
+        },
+    )

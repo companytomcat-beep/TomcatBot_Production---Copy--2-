@@ -269,7 +269,9 @@ class WallHunterConfig(BaseModel):
 class StrategyBlueprintConfig(BaseModel):
     enabled: bool = False
     shadow_mode: bool = True
+    engine_version: str = "v1"
     dump_json: bool = True
+    candle_audit_enabled: bool = True
     dump_path: str = "backtest/output"
     min_size_factor: float = 0.25
     mode: str = "conservative"
@@ -345,6 +347,43 @@ class ConfigLoader:
             return None
 
     @staticmethod
+    def _default_config_path() -> str:
+        return os.path.abspath(
+            os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'config.yaml')
+        )
+
+    @staticmethod
+    def _should_merge_with_base(path: str) -> bool:
+        try:
+            normalized = os.path.normcase(os.path.abspath(path))
+            profiles_root = os.path.normcase(
+                os.path.abspath(
+                    os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'profiles')
+                )
+            )
+            return normalized.startswith(profiles_root + os.sep)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _read_yaml_mapping(path: str) -> Dict[str, Any]:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw = yaml.safe_load(f) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f'Config root must be a mapping, got: {type(raw).__name__}')
+        return raw
+
+    @staticmethod
+    def _deep_merge_config(base: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(base or {})
+        for key, value in (overlay or {}).items():
+            if isinstance(out.get(key), dict) and isinstance(value, dict):
+                out[key] = ConfigLoader._deep_merge_config(out.get(key) or {}, value)
+            else:
+                out[key] = value
+        return out
+
+    @staticmethod
     def _merge_env_secrets(raw: Dict[str, Any]) -> Dict[str, Any]:
         """Merge secrets from environment/.env over config secrets."""
         root_dir = os.path.dirname(os.path.dirname(__file__))
@@ -384,24 +423,27 @@ class ConfigLoader:
         if path is None and self._loaded and self._resolved_path:
             p_raw = self._resolved_path
         else:
-            p_raw = path or self._path or os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'config.yaml')
+            p_raw = path or self._path or self._default_config_path()
         p = os.path.abspath(p_raw)
         with self._lock:
             if self._loaded and self._resolved_path is None and path is None and not force_reload:
                 # test/manual injection mode: keep in-memory payload when no file path was bound.
                 return self._data
+            merge_with_base = self._should_merge_with_base(p)
+            base_path = self._default_config_path()
             current_mtime_ns = self._safe_mtime_ns(p)
+            if merge_with_base:
+                current_mtime_ns = hash((current_mtime_ns, self._safe_mtime_ns(base_path)))
             same_path = bool(self._resolved_path == p)
             if self._loaded and same_path and not force_reload:
                 # Keep cached config only when file timestamp is unchanged.
                 if current_mtime_ns is None or self._mtime_ns == current_mtime_ns:
                     return self._data
             try:
-                with open(p, 'r', encoding='utf-8') as f:
-                    raw = yaml.safe_load(f) or {}
-
-                if not isinstance(raw, dict):
-                    raise ValueError(f'Config root must be a mapping, got: {type(raw).__name__}')
+                raw = self._read_yaml_mapping(p)
+                if merge_with_base:
+                    base_raw = self._read_yaml_mapping(base_path)
+                    raw = self._deep_merge_config(base_raw, raw)
 
                 raw = self._merge_env_secrets(raw)
                 cfg = _ConfigModel(**raw)

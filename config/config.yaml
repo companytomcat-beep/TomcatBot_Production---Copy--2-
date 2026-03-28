@@ -102,6 +102,7 @@ strategy:
   backtest_disable_news_filter: true
 strategy_blueprint:
   enabled: true
+  engine_version: v1
   shadow_mode: false
   dump_json: true
   dump_path: backtest/output

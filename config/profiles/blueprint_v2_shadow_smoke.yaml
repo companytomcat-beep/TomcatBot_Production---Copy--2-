@@ -1,0 +1,36 @@
+mt5: {}
+risk: {}
+symbols:
+  - USDJPY
+strategy:
+  trend_tf: H4
+  confirm_tf: H1
+  entry_tf: M15
+  min_rr_quality_floor: 1.0
+  rr_quality_guard_enabled: true
+  backtest_disable_news_filter: true
+strategy_blueprint:
+  enabled: true
+  engine_version: v2_shadow
+  shadow_mode: false
+  dump_json: false
+modules:
+  itee:
+    enabled: true
+  avandra:
+    enabled: true
+  ghost_sl:
+    enabled: true
+  wall_hunter:
+    enabled: true
+itee:
+  min_candles: 200
+  recommended_candles: 500
+avandra:
+  require_delta: false
+  set_ready_threshold: 65
+  a_plus_threshold: 90
+ghost_sl:
+  tick_size: null
+wall_hunter:
+  top_k_liquidity: 10

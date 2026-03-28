@@ -1,3 +1,4 @@
+import os
 import yaml
 import pytest
 import time
@@ -111,3 +112,22 @@ def test_loader_hot_reloads_when_file_changes(tmp_path):
 
     second = loader.load(path=str(p))
     assert float(second['strategy']['min_rr_quality_floor']) == 0.8
+
+
+def test_profile_paths_merge_over_base_config():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    profile_path = os.path.join(root, "config", "profiles", "blueprint_v2_active_fast.yaml")
+
+    loader = config_loader.ConfigLoader()
+    loader._loaded = False
+    loader._resolved_path = None
+    loader._mtime_ns = None
+
+    data = loader.load(path=profile_path, force_reload=True)
+
+    assert float(data["execution"]["be_trigger_rr"]) == 1.0
+    assert int(data["execution"]["be_offset_ticks"]) == 2
+    assert float(data["execution"]["trailing_start_rr"]) == 1.6
+    assert float(data["execution"]["trailing_step_rr"]) == 0.5
+    assert bool(data["execution"]["time_mgmt_enabled"]) is True
+    assert str(data["strategy_blueprint"]["engine_version"]) == "v2_active"

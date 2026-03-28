@@ -67,33 +67,38 @@ def _last_break_index(candles: Sequence[Candle], *, direction: str) -> Optional[
     return None
 
 
-def _find_order_block(candles: Sequence[Candle], *, direction: str, tf: str) -> Optional[POIZone]:
+def _collect_order_blocks(candles: Sequence[Candle], *, direction: str, tf: str) -> List[POIZone]:
     brk = _last_break_index(candles, direction=direction)
     if brk is None:
-        return None
+        return []
     side = str(direction).upper()
     start = max(0, brk - 30)
+    out: List[POIZone] = []
     for i in range(brk - 1, start - 1, -1):
         c = candles[i]
         is_bear = float(c.close) < float(c.open)
         is_bull = float(c.close) > float(c.open)
         if side == "BUY" and is_bear:
-            return POIZone(
-                top=float(c.high),
-                bottom=float(c.low),
-                tf=str(tf),
-                kind="OB",
-                direction="BUY",
+            out.append(
+                POIZone(
+                    top=float(c.high),
+                    bottom=float(c.low),
+                    tf=str(tf),
+                    kind="OB",
+                    direction="BUY",
+                )
             )
         if side == "SELL" and is_bull:
-            return POIZone(
-                top=float(c.high),
-                bottom=float(c.low),
-                tf=str(tf),
-                kind="OB",
-                direction="SELL",
+            out.append(
+                POIZone(
+                    top=float(c.high),
+                    bottom=float(c.low),
+                    tf=str(tf),
+                    kind="OB",
+                    direction="SELL",
+                )
             )
-    return None
+    return out
 
 
 def _find_breaker(candles: Sequence[Candle], *, direction: str, tf: str) -> Optional[POIZone]:
@@ -125,7 +130,8 @@ def _select_poi_for_tf(
     side = str(direction).upper()
     if side not in {"BUY", "SELL"} or not candles:
         return None
-    ob = _find_order_block(candles, direction=side, tf=tf)
+    order_blocks = _collect_order_blocks(candles, direction=side, tf=tf)
+    ob = order_blocks[0] if order_blocks else None
     fvg_list = _detect_fvg(candles, direction=side, tf=tf)
     breaker = _find_breaker(candles, direction=side, tf=tf)
 
@@ -143,8 +149,8 @@ def _select_poi_for_tf(
     if breaker is not None:
         return breaker
 
-    if ob is not None:
-        return ob
+    if order_blocks:
+        return max(order_blocks, key=lambda z: abs(_zone_mid(z) - float(current_price)))
 
     if fvg_list:
         return min(fvg_list, key=lambda z: abs(_zone_mid(z) - float(current_price)))

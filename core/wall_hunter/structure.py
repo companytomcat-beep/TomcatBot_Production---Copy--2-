@@ -32,6 +32,8 @@ def detect_structure_events(
 ) -> Tuple[List[StructureEvent], str]:
     events: List[StructureEvent] = []
     trend = "UNKNOWN"  # UNKNOWN | UP | DOWN
+    broken_high_pivots = set()
+    broken_low_pivots = set()
 
     for i, c in enumerate(candles):
         atr = atr14_values[i] if i < len(atr14_values) else None
@@ -61,10 +63,19 @@ def detect_structure_events(
             broken = swing_high
             ev_type = "CHoCH" if trend == "DOWN" else "BOS"
             direction = "BULL"
+            broken_key = ("HIGH", int(broken.index if broken is not None else -1))
         else:
             broken = swing_low
             ev_type = "CHoCH" if trend == "UP" else "BOS"
             direction = "BEAR"
+            broken_key = ("LOW", int(broken.index if broken is not None else -1))
+
+        if broken is None:
+            continue
+        if direction == "BULL" and broken_key in broken_high_pivots:
+            continue
+        if direction == "BEAR" and broken_key in broken_low_pivots:
+            continue
 
         sma_v = sma_vol20_values[i] if i < len(sma_vol20_values) else None
         institutional_confirmed = bool(
@@ -88,6 +99,10 @@ def detect_structure_events(
                 sma_vol20=None if sma_v is None else float(sma_v),
             )
         )
+        if direction == "BULL":
+            broken_high_pivots.add(broken_key)
+        else:
+            broken_low_pivots.add(broken_key)
 
         if institutional_confirmed and ev_type == "BOS":
             trend = "UP" if direction == "BULL" else "DOWN"
@@ -102,4 +117,3 @@ def last_confirmed_direction(events: Sequence[StructureEvent]) -> str:
         if bool(ev.institutional_confirmed):
             return "UP" if str(ev.direction) == "BULL" else "DOWN"
     return "UNKNOWN"
-

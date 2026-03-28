@@ -1629,6 +1629,58 @@ def test_generate_blueprint_signals_passes_runtime_candles_directly_to_avandra(m
     assert int(seen["m15_ts"]) > 0
 
 
+def test_generate_blueprint_signals_excludes_open_higher_tf_candle_for_itee_and_wall(monkeypatch):
+    start = datetime(2026, 2, 20, tzinfo=timezone.utc)
+    frames = {
+        "D1": _mk_df(20, start, 1440, 1.0500),
+        "H4": _mk_df(40, start, 240, 1.0700),
+        "H1": _mk_df(80, start, 60, 1.0800),
+        "M15": _mk_df(120, start, 15, 1.0900),
+    }
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "shadow_mode": False, "dump_json": False},
+        "modules": {
+            "itee": {"enabled": True},
+            "avandra": {"enabled": True},
+            "ghost_sl": {"enabled": True},
+            "wall_hunter": {"enabled": True},
+        },
+        "ghost_sl": {"tick_size": 0.0001},
+    }
+    seen = {}
+
+    def fake_itee(d1, h4, h1, **kwargs):
+        seen["itee_lengths"] = (len(d1), len(h4), len(h1))
+        return _itee_result(entry_ready=False)
+
+    def fake_wall(h4, **kwargs):
+        seen["wall_length"] = len(h4)
+        return SimpleNamespace(
+            liquidity_pools=[],
+            order_blocks=[],
+            fvg_zones=[],
+            sweeps=[],
+            projected_path=SimpleNamespace(direction="", target_level=None),
+        )
+
+    monkeypatch.setattr(rb, "analyze_itee", fake_itee)
+    monkeypatch.setattr(rb, "analyze_avandra", lambda *args, **kwargs: _avandra_result())
+    monkeypatch.setattr(rb, "compute_sl_package", lambda *args, **kwargs: _ghost_result())
+    monkeypatch.setattr(rb, "analyze_4h_context", fake_wall)
+
+    signals, setup = rb.generate_blueprint_signals(
+        symbol="EURUSD",
+        frames_by_tf=frames,
+        cfg=cfg,
+        symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
+    )
+
+    assert setup is not None
+    assert signals == []
+    assert seen["itee_lengths"] == (19, 39, 79)
+    assert seen["wall_length"] == 39
+
+
 def test_build_data_bundle_reuses_cached_timeframe_conversions(monkeypatch):
     rb._BUNDLE_TF_CACHE.clear()
     start = datetime(2026, 2, 20, tzinfo=timezone.utc)

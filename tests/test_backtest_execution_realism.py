@@ -43,6 +43,29 @@ def _open_buy(broker: BacktestBroker) -> str:
     return str(res["ticket"])
 
 
+def test_open_trade_tracks_fill_bar_index_separately_from_signal_bar_index():
+    broker = BacktestBroker(symbol_info=_base_symbol_info(), initial_balance=10000.0)
+    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    res = broker.open_trade(
+        symbol=SYMBOL,
+        side="SELL",
+        entry_price=1.2000,
+        volume=0.10,
+        sl=1.2010,
+        tp=1.1980,
+        signal_time=t0,
+        entry_time=t0,
+        risk_percent=1.0,
+        confidence=0.8,
+        source_bar_index=10,
+        entry_bar_index=11,
+    )
+    assert res.get("success") is True
+    pos = broker.open_positions[str(res["ticket"])]
+    assert pos["signal_bar_index"] == 10
+    assert pos["entry_bar_index"] == 11
+
+
 def test_entry_fill_price_uses_bid_ask_offsets_when_enabled():
     broker = BacktestBroker(symbol_info=_base_symbol_info(), initial_balance=10000.0)
     assert broker.compute_entry_fill_price(SYMBOL, "BUY", 1.2000) == pytest.approx(1.2001)

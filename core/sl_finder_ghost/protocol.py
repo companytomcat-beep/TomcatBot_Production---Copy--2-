@@ -93,6 +93,21 @@ def _fail_all(result: GhostSLResult, status: str, gate_name: str) -> GhostSLResu
     return result
 
 
+def _set_tf_failure(
+    result: GhostSLResult,
+    tf_name: str,
+    status: str,
+    gate_name: str,
+    *,
+    anchor_type: str = "NONE",
+) -> None:
+    tf_res = getattr(result, str(tf_name))
+    tf_res.status = str(status)
+    tf_res.gate_failed = str(gate_name)
+    tf_res.anchor_type = str(anchor_type)
+    tf_res.sl_price = None
+
+
 def _slice_and_gap_check(candles: Sequence[Candle], tf: str) -> Tuple[List[Candle], Optional[str]]:
     cfg = _TF_RULES[str(tf)]
     need = int(cfg["slice"])
@@ -199,6 +214,26 @@ def _calc_tf_sl(
     if not math.isfinite(float(rounded)):
         _audit(audit, "G8", False, GhostStatusCode.ERR_MATH_NAN, {"tf": tf}, {"sl": rounded})
         return None, GhostStatusCode.ERR_MATH_NAN, meta
+    if direction == "BUY" and float(rounded) >= float(entry):
+        _audit(
+            audit,
+            "G8",
+            False,
+            GhostStatusCode.ERR_LOGIC_VIOLATION,
+            {"tf": tf, "direction": direction, "entry": float(entry)},
+            {"sl_localized": float(rounded)},
+        )
+        return None, GhostStatusCode.ERR_LOGIC_VIOLATION, meta
+    if direction == "SELL" and float(rounded) <= float(entry):
+        _audit(
+            audit,
+            "G8",
+            False,
+            GhostStatusCode.ERR_LOGIC_VIOLATION,
+            {"tf": tf, "direction": direction, "entry": float(entry)},
+            {"sl_localized": float(rounded)},
+        )
+        return None, GhostStatusCode.ERR_LOGIC_VIOLATION, meta
 
     _audit(
         audit,
@@ -261,23 +296,36 @@ def run_ghost_protocol(
 
     # Gate 1: Sandbox + gap check
     slices: Dict[str, List[Candle]] = {}
+    active_tfs: List[str] = []
     for tf_name, candles in (("H4", h4), ("H1", h1), ("M15", m15)):
         slc, err = _slice_and_gap_check(candles, tf_name)
         if err is not None:
             _audit(audit, "G1", False, err, {"tf": tf_name, "len": len(candles)}, {})
-            return _fail_all(result, err, "G1")
+            _set_tf_failure(result, tf_name, err, "G1")
+            continue
         slices[tf_name] = slc
-    _audit(audit, "G1", True, GhostStatusCode.PASS, {"lens": {k: len(v) for k, v in slices.items()}}, {})
+        active_tfs.append(tf_name)
+    _audit(
+        audit,
+        "G1",
+        bool(active_tfs),
+        GhostStatusCode.PASS if active_tfs else GhostStatusCode.ERR_INCOMPLETE_DATA,
+        {"lens": {k: len(v) for k, v in slices.items()}},
+        {"active_tfs": list(active_tfs)},
+    )
+    if not active_tfs:
+        return result
 
     # Gate 2: Catalog
     contexts: Dict[str, Dict[str, Any]] = {}
-    for tf_name in ("H4", "H1", "M15"):
+    for tf_name in list(active_tfs):
         cands = slices[tf_name]
         cat = catalog_anchors(cands)
         anchors = cat.get("anchors", [])
         if not anchors:
             _audit(audit, "G2", False, GhostStatusCode.FAILED_NO_ANCHOR, {"tf": tf_name}, {})
-            return _fail_all(result, GhostStatusCode.FAILED_NO_ANCHOR, "G2")
+            _set_tf_failure(result, tf_name, GhostStatusCode.FAILED_NO_ANCHOR, "G2")
+            continue
         contexts[tf_name] = {
             "candles": cands,
             "full_candles": list({"H4": h4, "H1": h1, "M15": m15}[tf_name]),
@@ -285,47 +333,109 @@ def run_ghost_protocol(
             "atr_series": cat.get("atr14", []),
             "vol_sma20": cat.get("vol_sma20", []),
         }
-    _audit(audit, "G2", True, GhostStatusCode.PASS, {}, {"anchor_counts": {k: len(v["anchors"]) for k, v in contexts.items()}})
+    active_tfs = [tf_name for tf_name in ("H4", "H1", "M15") if tf_name in contexts]
+    _audit(
+        audit,
+        "G2",
+        bool(active_tfs),
+        GhostStatusCode.PASS if active_tfs else GhostStatusCode.FAILED_NO_ANCHOR,
+        {},
+        {"anchor_counts": {k: len(v["anchors"]) for k, v in contexts.items()}, "active_tfs": list(active_tfs)},
+    )
+    if not active_tfs:
+        return result
 
     # Gate 3: Bias
-    for tf_name in ("H4", "H1", "M15"):
+    for tf_name in list(active_tfs):
         b = derive_bias(contexts[tf_name]["candles"])
         contexts[tf_name]["bias"] = b
         if str(b.bias) == "Neutral":
             _audit(audit, "G3", False, GhostStatusCode.FAILED_NEUTRAL, {"tf": tf_name}, {"reason": b.reason})
-            return _fail_all(result, GhostStatusCode.FAILED_NEUTRAL, "G3")
+            _set_tf_failure(result, tf_name, GhostStatusCode.FAILED_NEUTRAL, "G3")
+            contexts.pop(tf_name, None)
+    active_tfs = [tf_name for tf_name in ("H4", "H1", "M15") if tf_name in contexts]
     _audit(
         audit,
         "G3",
-        True,
-        GhostStatusCode.PASS,
+        bool(active_tfs),
+        GhostStatusCode.PASS if active_tfs else GhostStatusCode.FAILED_NEUTRAL,
         {},
-        {"biases": {k: contexts[k]["bias"].bias for k in ("H4", "H1", "M15")}},
+        {"biases": {k: contexts[k]["bias"].bias for k in active_tfs}, "active_tfs": list(active_tfs)},
     )
+    if not active_tfs:
+        return result
 
     # Gate 4: Coherence
-    ok, coh_reason = coherence_pass(
-        contexts["H4"]["bias"].bias,
-        contexts["H1"]["bias"].bias,
-        contexts["M15"]["bias"].bias,
+    ref_tf = next((tf_name for tf_name in ("H4", "H1", "M15") if tf_name in contexts), None)
+    ref_bias = str(contexts[ref_tf]["bias"].bias) if ref_tf is not None else "Neutral"
+    coherence_mismatches: List[Dict[str, Any]] = []
+    for tf_name in list(active_tfs):
+        tf_bias = str(contexts[tf_name]["bias"].bias)
+        if tf_bias != ref_bias:
+            mismatch = {
+                "tf": tf_name,
+                "tf_bias": tf_bias,
+                "reference_tf": ref_tf,
+                "reference_bias": ref_bias,
+                "kept_for_later_side_validation": True,
+            }
+            coherence_mismatches.append(mismatch)
+            _audit(
+                audit,
+                "G4",
+                False,
+                GhostStatusCode.FAILED_COHERENCE,
+                {"tf": tf_name, "reference_tf": ref_tf, "reference_bias": ref_bias},
+                {"tf_bias": tf_bias, "kept_for_later_side_validation": True},
+            )
+    active_tfs = [tf_name for tf_name in ("H4", "H1", "M15") if tf_name in contexts]
+    if ref_tf is not None and active_tfs:
+        coh_reason = coherence_pass(
+            str(contexts["H4"]["bias"].bias) if "H4" in contexts else "Neutral",
+            str(contexts["H1"]["bias"].bias) if "H1" in contexts else "Neutral",
+            str(contexts["M15"]["bias"].bias) if "M15" in contexts else "Neutral",
+        )[1]
+    else:
+        coh_reason = "NO_ACTIVE_TF"
+    _audit(
+        audit,
+        "G4",
+        bool(active_tfs),
+        GhostStatusCode.PASS if active_tfs else GhostStatusCode.FAILED_COHERENCE,
+        {"reason": coh_reason, "reference_tf": ref_tf, "reference_bias": ref_bias},
+        {
+            "active_tfs": list(active_tfs),
+            "biases": {k: str(contexts[k]["bias"].bias) for k in active_tfs},
+            "mismatches": coherence_mismatches,
+        },
     )
-    if not ok:
-        _audit(audit, "G4", False, GhostStatusCode.FAILED_COHERENCE, {"reason": coh_reason}, {})
-        return _fail_all(result, GhostStatusCode.FAILED_COHERENCE, "G4")
-    _audit(audit, "G4", True, GhostStatusCode.PASS, {"reason": coh_reason}, {})
+    if not active_tfs:
+        return result
 
     # Gate 5: Selection
-    for tf_name in ("H4", "H1", "M15"):
+    for tf_name in list(active_tfs):
         bias = contexts[tf_name]["bias"].bias
         selected = select_primary_anchor(contexts[tf_name]["anchors"], bias=bias, entry=float(entry))
         if selected is None:
             _audit(audit, "G5", False, GhostStatusCode.FAILED_NULL_SELECTION, {"tf": tf_name, "bias": bias}, {})
-            return _fail_all(result, GhostStatusCode.FAILED_NULL_SELECTION, "G5")
+            _set_tf_failure(result, tf_name, GhostStatusCode.FAILED_NULL_SELECTION, "G5")
+            contexts.pop(tf_name, None)
+            continue
         contexts[tf_name]["selected"] = selected
-    _audit(audit, "G5", True, GhostStatusCode.PASS, {}, {"selected": {k: contexts[k]["selected"].to_dict() for k in ("H4", "H1", "M15")}})
+    active_tfs = [tf_name for tf_name in ("H4", "H1", "M15") if tf_name in contexts]
+    _audit(
+        audit,
+        "G5",
+        bool(active_tfs),
+        GhostStatusCode.PASS if active_tfs else GhostStatusCode.FAILED_NULL_SELECTION,
+        {},
+        {"selected": {k: contexts[k]["selected"].to_dict() for k in active_tfs}, "active_tfs": list(active_tfs)},
+    )
+    if not active_tfs:
+        return result
 
     # Gate 6..8: Side law + calibration + localize
-    for tf_name in ("H4", "H1", "M15"):
+    for tf_name in list(active_tfs):
         c = contexts[tf_name]
         bias = c["bias"].bias
         selected: AnchorCandidate = c["selected"]
@@ -345,22 +455,33 @@ def run_ghost_protocol(
             tf_res.gate_failed = "G6" if err == GhostStatusCode.ERR_LOGIC_VIOLATION else ("G8" if err == GhostStatusCode.ERR_MATH_NAN else "G7")
             tf_res.anchor_type = f"{selected.anchor_type}_{selected.grade}"
             tf_res.sl_price = None
-            return _fail_all(result, err, tf_res.gate_failed or "G7")
+            contexts.pop(tf_name, None)
+            continue
 
         tf_res.sl_price = float(sl)
         tf_res.status = GhostStatusCode.PASS
         tf_res.gate_failed = None
         tf_res.anchor_type = f"{selected.anchor_type}_{selected.grade}"
 
-    # Post risk and hash from M15 (execution TF)
-    chosen_tf = "M15"
+    active_tfs = [
+        tf_name
+        for tf_name in ("M15", "H1", "H4")
+        if str(getattr(getattr(result, tf_name), "status", "")).upper() == GhostStatusCode.PASS
+    ]
+    if not active_tfs:
+        _audit(audit, "POST", False, GhostStatusCode.FAILED_NULL_SELECTION, {"entry": float(entry)}, {"active_tfs": []})
+        return result
+
+    # Post risk and hash from the highest-priority passing TF.
+    chosen_tf = str(active_tfs[0])
     chosen_bias = contexts[chosen_tf]["bias"].bias
-    chosen_anchor = result.M15.anchor_type
-    chosen_sl = result.M15.sl_price
+    chosen_anchor = getattr(result, chosen_tf).anchor_type
+    chosen_sl = getattr(result, chosen_tf).sl_price
 
     if chosen_sl is None or not math.isfinite(float(chosen_sl)):
         _audit(audit, "POST", False, GhostStatusCode.ERR_MATH_NAN, {}, {"sl": chosen_sl})
-        return _fail_all(result, GhostStatusCode.ERR_MATH_NAN, "POST")
+        _set_tf_failure(result, chosen_tf, GhostStatusCode.ERR_MATH_NAN, "POST", anchor_type=str(chosen_anchor))
+        return result
 
     risk_pct = abs(float(entry) - float(chosen_sl)) / max(1e-12, abs(float(entry))) * 100.0
     result.risk_dist_pct = float(risk_pct)
@@ -371,7 +492,7 @@ def run_ghost_protocol(
         "POST",
         True,
         GhostStatusCode.PASS,
-        {"entry": float(entry), "sl": float(chosen_sl)},
+        {"entry": float(entry), "sl": float(chosen_sl), "chosen_tf": str(chosen_tf)},
         {
             "risk_dist_pct": float(result.risk_dist_pct),
             "risk_status": str(result.risk_status),

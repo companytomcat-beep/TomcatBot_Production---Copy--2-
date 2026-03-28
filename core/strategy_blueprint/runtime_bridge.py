@@ -96,6 +96,13 @@ def _tf_cache_signature(candles: List[Any]) -> Tuple[int, int, int, float]:
     )
 
 
+def _closed_only_candles(candles: List[Any]) -> List[Any]:
+    seq = list(candles or [])
+    if len(seq) <= 1:
+        return []
+    return seq[:-1]
+
+
 def _itee_cache_key(
     *,
     bundle: DataBundle,
@@ -870,7 +877,7 @@ def _avandra_h4_zone_matches_side(result: Optional[AvandraResult]) -> bool:
     return False
 
 
-def _entry_zone_trade_direction_position(*, setup: Any, side: str) -> str:
+def _entry_zone_trade_direction_position(*, setup: Any, side: str, tolerance: float = 0.0) -> str:
     entry = _resolve_entry_from_setup(setup)
     entry_num = _diag_float(entry)
     if entry_num is None:
@@ -888,28 +895,29 @@ def _entry_zone_trade_direction_position(*, setup: Any, side: str) -> str:
         zone_bottom = zone_top
     if zone_bottom is not None and zone_top is not None and zone_bottom > zone_top:
         zone_bottom, zone_top = zone_top, zone_bottom
+    tol = max(0.0, _diag_float(tolerance) or 0.0)
     side_up = str(side or "").strip().upper()
     if side_up == "BUY":
-        if zone_bottom is not None and entry_num < float(zone_bottom):
+        if zone_bottom is not None and entry_num < (float(zone_bottom) - tol):
             return "BEFORE_ZONE"
-        if zone_top is not None and entry_num > float(zone_top):
+        if zone_top is not None and entry_num > (float(zone_top) + tol):
             return "BEYOND_ZONE"
         return "IN_ZONE"
     if side_up == "SELL":
-        if zone_top is not None and entry_num > float(zone_top):
+        if zone_top is not None and entry_num > (float(zone_top) + tol):
             return "BEFORE_ZONE"
-        if zone_bottom is not None and entry_num < float(zone_bottom):
+        if zone_bottom is not None and entry_num < (float(zone_bottom) - tol):
             return "BEYOND_ZONE"
         return "IN_ZONE"
     return ""
 
 
-def _entry_is_before_setup_zone_in_trade_direction(*, setup: Any, side: str) -> bool:
-    return _entry_zone_trade_direction_position(setup=setup, side=side) == "BEFORE_ZONE"
+def _entry_is_before_setup_zone_in_trade_direction(*, setup: Any, side: str, tolerance: float = 0.0) -> bool:
+    return _entry_zone_trade_direction_position(setup=setup, side=side, tolerance=tolerance) == "BEFORE_ZONE"
 
 
-def _entry_is_beyond_setup_zone_in_trade_direction(*, setup: Any, side: str) -> bool:
-    return _entry_zone_trade_direction_position(setup=setup, side=side) == "BEYOND_ZONE"
+def _entry_is_beyond_setup_zone_in_trade_direction(*, setup: Any, side: str, tolerance: float = 0.0) -> bool:
+    return _entry_zone_trade_direction_position(setup=setup, side=side, tolerance=tolerance) == "BEYOND_ZONE"
 
 
 def _can_accept_explicit_d1_range_contract(
@@ -917,6 +925,7 @@ def _can_accept_explicit_d1_range_contract(
     setup: Any,
     result: Optional[ITEEResult],
     actual_avandra: Optional[AvandraResult],
+    entry_zone_tolerance: float = 0.0,
 ) -> bool:
     if setup is None or result is None or actual_avandra is None:
         return False
@@ -942,9 +951,9 @@ def _can_accept_explicit_d1_range_contract(
     if not _avandra_h4_zone_matches_side(actual_avandra):
         return False
     side = str(getattr(actual_avandra.execution, "side", "") or getattr(setup, "side", "") or "").strip().upper()
-    if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side):
+    if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side, tolerance=entry_zone_tolerance):
         return False
-    if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
+    if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side, tolerance=entry_zone_tolerance):
         return False
     if str(getattr(result, "trend_phase", "") or "").strip().upper() == "EXHAUSTED":
         return False
@@ -956,6 +965,7 @@ def _explicit_d1_range_reject_reason(
     setup: Any,
     result: Optional[ITEEResult],
     actual_avandra: Optional[AvandraResult],
+    entry_zone_tolerance: float = 0.0,
 ) -> str:
     if (
         result is not None
@@ -972,9 +982,9 @@ def _explicit_d1_range_reject_reason(
         and _avandra_h4_zone_matches_side(actual_avandra)
     ):
         side = str(getattr(actual_avandra.execution, "side", "") or getattr(setup, "side", "") or "").strip().upper()
-        if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side):
+        if _entry_is_before_setup_zone_in_trade_direction(setup=setup, side=side, tolerance=entry_zone_tolerance):
             return "D1_RANGE_ENTRY_BEFORE_ZONE"
-        if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side):
+        if _entry_is_beyond_setup_zone_in_trade_direction(setup=setup, side=side, tolerance=entry_zone_tolerance):
             return "D1_RANGE_ENTRY_BEYOND_ZONE"
         if (
             str(getattr(setup, "state", "") or "").strip().upper() == STATE_EXECUTE_READY
@@ -1407,9 +1417,9 @@ def _build_runners(
     def run_itee(bundle: DataBundle) -> ITEEResultStub:
         min_candles = max(10, int((itee_cfg or {}).get("min_candles", 200)))
         analysis_window = max(10, int((itee_cfg or {}).get("analysis_window", 200)))
-        d1_candles = list(bundle.timeframes.get("D1", []))
-        h4_candles = list(bundle.timeframes.get("H4", []))
-        h1_candles = list(bundle.timeframes.get("H1", []))
+        d1_candles = _closed_only_candles(list(bundle.timeframes.get("D1", [])))
+        h4_candles = _closed_only_candles(list(bundle.timeframes.get("H4", [])))
+        h1_candles = _closed_only_candles(list(bundle.timeframes.get("H1", [])))
         if not d1_candles or not h4_candles or not h1_candles:
             actual_results["itee_cache_hit"] = False
             actual_results["itee"] = None
@@ -1523,7 +1533,7 @@ def _build_runners(
         return _actual_ghost_to_stub(actual)
 
     def run_wall(bundle: DataBundle) -> WallHunterResultStub:
-        h4 = _module_dicts(list(bundle.timeframes.get("H4", [])))
+        h4 = _module_dicts(_closed_only_candles(list(bundle.timeframes.get("H4", []))))
         pip_size = float(bundle.meta.pip_size or 0.0)
         if not h4 or pip_size <= 0:
             actual_results["wall_hunter"] = None
@@ -1695,16 +1705,19 @@ def generate_blueprint_signals(
 
     if actual_itee is not None and not bool(actual_itee.mtf_bias.entry_ready):
         entry_reason = str(getattr(actual_itee.mtf_bias, "entry_reason", "WAIT"))
+        entry_zone_tolerance = float(bundle.meta.tick_size or 0.0) if entry_anchor_mode == "SIGNAL_BAR_CLOSE" else 0.0
         if entry_reason == "D1_RANGE":
             if not _can_accept_explicit_d1_range_contract(
                 setup=setup,
                 result=actual_itee,
                 actual_avandra=actual_avandra,
+                entry_zone_tolerance=entry_zone_tolerance,
             ):
                 reject_reason = _explicit_d1_range_reject_reason(
                     setup=setup,
                     result=actual_itee,
                     actual_avandra=actual_avandra,
+                    entry_zone_tolerance=entry_zone_tolerance,
                 )
                 emit_diag(
                     detected_count=1,
@@ -2028,6 +2041,108 @@ def generate_runtime_signals(
         )
         lg.warning("[BLUEPRINT] symbol=%s primary strategy disabled; legacy signal path is retired", symbol)
         return [], None
+    bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
+    engine_version = str(bp_cfg.get("engine_version", "v1") or "v1").strip().lower()
+    if engine_version == "v1":
+        return generate_blueprint_signals(
+            symbol=symbol,
+            frames_by_tf=frames_by_tf,
+            cfg=cfg,
+            symbol_info=symbol_info,
+            logger=lg,
+            bar_time=bar_time,
+        )
+
+    from core.strategy_blueprint_v2.runtime import generate_blueprint_signals_v2
+    from core.strategy_blueprint_v2.telemetry import build_shadow_diff
+
+    if engine_version == "v2_active":
+        try:
+            v2_signals, v2_setup, v2_diag = generate_blueprint_signals_v2(
+                symbol=symbol,
+                frames_by_tf=frames_by_tf,
+                cfg=cfg,
+                symbol_info=symbol_info,
+                logger=lg,
+                bar_time=bar_time,
+            )
+        except Exception:
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge.generate_runtime_signals",
+                operation="generate_blueprint_signals_v2_active",
+                logger=lg,
+                symbol=str(symbol),
+                timeframe="M15",
+                recoverable=True,
+            )
+            _set_blueprint_diag(
+                detected_count=0,
+                accepted_count=0,
+                state="ERROR",
+                reason="BLUEPRINT_V2_EXCEPTION",
+                symbol=str(symbol),
+                engine_version="v2_active",
+            )
+            return [], None
+        _set_blueprint_diag(
+            detected_count=1 if v2_setup is not None else 0,
+            accepted_count=len(v2_signals or []),
+            state=str(getattr(v2_setup, "status", "NO_TRADE") or "NO_TRADE"),
+            reason="SIGNAL_ACCEPTED" if v2_signals else ",".join(list(getattr(v2_setup, "reasons", []) or [])[:3]) or "NO_TRADE",
+            symbol=str(symbol),
+            engine_version="v2_active",
+            fusion=v2_diag,
+            module_snapshots=(v2_diag or {}).get("context", {}),
+            orchestrator_snapshot=(v2_diag or {}).get("setup", {}),
+            emitted_signal_snapshot=(v2_diag or {}).get("emitted_signal_snapshot", {}),
+            final_decision_snapshot=(v2_diag or {}).get("setup", {}),
+        )
+        return v2_signals, v2_setup
+
+    if engine_version == "v2_shadow":
+        v1_signals, v1_setup = generate_blueprint_signals(
+            symbol=symbol,
+            frames_by_tf=frames_by_tf,
+            cfg=cfg,
+            symbol_info=symbol_info,
+            logger=lg,
+            bar_time=bar_time,
+        )
+        v1_diag = snapshot_blueprint_diagnostics() or {}
+        try:
+            v2_signals, v2_setup, v2_diag = generate_blueprint_signals_v2(
+                symbol=symbol,
+                frames_by_tf=frames_by_tf,
+                cfg=cfg,
+                symbol_info=symbol_info,
+                logger=lg,
+                bar_time=bar_time,
+            )
+            shadow_diff = build_shadow_diff(
+                v1_signals=v1_signals,
+                v2_signals=v2_signals,
+                v1_state=str(getattr(v1_setup, "state", "") or ""),
+                v2_setup=v2_setup,
+            )
+        except Exception:
+            record_exception(
+                "core.strategy_blueprint.runtime_bridge.generate_runtime_signals",
+                operation="generate_blueprint_signals_v2_shadow",
+                logger=lg,
+                symbol=str(symbol),
+                timeframe="M15",
+                recoverable=True,
+            )
+            v2_signals, v2_setup, v2_diag = [], None, {"engine_version": "v2", "shadow_error": True}
+            shadow_diff = {"shadow_error": True}
+        merged = dict(v1_diag)
+        merged["engine_version"] = "v2_shadow"
+        merged["shadow_v1"] = v1_diag
+        merged["shadow_v2"] = v2_diag
+        merged["shadow_diff"] = shadow_diff
+        _set_blueprint_diag(**merged)
+        return v1_signals, v1_setup
+
     return generate_blueprint_signals(
         symbol=symbol,
         frames_by_tf=frames_by_tf,

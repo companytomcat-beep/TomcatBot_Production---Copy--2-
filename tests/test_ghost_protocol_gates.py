@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from core.sl_finder_ghost.models import AnchorCandidate, Candle, GhostStatusCode
 from core.sl_finder_ghost import protocol as ghost_protocol
 from core.sl_finder_ghost.protocol import run_ghost_protocol
+from core.strategy_blueprint_v2.adapters import adapt_ghost
 
 
 def _gen_bullish(n: int, step: int, start_ts: int, start_price: float) -> list[Candle]:
@@ -39,6 +40,21 @@ def _apply_timestamps(candles: list[Candle], timestamps: list[int]) -> list[Cand
                 volume=c.volume,
             )
         )
+    return out
+
+
+def _gen_neutral(n: int, step: int, start_ts: int, base_price: float) -> list[Candle]:
+    out = []
+    wave = [0.2, -0.2, 0.1, -0.1]
+    price = float(base_price)
+    for i in range(n):
+        move = float(wave[i % len(wave)])
+        o = round(price, 1)
+        c = round(price + move, 1)
+        h = round(max(o, c) + 0.2, 1)
+        l = round(min(o, c) - 0.2, 1)
+        out.append(Candle(timestamp=start_ts + i * step, open=o, high=h, low=l, close=c, volume=100.0 + i))
+        price = round(base_price + wave[(i + 1) % len(wave)], 1)
     return out
 
 
@@ -162,6 +178,144 @@ def test_protocol_full_pass_on_aligned_bullish_data(monkeypatch):
     assert isinstance(res.verification_hash, str) and len(res.verification_hash) > 8
 
 
+def test_protocol_keeps_m15_buy_candidate_when_h4_bias_conflicts(monkeypatch):
+    h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
+    h1 = _gen_neutral(18, 3600, 1_700_000_000, 150.0)
+    m15 = _gen_bullish(24, 900, 1_700_000_000, 100.0)
+    entry = 106.0
+
+    class _Bias:
+        def __init__(self, bias: str):
+            self.bias = bias
+            self.reason = f"TEST_{bias.upper()}"
+            self.events = []
+
+    def _fake_catalog(candles):
+        last_ts = int(candles[-1].timestamp)
+        if len(candles) == 9:
+            anchor = AnchorCandidate(
+                anchor_type="FVG",
+                grade="B",
+                direction="SELL",
+                zone_top=entry + 1.0,
+                zone_bottom=entry + 0.6,
+                index=max(0, len(candles) - 3),
+                timestamp=last_ts,
+                volume_spike=True,
+            )
+        else:
+            anchor = AnchorCandidate(
+                anchor_type="OB",
+                grade="A",
+                direction="BUY",
+                zone_top=entry - 0.6,
+                zone_bottom=entry - 1.0,
+                index=max(0, len(candles) - 3),
+                timestamp=last_ts,
+                volume_spike=True,
+            )
+        return {"anchors": [anchor], "atr14": [1.0] * len(candles), "vol_sma20": [100.0] * len(candles)}
+
+    def _fake_bias(candles):
+        if len(candles) == 9:
+            return _Bias("Bearish")
+        if len(candles) == 12:
+            return _Bias("Neutral")
+        return _Bias("Bullish")
+
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.catalog_anchors", _fake_catalog)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.derive_bias", _fake_bias)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.detect_pivots_n1", lambda _c: ([], []))
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.latest_atr14", lambda _c: 1.0)
+    monkeypatch.setattr(
+        "core.sl_finder_ghost.protocol.select_primary_anchor",
+        lambda anchors, **_k: anchors[0] if anchors else None,
+    )
+
+    res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=entry, tick_size=0.1)
+    adapted = adapt_ghost(res)
+
+    assert res.H4.status == GhostStatusCode.PASS
+    assert res.M15.status == GhostStatusCode.PASS
+    assert adapted.selected_tf == "M15"
+    mismatch_events = [
+        evt
+        for evt in res.audit_log
+        if evt.gate == "G4" and evt.reason == GhostStatusCode.FAILED_COHERENCE and evt.inputs.get("tf") == "M15"
+    ]
+    assert mismatch_events
+    assert mismatch_events[0].outputs.get("kept_for_later_side_validation") is True
+
+
+def test_protocol_keeps_m15_sell_candidate_when_h4_bias_conflicts(monkeypatch):
+    h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
+    h1 = _gen_neutral(18, 3600, 1_700_000_000, 150.0)
+    m15 = _gen_bullish(24, 900, 1_700_000_000, 100.0)
+    entry = 106.0
+
+    class _Bias:
+        def __init__(self, bias: str):
+            self.bias = bias
+            self.reason = f"TEST_{bias.upper()}"
+            self.events = []
+
+    def _fake_catalog(candles):
+        last_ts = int(candles[-1].timestamp)
+        if len(candles) == 9:
+            anchor = AnchorCandidate(
+                anchor_type="OB",
+                grade="A",
+                direction="BUY",
+                zone_top=entry - 0.6,
+                zone_bottom=entry - 1.0,
+                index=max(0, len(candles) - 3),
+                timestamp=last_ts,
+                volume_spike=True,
+            )
+        else:
+            anchor = AnchorCandidate(
+                anchor_type="FVG",
+                grade="B",
+                direction="SELL",
+                zone_top=entry + 1.0,
+                zone_bottom=entry + 0.6,
+                index=max(0, len(candles) - 3),
+                timestamp=last_ts,
+                volume_spike=True,
+            )
+        return {"anchors": [anchor], "atr14": [1.0] * len(candles), "vol_sma20": [100.0] * len(candles)}
+
+    def _fake_bias(candles):
+        if len(candles) == 9:
+            return _Bias("Bullish")
+        if len(candles) == 12:
+            return _Bias("Neutral")
+        return _Bias("Bearish")
+
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.catalog_anchors", _fake_catalog)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.derive_bias", _fake_bias)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.detect_pivots_n1", lambda _c: ([], []))
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.latest_atr14", lambda _c: 1.0)
+    monkeypatch.setattr(
+        "core.sl_finder_ghost.protocol.select_primary_anchor",
+        lambda anchors, **_k: anchors[0] if anchors else None,
+    )
+
+    res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=entry, tick_size=0.1)
+    adapted = adapt_ghost(res)
+
+    assert res.H4.status == GhostStatusCode.PASS
+    assert res.M15.status == GhostStatusCode.PASS
+    assert adapted.selected_tf == "M15"
+    mismatch_events = [
+        evt
+        for evt in res.audit_log
+        if evt.gate == "G4" and evt.reason == GhostStatusCode.FAILED_COHERENCE and evt.inputs.get("tf") == "M15"
+    ]
+    assert mismatch_events
+    assert mismatch_events[0].outputs.get("kept_for_later_side_validation") is True
+
+
 def test_gate1_allows_m15_midnight_maintenance_gap(monkeypatch):
     h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
     h1 = _gen_bullish(18, 3600, 1_700_000_000, 150.0)
@@ -214,3 +368,155 @@ def test_gate1_allows_m15_midnight_maintenance_gap(monkeypatch):
 
     res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=106.0, tick_size=0.1)
     assert res.M15.gate_failed != "G1"
+
+
+def test_protocol_falls_back_to_h1_when_m15_is_neutral(monkeypatch):
+    h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
+    h1 = _gen_bullish(18, 3600, 1_700_000_000, 150.0)
+    m15 = _gen_neutral(24, 900, 1_700_000_000, 100.0)
+    entry = 106.0
+
+    class _Bias:
+        def __init__(self, bias: str):
+            self.bias = bias
+            self.reason = f"TEST_{bias.upper()}"
+            self.events = []
+
+    def _fake_catalog(candles):
+        last_ts = int(candles[-1].timestamp)
+        return {
+            "anchors": [
+                AnchorCandidate(
+                    anchor_type="OB",
+                    grade="A",
+                    direction="BUY",
+                    zone_top=entry - 1.0,
+                    zone_bottom=entry - 1.6,
+                    index=max(0, len(candles) - 3),
+                    timestamp=last_ts,
+                    volume_spike=True,
+                )
+            ],
+            "atr14": [1.0] * len(candles),
+            "vol_sma20": [100.0] * len(candles),
+        }
+
+    def _fake_bias(candles):
+        if len(candles) == 16:
+            return _Bias("Neutral")
+        return _Bias("Bullish")
+
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.catalog_anchors", _fake_catalog)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.derive_bias", _fake_bias)
+
+    res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=entry, tick_size=0.1)
+    adapted = adapt_ghost(res)
+
+    assert res.M15.status == GhostStatusCode.FAILED_NEUTRAL
+    assert res.H1.status == GhostStatusCode.PASS
+    assert adapted.selected_tf == "H1"
+    assert adapted.data_error is False
+
+
+def test_protocol_falls_back_to_h4_when_h1_and_m15_are_neutral(monkeypatch):
+    h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
+    h1 = _gen_neutral(18, 3600, 1_700_000_000, 150.0)
+    m15 = _gen_neutral(24, 900, 1_700_000_000, 100.0)
+    entry = 106.0
+
+    class _Bias:
+        def __init__(self, bias: str):
+            self.bias = bias
+            self.reason = f"TEST_{bias.upper()}"
+            self.events = []
+
+    def _fake_catalog(candles):
+        last_ts = int(candles[-1].timestamp)
+        return {
+            "anchors": [
+                AnchorCandidate(
+                    anchor_type="OB",
+                    grade="A",
+                    direction="BUY",
+                    zone_top=entry - 1.0,
+                    zone_bottom=entry - 1.6,
+                    index=max(0, len(candles) - 3),
+                    timestamp=last_ts,
+                    volume_spike=True,
+                )
+            ],
+            "atr14": [1.0] * len(candles),
+            "vol_sma20": [100.0] * len(candles),
+        }
+
+    def _fake_bias(candles):
+        if len(candles) == 9:
+            return _Bias("Bullish")
+        return _Bias("Neutral")
+
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.catalog_anchors", _fake_catalog)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.derive_bias", _fake_bias)
+
+    res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=entry, tick_size=0.1)
+    adapted = adapt_ghost(res)
+
+    assert res.M15.status == GhostStatusCode.FAILED_NEUTRAL
+    assert res.H1.status == GhostStatusCode.FAILED_NEUTRAL
+    assert res.H4.status == GhostStatusCode.PASS
+    assert adapted.selected_tf == "H4"
+    assert adapted.data_error is False
+
+
+def test_protocol_rejects_side_invalid_localized_stop(monkeypatch):
+    h4 = _gen_bullish(14, 14400, 1_700_000_000, 200.0)
+    h1 = _gen_neutral(18, 3600, 1_700_000_000, 150.0)
+    m15 = _gen_neutral(24, 900, 1_700_000_000, 100.0)
+    entry = 106.0
+
+    class _Bias:
+        def __init__(self, bias: str):
+            self.bias = bias
+            self.reason = f"TEST_{bias.upper()}"
+            self.events = []
+
+    def _fake_catalog(candles):
+        last_ts = int(candles[-1].timestamp)
+        return {
+            "anchors": [
+                AnchorCandidate(
+                    anchor_type="FVG",
+                    grade="B",
+                    direction="BUY",
+                    zone_top=107.2,
+                    zone_bottom=106.8,
+                    index=max(0, len(candles) - 3),
+                    timestamp=last_ts,
+                    volume_spike=True,
+                )
+            ],
+            "atr14": [1.0] * len(candles),
+            "vol_sma20": [100.0] * len(candles),
+        }
+
+    def _fake_bias(candles):
+        if len(candles) == 9:
+            return _Bias("Bullish")
+        return _Bias("Neutral")
+
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.catalog_anchors", _fake_catalog)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.derive_bias", _fake_bias)
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.detect_pivots_n1", lambda _c: ([], []))
+    monkeypatch.setattr("core.sl_finder_ghost.protocol.latest_atr14", lambda _c: 1.0)
+    monkeypatch.setattr(
+        "core.sl_finder_ghost.protocol.select_primary_anchor",
+        lambda anchors, **_k: anchors[0] if anchors else None,
+    )
+
+    res = run_ghost_protocol(h4=h4, h1=h1, m15=m15, entry=entry, tick_size=0.1)
+    adapted = adapt_ghost(res)
+
+    assert res.M15.status == GhostStatusCode.FAILED_NEUTRAL
+    assert res.H1.status == GhostStatusCode.FAILED_NEUTRAL
+    assert res.H4.status == GhostStatusCode.ERR_LOGIC_VIOLATION
+    assert adapted.selected_tf == "NONE"
+    assert adapted.data_error is True

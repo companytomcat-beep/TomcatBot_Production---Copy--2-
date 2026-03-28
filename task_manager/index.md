@@ -116,5 +116,39 @@
 | TASK-0209 | Audit WAIT_H4_RANGE candidate geometry and first-touch quality | done | high | [TASK-0165, TASK-0208] | task_manager/done/TASK-0209-wait-h4-range-geometry-and-first-touch-audit-2026-03-22_12-04-38.md |
 | TASK-0210 | Audit WAIT_H4_RANGE signal-bar-close outcome quality | done | high | [TASK-0165, TASK-0209] | task_manager/done/TASK-0210-audit-wait-h4-range-signal-bar-close-outcome-2026-03-22_13-04-31.md |
 | TASK-0211 | Enable ASIA-only WAIT_H4_RANGE contract | done | high | [TASK-0165, TASK-0210] | task_manager/done/TASK-0211-enable-asia-only-wait-h4-range-contract-2026-03-22_14-06-33.md |
+| TASK-0212 | Audit WAIT_H4_RANGE ASIA dedup collapse | done | high | [TASK-0165, TASK-0211] | task_manager/done/TASK-0212-audit-wait-h4-range-asia-dedup-collapse-2026-03-22_15-03-33.md |
+| TASK-0213 | Run shock-window confirmation for WAIT_H4_RANGE ASIA contract | done | high | [TASK-0165, TASK-0211, TASK-0212] | task_manager/done/TASK-0213-run-shock-window-confirmation-for-wait-h4-range-asia-2026-03-22_16-03-01.md |
+| TASK-0214 | Search broader USDJPY window for WAIT_H4_RANGE ASIA occurrences | done | high | [TASK-0165, TASK-0211, TASK-0213] | task_manager/done/TASK-0214-search-broader-usdjpy-wait-h4-range-asia-window-2026-03-22_17-03-00.md |
+| TASK-0215 | Audit WAIT_H4_RANGE ASIA trade outcomes | done | high | [TASK-0165, TASK-0214] | task_manager/done/TASK-0215-audit-wait-h4-range-asia-trade-outcomes-2026-03-22_18-05-17.md |
+| TASK-0216 | Summarize last 7 days of task-manager work | done | low | [] | task_manager/done/TASK-0216-summarize-last-7-days-work-2026-03-27_00-10-59.md |
+| TASK-0217 | Assess full rewrite versus targeted blueprint redesign | done | high | [TASK-0165, TASK-0216] | task_manager/done/TASK-0217-assess-full-rewrite-vs-targeted-blueprint-redesign-2026-03-27_05-27-13.md |
+| TASK-0218 | Audit module prompts against implementation | done | critical | [TASK-0165, TASK-0217] | task_manager/done/TASK-0218-audit-module-prompts-against-implementation-2026-03-27_05-36-39.md |
+| TASK-0219 | Implement blueprint v2 fusion engine | done | critical | [TASK-0217, TASK-0218] | task_manager/done/TASK-0219-implement-blueprint-v2-fusion-engine-2026-03-27_06-31-31.md |
+| TASK-0220 | Validate blueprint v2 on fixed USDJPY windows | done | critical | [TASK-0219] | task_manager/done/TASK-0220-validate-blueprint-v2-on-fixed-usdjpy-windows-2026-03-27_07-34-38.md |
+| TASK-0221 | Run blueprint v2 lab scenarios one by one | done | critical | [TASK-0219, TASK-0220] | task_manager/done/TASK-0221-run-blueprint-v2-lab-scenarios-one-by-one-2026-03-27_09-46-18.md |
+| TASK-0222 | Build raw module lab audit for all synthetic scenarios | done | critical | [TASK-0219, TASK-0220, TASK-0221] | task_manager/done/TASK-0222-build-raw-module-lab-audit-for-all-scenarios-2026-03-27_10-42-17.md |
+| TASK-0223 | Expand raw module lab and fix confirmed module gaps | done | critical | [TASK-0222] | task_manager/done/TASK-0223-expand-raw-module-lab-and-fix-confirmed-module-gaps-2026-03-27_12-03-28.md |
+| TASK-0224 | Build v2 shadow gap audit and run real window | done | critical | [TASK-0220, TASK-0223] | task_manager/done/TASK-0224-build-v2-shadow-gap-audit-and-run-real-window-2026-03-27_12-27-27.md |
+| TASK-0225 | Fix v2 D1-range gating against real shadow gap | todo | critical | [TASK-0224] | task_manager/todo/TASK-0225-fix-v2-d1-range-gating-against-real-shadow-gap-2026-03-27_12-56-07.md |
+| TASK-0226 | Tighten v2 D1-range override with phase guard | done | critical | [TASK-0224, TASK-0225] | task_manager/done/TASK-0226-tighten-v2-d1-range-override-with-phase-guard-2026-03-27_13-18-40.md |
+| TASK-0227 | Diagnose backtest runtime bottleneck versus hardware limit | done | high | [TASK-0226] | task_manager/done/TASK-0227-diagnose-backtest-runtime-bottleneck-vs-hardware-limit-2026-03-27_13-36-20.md |
+| TASK-0228 | Create fast v2 active profile and reduce runtime telemetry overhead | done | critical | [TASK-0227] | task_manager/done/TASK-0228-create-fast-v2-active-profile-and-reduce-runtime-telemetry-overhead-2026-03-27_13-50-10.md |
+| TASK-0229 | Identify current bot strategy and explain smart money | done | low | [] | task_manager/done/TASK-0229-identify-current-strategy-and-explain-smart-money-2026-03-27_13-58-17.md |
+| TASK-0230 | Continue v2 gap reduction and assess edge state | done | critical | [TASK-0226, TASK-0228] | task_manager/done/TASK-0230-continue-v2-gap-reduction-and-assess-edge-state-2026-03-27_14-15-00.md |
+| TASK-0231 | Review bot strategy and technical health | done | high | [] | task_manager/done/TASK-0231-review-bot-strategy-and-technical-health-2026-03-27_14-25-20.md |
+| TASK-0232 | Audit zero-win v2 trades and find major bugs | done | critical | [TASK-0230] | task_manager/done/TASK-0232-audit-zero-win-v2-trades-and-find-major-bugs-2026-03-27_14-51-45.md |
+| TASK-0234 | Remove redundant TASK-0233 and enforce final report rule | done | high | [TASK-0231] | task_manager/done/TASK-0234-remove-redundant-task-0233-and-enforce-final-report-rule-2026-03-27_15-03-57.md |
+| TASK-0235 | Audit four-module opportunity visibility and coordinator misses | in_progress | critical | [TASK-0232] | task_manager/in_progress/TASK-0235-audit-four-module-opportunity-visibility-and-coordinator-misses-2026-03-27_15-25-10.md |
+| TASK-0236 | Explain session impact in current strategy | done | low | [] | task_manager/done/TASK-0236-explain-session-impact-in-current-strategy-2026-03-27_15-52-36.md |
+| TASK-0237 | Repair Wall Hunter stale direction and quantify missed clusters | in_progress | critical | [TASK-0235] | task_manager/in_progress/TASK-0237-repair-wall-hunter-stale-direction-and-quantify-missed-clusters-2026-03-27_16-10-27.md |
+| TASK-0238 | Explain Asia liquidity core | done | low | [] | task_manager/done/TASK-0238-explain-asia-liquidity-core-2026-03-27_16-10-49.md |
+| TASK-0239 | Audit surviving setups and missed opportunity causes | in_progress | critical | [TASK-0237] | task_manager/in_progress/TASK-0239-audit-surviving-setups-and-missed-opportunity-causes-2026-03-27_16-35-42.md |
+| TASK-0240 | Root-cause audit of opportunity clusters and three losses | in_progress | critical | [TASK-0237, TASK-0239] | task_manager/in_progress/TASK-0240-root-cause-audit-of-opportunity-clusters-and-three-losses-2026-03-27_17-20-32.md |
+| TASK-0241 | Calibrate USDJPY module paths starting with wall target semantics | in_progress | critical | [TASK-0240] | task_manager/in_progress/TASK-0241-calibrate-usdjpy-module-paths-starting-with-wall-target-semantics-2026-03-27_18-00-38.md |
+| TASK-0242 | Fix Ghost coherence hierarchy for USDJPY calibration | done | critical | [TASK-0241] | task_manager/done/TASK-0242-fix-ghost-coherence-hierarchy-for-usdjpy-calibration-2026-03-27_18-20-00.md |
+| TASK-0243 | Walk through full bot path from data to execution | in_progress | high | [TASK-0219, TASK-0242] | task_manager/in_progress/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
+| TASK-0244 | Enforce strong four-module confirmation contract in v2 | done | critical | [TASK-0242] | task_manager/done/TASK-0244-enforce-strong-four-module-confirmation-contract-in-v2-2026-03-28_07-55-00.md |
+| TASK-0245 | Audit Wall strong-path collapse and ITEE uncertainty on USDJPY clusters | done | critical | [TASK-0244] | task_manager/done/TASK-0245-audit-wall-strong-path-collapse-and-itee-uncertainty-on-usdjpy-clusters-2026-03-28_05-44-30.md |
+| TASK-0246 | Audit trade management on first strong USDJPY cluster | in_progress | critical | [TASK-0245] | task_manager/in_progress/TASK-0246-audit-trade-management-on-first-strong-usdjpy-cluster-2026-03-28_06-07-41.md |
 
-Last Updated: 2026-03-22 14:13:30
+Last Updated: 2026-03-28 06:07:41

@@ -58,3 +58,10 @@
 ## Handoff Notes
 - This task is registered by the planning chat and is intended for execution by a separate executor.
 - If the executor cannot complete the task, the blocker and exact technical reason must be recorded.
+
+## Final Report
+- Outcome summary:
+- Main findings:
+- Validation result:
+- Changed files:
+- Follow-up or blocker:
