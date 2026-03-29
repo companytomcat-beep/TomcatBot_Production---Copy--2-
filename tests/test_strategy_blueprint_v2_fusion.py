@@ -69,6 +69,18 @@ def _itee_d1_range_blocked(*, h4: str = "UP", h1: str = "DOWN", phase: str = "We
     )
 
 
+def _itee_conditional(*, side: str = "BUY", reason: str = "ITEE_UNCERTAIN", regime: str = "trend") -> ITEEResult:
+    out = _itee(side=side, regime=regime, entry_ready=True)
+    out.flags = ITEEFlags(
+        data_error=False,
+        no_trade=False,
+        uncertain=(reason == "ITEE_UNCERTAIN"),
+        choppy=(reason == "ITEE_CHOPPY"),
+        reason="OK",
+    )
+    return out
+
+
 def _avandra(*, side: str = "BUY", score: int = 88, sl: float = 1.0980, tp1: float = 1.1040, status: str = "SET-READY", zone: str | None = None) -> AvandraResult:
     return AvandraResult(
         asset="USDJPY",
@@ -269,7 +281,7 @@ def test_v2_fusion_promotes_farther_wall_target_when_nearest_breaks_rr_floor():
     assert setup.rr is not None and setup.rr >= 1.0
 
 
-def test_v2_fusion_allows_narrow_d1_range_override_with_set_ready_avandra():
+def test_v2_fusion_keeps_d1_range_blocked_even_if_avandra_is_set_ready():
     ctx = FusionContext(
         symbol="USDJPY",
         ts_utc=1_700_000_000,
@@ -279,11 +291,8 @@ def test_v2_fusion_allows_narrow_d1_range_override_with_set_ready_avandra():
         wall=adapt_wall(_wall(projected=1.1040, strong_path=True)),
     )
     setup = fuse_context(ctx, rr_floor=1.0)
-    assert setup.status == "SETUP_READY"
-    assert setup.side == "BUY"
-    assert setup.regime_class == "range_probe"
-    assert setup.metadata["itee_override"] == "D1_RANGE_TO_AVANDRA"
-    assert "ITEE_OVERRIDE_ONLY" in setup.reasons
+    assert setup.status == "NO_TRADE"
+    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
 
 
 def test_v2_fusion_keeps_d1_range_blocked_when_avandra_is_not_set_ready():
@@ -297,7 +306,7 @@ def test_v2_fusion_keeps_d1_range_blocked_when_avandra_is_not_set_ready():
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "D1_RANGE" in setup.reasons
+    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
 
 
 def test_v2_fusion_keeps_d1_range_blocked_when_zone_conflicts_with_avandra_side():
@@ -311,7 +320,7 @@ def test_v2_fusion_keeps_d1_range_blocked_when_zone_conflicts_with_avandra_side(
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "D1_RANGE" in setup.reasons
+    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
 
 
 def test_v2_fusion_keeps_d1_range_blocked_when_trend_phase_is_exhausted():
@@ -325,7 +334,37 @@ def test_v2_fusion_keeps_d1_range_blocked_when_trend_phase_is_exhausted():
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "D1_RANGE" in setup.reasons
+    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
+
+
+def test_v2_fusion_degrades_conditional_itee_permission_to_setup_ready():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee_conditional(side="BUY", reason="ITEE_UNCERTAIN")),
+        avandra=adapt_avandra(_avandra(side="BUY", status="SET-READY", zone="DISCOUNT")),
+        ghost=adapt_ghost(_ghost(pass_tf="M15")),
+        wall=adapt_wall(_wall(projected=1.1040, strong_path=True)),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "SETUP_READY"
+    assert setup.side == "BUY"
+    assert "ITEE_UNCERTAIN" in setup.reasons
+    assert "ITEE_CONDITIONAL_PERMISSION" in setup.reasons
+
+
+def test_v2_fusion_blocks_when_conditional_itee_side_and_avandra_side_conflict():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee_conditional(side="SELL", reason="ITEE_UNCERTAIN")),
+        avandra=adapt_avandra(_avandra(side="BUY", status="SET-READY", zone="DISCOUNT")),
+        ghost=adapt_ghost(_ghost(pass_tf="M15")),
+        wall=adapt_wall(_wall(projected=1.1040, strong_path=True)),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "NO_TRADE"
+    assert "ITEE_AVANDRA_SIDE_CONFLICT" in setup.reasons
 
 
 def test_v2_fusion_ignores_ghost_stop_if_invalid_for_buy_and_falls_back_to_valid_avandra_stop():
@@ -394,7 +433,7 @@ def test_v2_fusion_blocks_when_wall_path_is_strong_and_opposite_to_trade_side():
     ctx = FusionContext(
         symbol="USDJPY",
         ts_utc=1_700_000_000,
-        itee=adapt_itee(_itee_d1_range_blocked()),
+        itee=adapt_itee(_itee(side="BUY", regime="trend")),
         avandra=adapt_avandra(_avandra(side="BUY", status="SET-READY", zone="DISCOUNT")),
         ghost=adapt_ghost(_ghost(pass_tf="NONE")),
         wall=adapt_wall(_wall(projected=1.1040, strong_path=True, path_name="BEARISH_CONTINUATION_TO_SELL_SIDE_LIQUIDITY")),
@@ -420,11 +459,11 @@ def test_v2_fusion_does_not_block_when_wall_path_is_fallback_only():
     assert "SL_MODULE_FALLBACK_ONLY" in setup.reasons
 
 
-def test_v2_fusion_degrades_even_valid_setup_when_itee_override_is_used():
+def test_v2_fusion_degrades_even_valid_setup_when_itee_permission_is_conditional():
     ctx = FusionContext(
         symbol="USDJPY",
         ts_utc=1_700_000_000,
-        itee=adapt_itee(_itee_d1_range_blocked()),
+        itee=adapt_itee(_itee_conditional(side="BUY", reason="ITEE_CHOPPY", regime="range_probe")),
         avandra=adapt_avandra(_avandra(side="BUY", status="SET-READY", zone="DISCOUNT")),
         ghost=adapt_ghost(_ghost(pass_tf="M15")),
         wall=adapt_wall(_wall(projected=1.1040, strong_path=True)),
@@ -433,7 +472,7 @@ def test_v2_fusion_degrades_even_valid_setup_when_itee_override_is_used():
     assert setup.status == "SETUP_READY"
     assert setup.sl_source == "GHOST_M15"
     assert setup.tp_sources[0] == "WALL_PROJECTED_PATH"
-    assert "ITEE_OVERRIDE_ONLY" in setup.reasons
+    assert "ITEE_CONDITIONAL_PERMISSION" in setup.reasons
 
 
 def test_v2_fusion_degrades_even_valid_setup_when_wall_path_is_weak():

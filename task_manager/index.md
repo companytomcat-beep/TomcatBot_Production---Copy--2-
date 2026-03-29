@@ -149,6 +149,20 @@
 | TASK-0243 | Walk through full bot path from data to execution | in_progress | high | [TASK-0219, TASK-0242] | task_manager/in_progress/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
 | TASK-0244 | Enforce strong four-module confirmation contract in v2 | done | critical | [TASK-0242] | task_manager/done/TASK-0244-enforce-strong-four-module-confirmation-contract-in-v2-2026-03-28_07-55-00.md |
 | TASK-0245 | Audit Wall strong-path collapse and ITEE uncertainty on USDJPY clusters | done | critical | [TASK-0244] | task_manager/done/TASK-0245-audit-wall-strong-path-collapse-and-itee-uncertainty-on-usdjpy-clusters-2026-03-28_05-44-30.md |
-| TASK-0246 | Audit trade management on first strong USDJPY cluster | in_progress | critical | [TASK-0245] | task_manager/in_progress/TASK-0246-audit-trade-management-on-first-strong-usdjpy-cluster-2026-03-28_06-07-41.md |
+| TASK-0246 | Audit trade management on first strong USDJPY cluster | done | critical | [TASK-0245] | task_manager/done/TASK-0246-audit-trade-management-on-first-strong-usdjpy-cluster-2026-03-28_06-07-41.md |
+| TASK-0247 | Audit strong cluster stall TP source and entry-fill drift | done | critical | [TASK-0245, TASK-0246] | task_manager/done/TASK-0247-audit-strong-cluster-stall-tp-source-and-entry-fill-drift-2026-03-28_06-44-50.md |
+| TASK-0248 | Explain why first strong USDJPY cluster did not win | done | critical | [TASK-0245, TASK-0246, TASK-0247] | task_manager/done/TASK-0248-explain-why-first-strong-usdjpy-cluster-did-not-win-2026-03-28_06-55-00.md |
+| TASK-0249 | Quantify best RR per USDJPY opportunity cluster | done | critical | [TASK-0245, TASK-0247, TASK-0248] | task_manager/done/TASK-0249-quantify-best-rr-per-usdjpy-opportunity-cluster-2026-03-28_07-52-45.md |
+| TASK-0250 | Explain four-module inputs outputs and candle requirements | done | medium | [] | task_manager/done/TASK-0250-explain-four-module-io-and-candle-requirements-2026-03-28_08-01-26.md |
+| TASK-0251 | Audit raw USDJPY opportunity count versus bot coverage | done | critical | [TASK-0245, TASK-0246, TASK-0248, TASK-0249] | task_manager/done/TASK-0251-audit-raw-usdjpy-opportunity-count-vs-bot-coverage-2026-03-28_09-26-53.md |
+| TASK-0252 | Clarify raw cluster metric and estimate logical trades | done | high | [TASK-0251] | task_manager/done/TASK-0252-clarify-raw-cluster-metric-and-estimate-logical-trades-2026-03-28_09-50-12.md |
+| TASK-0253 | Trace logical USDJPY windows to module misses | done | critical | [TASK-0251, TASK-0252] | task_manager/done/TASK-0253-trace-logical-usdjpy-windows-to-module-misses-2026-03-28_10-09-41.md |
+| TASK-0254 | Rank root-cause hypotheses for USDJPY collapse | done | critical | [TASK-0245, TASK-0251, TASK-0252, TASK-0253] | task_manager/done/TASK-0254-rank-root-cause-hypotheses-for-usdjpy-collapse-2026-03-28_10-44-27.md |
+| TASK-0255 | Persist root-cause view and open three missed windows | done | critical | [TASK-0254] | task_manager/done/TASK-0255-persist-root-cause-view-and-open-three-missed-windows-2026-03-28_11-01-18.md |
+| TASK-0256 | Find direction inversion root cause in ITEE and Avandra | done | critical | [TASK-0255] | task_manager/done/TASK-0256-find-direction-inversion-root-cause-in-itee-and-avandra-2026-03-28_11-18-00.md |
+| TASK-0257 | Evaluate root fix versus better redesign for ITEE and Avandra | done | high | [TASK-0256] | task_manager/done/TASK-0257-evaluate-root-fix-vs-better-redesign-for-itee-avandra-2026-03-28_11-36-17.md |
+| TASK-0258 | Measure ITEE direction accuracy on logical windows | done | critical | [TASK-0253, TASK-0256, TASK-0257] | task_manager/done/TASK-0258-measure-itee-direction-accuracy-on-logical-windows-2026-03-28_12-06-16.md |
+| TASK-0259 | Redesign direction ownership between ITEE and Avandra | done | critical | [TASK-0256, TASK-0257, TASK-0258] | task_manager/done/TASK-0259-redesign-direction-ownership-between-itee-and-avandra-2026-03-28_12-10-43.md |
+| TASK-0260 | Calibrate ITEE direction against raw USDJPY windows | in_progress | critical | [TASK-0253, TASK-0256, TASK-0258, TASK-0259] | task_manager/in_progress/TASK-0260-calibrate-itee-direction-against-raw-usdjpy-windows-2026-03-29_08-18-01.md |
 
-Last Updated: 2026-03-28 06:07:41
+Last Updated: 2026-03-29 08:18:01

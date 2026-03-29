@@ -28,6 +28,7 @@ class EntryZone:
 class ITEEContext:
     data_error: bool
     blocked: bool
+    permission_state: str
     blocking_reason: str
     regime_class: str
     allowed_side: str

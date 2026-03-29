@@ -282,6 +282,7 @@ def _actual_module_results(
     av_actual: Optional[AvandraResult] = None
     ghost_actual: Optional[GhostSLResult] = None
     wall_actual: Optional[WallHunterResult] = None
+    itee_direction_hint = "NONE"
 
     itee_min_candles = max(200, int((itee_cfg or {}).get("min_candles", 200) or 200))
     itee_analysis_window = max(500, int((itee_cfg or {}).get("recommended_candles", 500) or 500))
@@ -307,6 +308,13 @@ def _actual_module_results(
                     analysis_window=itee_analysis_window,
                 )
                 _cache_put(_ITEE_RESULT_CACHE, itee_key, itee_actual, _ITEE_RESULT_CACHE_MAX)
+            if itee_actual is not None:
+                itee_ctx = adapt_itee(itee_actual)
+                if (
+                    str(getattr(itee_ctx, "permission_state", "BLOCKED")).upper() in {"ALLOWED", "CONDITIONAL"}
+                    and str(getattr(itee_ctx, "allowed_side", "NONE")).upper() in {"BUY", "SELL"}
+                ):
+                    itee_direction_hint = str(getattr(itee_ctx, "allowed_side", "NONE")).upper()
     except Exception:
         record_exception(
             "core.strategy_blueprint_v2.runtime._actual_module_results",
@@ -333,6 +341,7 @@ def _actual_module_results(
                 max_gap_intervals_m15=max(1, int((av_cfg or {}).get("max_gap_intervals_m15", 5) or 5)),
                 set_ready_threshold=max(1, av_set_ready_threshold),
                 a_plus_threshold=max(1, av_a_plus_threshold),
+                direction_hint=itee_direction_hint,
             )
     except Exception:
         record_exception(

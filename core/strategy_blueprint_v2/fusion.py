@@ -169,46 +169,17 @@ def _pick_targets(
     return chosen[:3], chosen_sources[:3], reasons
 
 
-def _zone_supports_side(side: str, h4_zone: str) -> bool:
-    side_norm = str(side or "").upper()
-    zone_norm = str(h4_zone or "").upper()
-    if side_norm == "BUY":
-        return zone_norm in {"DISCOUNT", "EQUILIBRIUM"}
-    if side_norm == "SELL":
-        return zone_norm in {"PREMIUM", "EQUILIBRIUM"}
-    return False
-
-
-def _itee_range_override_allowed(ctx: FusionContext) -> bool:
-    phase = str(ctx.itee.trend_phase or "").strip().upper()
-    tes = float(ctx.itee.tes or 100.0)
-    if phase != "WEAKENING":
-        return False
-    if tes >= 70.0:
-        return False
-    return True
-
-
 def _resolve_itee_gate(ctx: FusionContext) -> Tuple[bool, str, str, Optional[str], List[str]]:
     regime_class = str(ctx.itee.regime_class or "blocked")
     itee_side = str(ctx.itee.allowed_side or "NONE").upper()
     reasons: List[str] = []
-    if not bool(ctx.itee.blocked):
+    permission_state = str(getattr(ctx.itee, "permission_state", "BLOCKED") or "BLOCKED").strip().upper()
+    if permission_state == "ALLOWED":
         return True, itee_side, regime_class, None, reasons
-
-    blocked_reason = str(ctx.itee.blocking_reason or "ITEE_BLOCKED").upper()
-    if blocked_reason == "D1_RANGE":
-        av_status = str(ctx.avandra.status or "").upper()
-        av_side = str(ctx.avandra.side or "NONE").upper()
-        av_zone = str(ctx.avandra.h4_zone or "UNKNOWN").upper()
-        if (
-            av_status == "SET-READY"
-            and av_side in {"BUY", "SELL"}
-            and _zone_supports_side(av_side, av_zone)
-            and _itee_range_override_allowed(ctx)
-        ):
-            return True, av_side, "range_probe", "D1_RANGE_TO_AVANDRA", reasons
-    reasons.append(blocked_reason)
+    if permission_state == "CONDITIONAL" and itee_side in {"BUY", "SELL"}:
+        reasons.append(str(ctx.itee.blocking_reason or "ITEE_CONDITIONAL").upper())
+        return True, itee_side, regime_class, "ITEE_CONDITIONAL", reasons
+    reasons.append(str(ctx.itee.blocking_reason or "ITEE_BLOCKED").upper())
     return False, itee_side, regime_class, None, reasons
 
 
@@ -292,7 +263,7 @@ def fuse_context(ctx: FusionContext, *, rr_floor: float = 1.0) -> FusionSetup:
         reasons.append("RR_BELOW_FLOOR")
     if str(itee_override or "").strip():
         status = "SETUP_READY"
-        reasons.append("ITEE_OVERRIDE_ONLY")
+        reasons.append("ITEE_CONDITIONAL_PERMISSION")
     if not bool(ctx.wall.strong_path):
         status = "SETUP_READY"
         reasons.append("WALL_WEAK_PATH_ONLY")

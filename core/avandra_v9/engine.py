@@ -180,6 +180,7 @@ def analyze_avandra(
     max_gap_intervals_m15: int = 1,
     set_ready_threshold: int = 70,
     a_plus_threshold: int = 90,
+    direction_hint: str = "NONE",
 ) -> AvandraResult:
     try:
         h4_c = _drop_last(_coerce_candles(h4), exclude_last_candle=exclude_last_candle)
@@ -316,19 +317,27 @@ def analyze_avandra(
     killzone = classify_killzone(trigger_ts, offset_minutes=tehran_offset_minutes)
     delta_flip = detect_delta_flip(ind_m15, index=displacement.trigger_index if displacement.valid else None)
 
-    side = "NONE"
+    zone_side = "NONE"
     if h4_zone == "PREMIUM":
-        side = "SELL"
+        zone_side = "SELL"
     elif h4_zone == "DISCOUNT":
-        side = "BUY"
+        zone_side = "BUY"
     else:
-        side = str(sweep.side or "NONE")
+        zone_side = str(sweep.side or "NONE")
+
+    hint_side = str(direction_hint or "NONE").upper()
+    side = hint_side if hint_side in {"BUY", "SELL"} else str(zone_side or "NONE")
 
     equilibrium_allowed = True
     if h4_zone == "EQUILIBRIUM":
         if not displacement.valid or float(displacement.vol_mult) < 2.0:
             equilibrium_allowed = False
 
+    hint_conflict = (
+        hint_side in {"BUY", "SELL"}
+        and str(sweep.side or "NONE").upper() in {"BUY", "SELL"}
+        and hint_side != str(sweep.side or "NONE").upper()
+    )
     sweep_side_conflict = side in {"BUY", "SELL"} and side != str(sweep.side or "NONE")
     if sweep_side_conflict:
         side = "NONE"
@@ -453,6 +462,8 @@ def analyze_avandra(
         reason = "EQUILIBRIUM_REQUIRES_2X_VOLUME"
     elif not displacement.valid:
         reason = displacement.reason
+    elif hint_conflict:
+        reason = "SWEEP_DIRECTION_CONFLICT_WITH_DIRECTION_HINT"
     elif sweep_side_conflict:
         reason = "SWEEP_DIRECTION_CONFLICT_WITH_H4_ZONE"
     elif status == "CONDITIONAL":

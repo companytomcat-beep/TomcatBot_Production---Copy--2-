@@ -44,6 +44,7 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
         return ITEEContext(
             data_error=True,
             blocked=True,
+            permission_state="BLOCKED",
             blocking_reason="ITEE_MISSING",
             regime_class="blocked",
             allowed_side="NONE",
@@ -66,28 +67,40 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
         regime_class = "range_probe"
     blocked_reason = "OK"
     blocked = False
+    permission_state = "ALLOWED"
     data_error = bool(getattr(flags, "data_error", False))
     if data_error:
         blocked = True
+        permission_state = "BLOCKED"
         blocked_reason = str(getattr(flags, "reason", "ITEE_DATA_ERROR") or "ITEE_DATA_ERROR")
-    elif bool(getattr(flags, "choppy", False)):
-        blocked = True
-        blocked_reason = "ITEE_CHOPPY"
-    elif bool(getattr(flags, "uncertain", False)):
-        blocked = True
-        blocked_reason = "ITEE_UNCERTAIN"
-    elif bool(getattr(flags, "no_trade", False)):
-        blocked = True
-        blocked_reason = str(getattr(flags, "reason", "ITEE_NO_TRADE") or "ITEE_NO_TRADE")
-    elif not entry_ready:
-        blocked = True
-        blocked_reason = entry_reason or "ITEE_WAIT"
     elif side == "NONE":
         blocked = True
+        permission_state = "BLOCKED"
         blocked_reason = "ITEE_SIDE_UNRESOLVED"
+    elif bool(getattr(flags, "choppy", False)):
+        blocked = False
+        permission_state = "CONDITIONAL"
+        blocked_reason = "ITEE_CHOPPY"
+    elif bool(getattr(flags, "uncertain", False)):
+        blocked = False
+        permission_state = "CONDITIONAL"
+        blocked_reason = "ITEE_UNCERTAIN"
+    elif bool(getattr(flags, "no_trade", False)):
+        blocked = False
+        permission_state = "CONDITIONAL"
+        blocked_reason = str(getattr(flags, "reason", "ITEE_NO_TRADE") or "ITEE_NO_TRADE")
+    elif not entry_ready and side != "NONE":
+        blocked = False
+        permission_state = "CONDITIONAL"
+        blocked_reason = entry_reason or "ITEE_WAIT"
+    elif not entry_ready:
+        blocked = True
+        permission_state = "BLOCKED"
+        blocked_reason = entry_reason or "ITEE_WAIT"
     return ITEEContext(
         data_error=data_error,
         blocked=bool(blocked),
+        permission_state=str(permission_state),
         blocking_reason=str(blocked_reason),
         regime_class=str(regime_class),
         allowed_side=str(side),

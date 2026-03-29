@@ -608,3 +608,76 @@ def test_actual_module_results_respects_avandra_threshold_from_config(monkeypatc
 
     assert captured["set_ready_threshold"] == 65
     assert captured["a_plus_threshold"] == 90
+
+
+def test_actual_module_results_passes_itee_direction_hint_to_avandra(monkeypatch):
+    import logging
+    import core.strategy_blueprint_v2.runtime as v2_runtime
+
+    v2_runtime._MODULE_DICT_CACHE.clear()
+    v2_runtime._ITEE_RESULT_CACHE.clear()
+    v2_runtime._WALL_RESULT_CACHE.clear()
+
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(v2_runtime, "analyze_4h_context", lambda *args, **kwargs: None)
+    monkeypatch.setattr(v2_runtime, "compute_sl_package", lambda *args, **kwargs: None)
+
+    def fake_itee(*args, **kwargs):
+        return type(
+            "ITEEObj",
+            (),
+            {
+                "mtf_bias": type(
+                    "MTFObj",
+                    (),
+                    {
+                        "combined_bias": "Bullish_Trend",
+                        "entry_reason": "TREND_ALIGNED",
+                        "entry_ready": True,
+                        "D1": "UP",
+                    },
+                )(),
+                "flags": type(
+                    "FlagsObj",
+                    (),
+                    {
+                        "data_error": False,
+                        "choppy": False,
+                        "uncertain": False,
+                        "no_trade": False,
+                        "reason": "OK",
+                    },
+                )(),
+                "trend_phase": "Strong",
+                "trend_exhaustion_score": 20.0,
+            },
+        )()
+
+    def fake_avandra(*args, **kwargs):
+        captured["direction_hint"] = kwargs.get("direction_hint")
+        return None
+
+    monkeypatch.setattr(v2_runtime, "analyze_itee", fake_itee)
+    monkeypatch.setattr(v2_runtime, "analyze_avandra", fake_avandra)
+
+    bundle = DataBundle(
+        asset="USDJPY",
+        timeframes={
+            "D1": _mk_candles(10, 1_700_000_000, 86_400, 150.0),
+            "H4": _mk_candles(20, 1_700_000_000, 14_400, 150.0),
+            "H1": _mk_candles(30, 1_700_000_000, 3_600, 150.0),
+            "M15": _mk_candles(40, 1_700_000_000, 900, 150.0),
+        },
+        meta=DataBundleMeta(tick_size=0.001, pip_size=0.01, exclude_last_unclosed=False),
+    )
+    cfg = {
+        "strategy_blueprint": {"enabled": True, "engine_version": "v2_active"},
+        "itee": {"min_candles": 200, "recommended_candles": 500},
+        "avandra": {},
+        "wall_hunter": {"top_k_liquidity": 10},
+    }
+
+    v2_runtime._actual_module_results(bundle, cfg, logger=logging.getLogger(__name__))
+
+    assert captured["direction_hint"] == "BUY"
