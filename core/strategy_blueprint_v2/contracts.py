@@ -57,6 +57,8 @@ class AvandraContext:
     killzone: str
     h4_zone: str
     score: int
+    setup_family: str
+    trend_alignment_strength: int
     size_factor: float
     reason: str
     raw: Optional[Any] = None

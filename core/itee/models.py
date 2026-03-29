@@ -106,6 +106,8 @@ class MTFBiasResult:
     combined_bias: str
     entry_ready: bool
     entry_reason: str
+    direction_side: str = "NONE"
+    direction_reason: str = "NO_DIRECTION"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

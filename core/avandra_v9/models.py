@@ -147,6 +147,9 @@ class Metrics:
     sweep_eps: float = 0.0
     eqh_bonus_applied: bool = False
     h4_zone: str = "EQUILIBRIUM"  # PREMIUM | DISCOUNT | EQUILIBRIUM
+    setup_family: str = "NEUTRAL"
+    trend_alignment_strength: int = 0
+    direction_hint_match: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         out = asdict(self)
@@ -155,6 +158,8 @@ class Metrics:
         out["atr14"] = float(out["atr14"])
         out["vol_mult"] = float(out["vol_mult"])
         out["sweep_eps"] = float(out["sweep_eps"])
+        out["trend_alignment_strength"] = int(out["trend_alignment_strength"])
+        out["direction_hint_match"] = bool(out["direction_hint_match"])
         return out
 
 

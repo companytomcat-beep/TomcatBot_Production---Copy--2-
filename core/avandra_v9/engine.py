@@ -20,7 +20,7 @@ from .poi import resolve_poi
 from .pivots import classify_h4_zone, detect_swings_n5, infer_trend_label
 from .sessions import classify_killzone
 from .timezones import TEHRAN_OFFSET_MINUTES, tehran_iso
-from .trap_engine import detect_delta_flip, detect_displacement, detect_sweep
+from .trap_engine import detect_delta_flip, detect_displacement, detect_sweep_candidates
 
 
 TF_SECONDS: Dict[str, int] = {
@@ -122,14 +122,28 @@ def score_components(
     sweep_points: float,
     delta_flip: str,
     mtf_confluence_points: float,
+    direction_hint: str = "NONE",
+    h4_trend_label: str = "NEUTRAL",
+    h1_trend_label: str = "NEUTRAL",
 ) -> Dict[str, float | int]:
+    setup_family = _infer_setup_family(
+        h4_zone=h4_zone,
+        side=side,
+        direction_hint=direction_hint,
+        h4_trend_label=h4_trend_label,
+        h1_trend_label=h1_trend_label,
+        displacement_valid=displacement_valid,
+        displacement_vol_mult=displacement_vol_mult,
+    )
     killzone_points = 15.0 if str(killzone) == "PRE_NY" else 0.0
-    if str(h4_zone) == "PREMIUM" and str(side) == "SELL":
+    if setup_family == "ZONE_REVERSAL":
         bias_points = 20.0
-    elif str(h4_zone) == "DISCOUNT" and str(side) == "BUY":
+    elif setup_family == "EQUILIBRIUM_BREAK":
         bias_points = 20.0
-    elif str(h4_zone) == "EQUILIBRIUM" and str(side) in {"BUY", "SELL"} and displacement_valid and displacement_vol_mult >= 2.0:
-        bias_points = 20.0
+    elif setup_family == "CONTINUATION_STRONG":
+        bias_points = 23.0
+    elif setup_family == "CONTINUATION_WEAK":
+        bias_points = 16.0
     else:
         bias_points = 0.0
     displacement_points = 25.0 if displacement_valid else 0.0
@@ -148,7 +162,50 @@ def score_components(
         "score_raw": float(raw),
         "score": float(score),
         "confidence": int(confidence),
+        "setup_family": str(setup_family),
     }
+
+
+def _trend_alignment_strength(h4_trend_label: str, h1_trend_label: str, side: str) -> int:
+    d = str(side or "").upper()
+    if d not in {"BUY", "SELL"}:
+        return 0
+    target = "BULLISH" if d == "BUY" else "BEARISH"
+    score = 0
+    if str(h4_trend_label or "").upper() == target:
+        score += 1
+    if str(h1_trend_label or "").upper() == target:
+        score += 1
+    return score
+
+
+def _infer_setup_family(
+    *,
+    h4_zone: str,
+    side: str,
+    direction_hint: str,
+    h4_trend_label: str,
+    h1_trend_label: str,
+    displacement_valid: bool,
+    displacement_vol_mult: float,
+) -> str:
+    side_norm = str(side or "").upper()
+    if side_norm not in {"BUY", "SELL"}:
+        return "NEUTRAL"
+    zone = str(h4_zone or "").upper()
+    if zone == "PREMIUM" and side_norm == "SELL":
+        return "ZONE_REVERSAL"
+    if zone == "DISCOUNT" and side_norm == "BUY":
+        return "ZONE_REVERSAL"
+    if zone == "EQUILIBRIUM" and displacement_valid and float(displacement_vol_mult) >= 2.0:
+        return "EQUILIBRIUM_BREAK"
+    strength = _trend_alignment_strength(h4_trend_label, h1_trend_label, side_norm)
+    hint_match = str(direction_hint or "NONE").upper() == side_norm
+    if hint_match and strength >= 2:
+        return "CONTINUATION_STRONG"
+    if hint_match and strength == 1:
+        return "CONTINUATION_WEAK"
+    return "NEUTRAL"
 
 
 def _has_h4_h1_trend_conflict(h4_trend_label: str, h1_trend_label: str, side: str) -> bool:
@@ -164,6 +221,91 @@ def _has_h4_h1_trend_conflict(h4_trend_label: str, h1_trend_label: str, side: st
     if d == "BUY":
         return h4 == "BEARISH"
     return h4 == "BULLISH"
+
+
+def _choose_sweep_candidate(
+    candidates,
+    *,
+    direction_hint: str,
+    zone_side: str,
+):
+    hint_side = str(direction_hint or "NONE").upper()
+    zone_side_norm = str(zone_side or "NONE").upper()
+    if hint_side in {"BUY", "SELL"}:
+        for candidate in candidates:
+            if str(candidate.side).upper() == hint_side:
+                return candidate
+    if zone_side_norm in {"BUY", "SELL"}:
+        for candidate in candidates:
+            if str(candidate.side).upper() == zone_side_norm:
+                return candidate
+    return candidates[0] if candidates else None
+
+
+def _displacement_thresholds(
+    *,
+    side: str,
+    direction_hint: str,
+    h4_trend_label: str,
+    h1_trend_label: str,
+) -> Dict[str, float]:
+    strength = _trend_alignment_strength(h4_trend_label, h1_trend_label, side)
+    hint_match = str(direction_hint or "NONE").upper() == str(side or "NONE").upper()
+    if hint_match and strength >= 2:
+        return {
+            "min_body_ratio": 0.55,
+            "min_body_atr_mult": 0.9,
+            "min_vol_mult": 1.15,
+        }
+    if hint_match and strength == 1:
+        return {
+            "min_body_ratio": 0.58,
+            "min_body_atr_mult": 1.0,
+            "min_vol_mult": 1.2,
+        }
+    return {
+        "min_body_ratio": 0.60,
+        "min_body_atr_mult": 1.2,
+        "min_vol_mult": 1.4,
+    }
+
+
+def _effective_ready_floors(
+    *,
+    set_ready_floor: int,
+    a_plus_floor: int,
+    side: str,
+    direction_hint: str,
+    h4_zone: str,
+    h4_trend_label: str,
+    h1_trend_label: str,
+) -> tuple[int, int]:
+    strength = _trend_alignment_strength(h4_trend_label, h1_trend_label, side)
+    hint_match = str(direction_hint or "NONE").upper() == str(side or "NONE").upper()
+    family = _infer_setup_family(
+        h4_zone=h4_zone,
+        side=side,
+        direction_hint=direction_hint,
+        h4_trend_label=h4_trend_label,
+        h1_trend_label=h1_trend_label,
+        displacement_valid=False,
+        displacement_vol_mult=0.0,
+    )
+    ready = int(set_ready_floor)
+    plus = int(a_plus_floor)
+    if family == "CONTINUATION_STRONG":
+        ready = min(ready, 60)
+        plus = max(ready, min(plus, 82))
+    elif family == "CONTINUATION_WEAK":
+        ready = min(ready, 63)
+        plus = max(ready, min(plus, 85))
+    elif hint_match and strength >= 2:
+        ready = min(ready, 65)
+        plus = max(ready, min(plus, 85))
+    elif hint_match and strength == 1:
+        ready = min(ready, 67)
+        plus = max(ready, min(plus, 88))
+    return ready, plus
 
 
 def analyze_avandra(
@@ -280,11 +422,25 @@ def analyze_avandra(
     asia_high = float(asia.get("asia_high"))
     asia_low = float(asia.get("asia_low"))
 
+    zone_side = "NONE"
+    if h4_zone == "PREMIUM":
+        zone_side = "SELL"
+    elif h4_zone == "DISCOUNT":
+        zone_side = "BUY"
+
+    hint_side = str(direction_hint or "NONE").upper()
+    preferred_side = hint_side if hint_side in {"BUY", "SELL"} else str(zone_side or "NONE")
+
     ref_high = max(asia_high, core_high)
     ref_low = min(asia_low, core_low)
-    sweep = detect_sweep(m15_c, ref_high=ref_high, ref_low=ref_low, atr14=atr14)
+    sweep_candidates = detect_sweep_candidates(m15_c, ref_high=ref_high, ref_low=ref_low, atr14=atr14)
+    sweep = _choose_sweep_candidate(
+        sweep_candidates,
+        direction_hint=preferred_side,
+        zone_side=zone_side,
+    )
 
-    if not sweep.valid:
+    if sweep is None or not sweep.valid:
         levels = Levels(
             asia_core={"low": core_low, "mid": core_mid, "high": core_high},
             asia_high=asia_high,
@@ -299,17 +455,32 @@ def analyze_avandra(
             offset_minutes=tehran_offset_minutes,
             bias=h4_bias,
             killzone="NONE",
-            reason=sweep.reason,
+            reason="NO_SWEEP",
             levels=levels,
-            metrics=Metrics(atr14=atr14, sweep_eps=sweep.epsilon, h4_zone=h4_zone),
+            metrics=Metrics(atr14=atr14, sweep_eps=max(0.0, 0.1 * float(atr14)), h4_zone=h4_zone),
             data_error=False,
         )
 
+    side = str(sweep.side or "NONE")
+    if hint_side in {"BUY", "SELL"}:
+        side = hint_side
+    elif zone_side in {"BUY", "SELL"}:
+        side = zone_side
+
+    thresholds = _displacement_thresholds(
+        side=side,
+        direction_hint=hint_side,
+        h4_trend_label=h4_trend_label,
+        h1_trend_label=h1_trend_label,
+    )
     displacement = detect_displacement(
         ind_m15,
         start_index=int(sweep.sweep_index or 0),
         atr14=atr14,
         expected_side=str(sweep.side or "NONE"),
+        min_body_ratio=float(thresholds["min_body_ratio"]),
+        min_body_atr_mult=float(thresholds["min_body_atr_mult"]),
+        min_vol_mult=float(thresholds["min_vol_mult"]),
     )
     trigger_idx = displacement.trigger_index if displacement.valid else sweep.sweep_index
     trigger_idx = int(trigger_idx if trigger_idx is not None else len(m15_c) - 1)
@@ -317,16 +488,8 @@ def analyze_avandra(
     killzone = classify_killzone(trigger_ts, offset_minutes=tehran_offset_minutes)
     delta_flip = detect_delta_flip(ind_m15, index=displacement.trigger_index if displacement.valid else None)
 
-    zone_side = "NONE"
-    if h4_zone == "PREMIUM":
-        zone_side = "SELL"
-    elif h4_zone == "DISCOUNT":
-        zone_side = "BUY"
-    else:
+    if zone_side == "NONE":
         zone_side = str(sweep.side or "NONE")
-
-    hint_side = str(direction_hint or "NONE").upper()
-    side = hint_side if hint_side in {"BUY", "SELL"} else str(zone_side or "NONE")
 
     equilibrium_allowed = True
     if h4_zone == "EQUILIBRIUM":
@@ -354,7 +517,13 @@ def analyze_avandra(
         sweep_points=float(sweep.component_points) if sweep.valid else 0.0,
         delta_flip=delta_flip,
         mtf_confluence_points=float(poi_info.get("confluence_points", 0.0) or 0.0),
+        direction_hint=hint_side,
+        h4_trend_label=h4_trend_label,
+        h1_trend_label=h1_trend_label,
     )
+    setup_family = str(score_ctx.get("setup_family", "NEUTRAL") or "NEUTRAL")
+    trend_alignment_strength = _trend_alignment_strength(h4_trend_label, h1_trend_label, side)
+    direction_hint_match = hint_side in {"BUY", "SELL"} and hint_side == str(side or "NONE").upper()
     confidence_score = int(score_ctx["confidence"])
     probability_pct = float(confidence_score)
 
@@ -362,6 +531,15 @@ def analyze_avandra(
     risk_mode = "FULL"
     set_ready_floor = max(0, min(100, int(set_ready_threshold)))
     a_plus_floor = max(set_ready_floor, min(100, int(a_plus_threshold)))
+    set_ready_floor, a_plus_floor = _effective_ready_floors(
+        set_ready_floor=set_ready_floor,
+        a_plus_floor=a_plus_floor,
+        side=side,
+        direction_hint=hint_side,
+        h4_zone=h4_zone,
+        h4_trend_label=h4_trend_label,
+        h1_trend_label=h1_trend_label,
+    )
     if side in {"BUY", "SELL"} and sweep.valid and displacement.valid and equilibrium_allowed:
         if confidence_score >= a_plus_floor:
             status = "SET-READY"
@@ -455,6 +633,9 @@ def analyze_avandra(
         sweep_eps=float(sweep_eps),
         eqh_bonus_applied=bool(sweep.eqh_bonus_applied),
         h4_zone=h4_zone,
+        setup_family=str(setup_family),
+        trend_alignment_strength=int(trend_alignment_strength),
+        direction_hint_match=bool(direction_hint_match),
     )
 
     reason = "OK"

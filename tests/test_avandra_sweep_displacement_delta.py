@@ -7,6 +7,7 @@ from core.avandra_v9.trap_engine import (
     detect_delta_flip,
     detect_displacement,
     detect_sweep,
+    detect_sweep_candidates,
 )
 
 
@@ -52,3 +53,19 @@ def test_sweep_displacement_and_delta_flip_rules():
 
     dframe = pd.DataFrame({"delta": [800.0, -1200.0], "std_delta20": [500.0, 500.0]})
     assert detect_delta_flip(dframe, index=1) == "CONFIRMED"
+
+
+def test_detect_sweep_candidates_keeps_multiple_candidates_latest_first():
+    candles = [
+        Candle(1, 100.1, 100.3, 99.2, 99.9, 110.0, -5.0),
+        Candle(2, 99.8, 100.7, 99.6, 99.7, 120.0, -6.0),
+        Candle(3, 99.7, 100.0, 98.7, 99.4, 130.0, 7.0),
+        Candle(4, 99.5, 99.8, 98.6, 99.2, 140.0, 8.0),
+    ]
+    out = detect_sweep_candidates(candles, ref_high=100.0, ref_low=99.0, atr14=1.0)
+    assert len(out) >= 2
+    assert out[0].sweep_index == 3
+    assert out[0].side == "BUY"
+    assert out[1].sweep_index == 2
+    assert out[1].side == "BUY"
+    assert any(item.side == "SELL" and item.sweep_index == 1 for item in out)

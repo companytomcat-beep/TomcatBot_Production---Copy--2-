@@ -37,6 +37,8 @@ def _itee(*, side: str = "BUY", regime: str = "trend", entry_ready: bool = True)
             combined_bias=combined,
             entry_ready=entry_ready,
             entry_reason=reason if entry_ready else "WAIT",
+            direction_side=side,
+            direction_reason="TEST",
         ),
         trend_exhaustion_score=35.0,
         exhaustion_probability=35.0,
@@ -58,6 +60,8 @@ def _itee_d1_range_blocked(*, h4: str = "UP", h1: str = "DOWN", phase: str = "We
             combined_bias="Choppy_Wait",
             entry_ready=False,
             entry_reason="D1_RANGE",
+            direction_side="BUY" if h1 == "UP" else ("SELL" if h1 == "DOWN" else ("BUY" if h4 == "UP" else "SELL" if h4 == "DOWN" else "NONE")),
+            direction_reason="TEST",
         ),
         trend_exhaustion_score=tes,
         exhaustion_probability=tes,
@@ -79,6 +83,32 @@ def _itee_conditional(*, side: str = "BUY", reason: str = "ITEE_UNCERTAIN", regi
         reason="OK",
     )
     return out
+
+
+def test_adapt_itee_prefers_explicit_direction_side_over_bias_text():
+    raw = ITEEResult(
+        per_tf={"D1": _tf("DOWN"), "H4": _tf("DOWN"), "H1": _tf("UP")},
+        mtf_bias=MTFBiasResult(
+            D1="DOWN",
+            H4="DOWN",
+            H1="UP",
+            combined_bias="Bearish_Trend",
+            entry_ready=True,
+            entry_reason="TREND_ALIGNED",
+            direction_side="BUY",
+            direction_reason="H1_COUNTER_HIGHER_TF_UP",
+        ),
+        trend_exhaustion_score=42.0,
+        exhaustion_probability=42.0,
+        trend_phase="Weakening",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=False, choppy=False, reason="OK"),
+    )
+    ctx = adapt_itee(raw)
+    assert ctx.allowed_side == "BUY"
+    assert ctx.regime_class == "pullback"
 
 
 def _avandra(*, side: str = "BUY", score: int = 88, sl: float = 1.0980, tp1: float = 1.1040, status: str = "SET-READY", zone: str | None = None) -> AvandraResult:
@@ -292,7 +322,8 @@ def test_v2_fusion_keeps_d1_range_blocked_even_if_avandra_is_set_ready():
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
+    assert "D1_RANGE" in setup.reasons
+    assert "ITEE_AVANDRA_SIDE_CONFLICT" in setup.reasons
 
 
 def test_v2_fusion_keeps_d1_range_blocked_when_avandra_is_not_set_ready():
@@ -306,7 +337,8 @@ def test_v2_fusion_keeps_d1_range_blocked_when_avandra_is_not_set_ready():
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
+    assert "D1_RANGE" in setup.reasons
+    assert "ITEE_AVANDRA_SIDE_CONFLICT" in setup.reasons
 
 
 def test_v2_fusion_keeps_d1_range_blocked_when_zone_conflicts_with_avandra_side():
@@ -320,7 +352,8 @@ def test_v2_fusion_keeps_d1_range_blocked_when_zone_conflicts_with_avandra_side(
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
+    assert "D1_RANGE" in setup.reasons
+    assert "ITEE_AVANDRA_SIDE_CONFLICT" in setup.reasons
 
 
 def test_v2_fusion_keeps_d1_range_blocked_when_trend_phase_is_exhausted():
@@ -334,7 +367,74 @@ def test_v2_fusion_keeps_d1_range_blocked_when_trend_phase_is_exhausted():
     )
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "NO_TRADE"
-    assert "ITEE_SIDE_UNRESOLVED" in setup.reasons
+    assert "D1_RANGE" in setup.reasons
+
+
+def test_v2_fusion_allows_d1_range_only_with_strong_full_stack():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee_d1_range_blocked(h4="DOWN", h1="DOWN", phase="Weakening", tes=48.0)),
+        avandra=adapt_avandra(_avandra(side="SELL", status="SET-READY", zone="PREMIUM", score=82, sl=1.1020, tp1=1.0940)),
+        ghost=adapt_ghost(
+            GhostSLResult(
+                signal_id="x",
+                timestamp="2026-02-27T08:30:00+00:00",
+                H4=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+                H1=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+                M15=GhostTFResult(sl_price=1.1025, status="PASS", anchor_type="OB_A", gate_failed=None),
+                verification_hash="HASH",
+                invalidation_criteria="Price close beyond Anchor level",
+                execution_mode="Ghost_v4.0",
+                risk_dist_pct=0.5,
+                risk_status="OK",
+                audit_log=[],
+            )
+        ),
+        wall=adapt_wall(_wall(projected=1.0940, strong_path=True, target_type="SSL")),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "EXECUTE_READY"
+    assert setup.side == "SELL"
+    assert "D1_RANGE_STRONG_STACK_CONFIRMED" in setup.reasons
+    assert "ITEE_CONDITIONAL_PERMISSION" not in setup.reasons
+
+
+def test_v2_fusion_allows_range_probe_with_aligned_wall_pool_even_when_wall_path_is_not_strong():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee_d1_range_blocked(h4="DOWN", h1="DOWN", phase="Weakening", tes=48.0)),
+        avandra=adapt_avandra(_avandra(side="SELL", status="SET-READY", zone="PREMIUM", score=82, sl=1.1020, tp1=1.0940)),
+        ghost=adapt_ghost(
+            GhostSLResult(
+                signal_id="x",
+                timestamp="2026-02-27T08:30:00+00:00",
+                H4=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+                H1=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+                M15=GhostTFResult(sl_price=1.1025, status="PASS", anchor_type="OB_A", gate_failed=None),
+                verification_hash="HASH",
+                invalidation_criteria="Price close beyond Anchor level",
+                execution_mode="Ghost_v4.0",
+                risk_dist_pct=0.5,
+                risk_status="OK",
+                audit_log=[],
+            )
+        ),
+        wall=adapt_wall(
+            _wall(
+                projected=1.0940,
+                strong_path=False,
+                path_name="FALLBACK_TO_HIGHEST_SCORE_POOL",
+                target_type="SSL",
+                pool_specs=[(1.0940, "SSL"), (1.0955, "SSL"), (1.1040, "BSL")],
+            )
+        ),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "EXECUTE_READY"
+    assert "RANGE_PROBE_WALL_POOL_CONFIRMED" in setup.reasons
+    assert "WALL_WEAK_PATH_ONLY" not in setup.reasons
 
 
 def test_v2_fusion_degrades_conditional_itee_permission_to_setup_ready():

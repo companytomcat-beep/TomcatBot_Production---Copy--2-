@@ -93,6 +93,22 @@ def _wall_path_conflicts_with_side(side: str, projected_path: str, *, strong_pat
     return False
 
 
+def _is_d1_range_context(ctx: FusionContext) -> bool:
+    return (
+        str(ctx.itee.regime_class or "") == "range_probe"
+        and str(ctx.itee.entry_reason or "").upper().startswith("D1_RANGE")
+    )
+
+
+def _range_probe_wall_pool_supported(ctx: FusionContext, side: str) -> bool:
+    if _wall_path_conflicts_with_side(side, ctx.wall.projected_path, strong_path=bool(ctx.wall.strong_path)):
+        return False
+    for target in list(ctx.wall.targets or []):
+        if _target_semantically_matches_side(side, target):
+            return True
+    return False
+
+
 def _pick_rr_promoted_index(
     side: str,
     entry: float,
@@ -183,6 +199,44 @@ def _resolve_itee_gate(ctx: FusionContext) -> Tuple[bool, str, str, Optional[str
     return False, itee_side, regime_class, None, reasons
 
 
+def _allow_d1_range_execute(
+    ctx: FusionContext,
+    *,
+    side: str,
+    rr: Optional[float],
+    rr_floor: float,
+    sl_source: str,
+    tp_sources: List[str],
+) -> bool:
+    if not _is_d1_range_context(ctx):
+        return False
+    if str(ctx.itee.blocking_reason or "").upper() == "ITEE_CHOPPY":
+        return False
+    if str(ctx.avandra.status or "").upper() != "SET-READY":
+        return False
+    score_floor = 75
+    setup_family = str(ctx.avandra.setup_family or "NEUTRAL").upper()
+    if setup_family == "CONTINUATION_STRONG":
+        score_floor = 60
+    elif setup_family == "CONTINUATION_WEAK":
+        score_floor = 63
+    if int(ctx.avandra.score or 0) < int(score_floor):
+        return False
+    if not bool(ctx.wall.strong_path) and not _range_probe_wall_pool_supported(ctx, side):
+        return False
+    if str(sl_source) == "AVANDRA_FALLBACK":
+        return False
+    if str(tp_sources[0]).upper().startswith("AVANDRA_"):
+        return False
+    if rr is None or float(rr) < float(rr_floor):
+        return False
+    if float(ctx.itee.tes or 100.0) > 60.0:
+        return False
+    if str(ctx.itee.allowed_side or "NONE").upper() != str(side or "NONE").upper():
+        return False
+    return True
+
+
 def _no_trade(ctx: FusionContext, reasons: List[str], *, side: str = "NONE", entry: Optional[float] = None, entry_zone: Optional[EntryZone] = None) -> FusionSetup:
     return FusionSetup(
         status="NO_TRADE",
@@ -262,11 +316,24 @@ def fuse_context(ctx: FusionContext, *, rr_floor: float = 1.0) -> FusionSetup:
         status = "SETUP_READY"
         reasons.append("RR_BELOW_FLOOR")
     if str(itee_override or "").strip():
-        status = "SETUP_READY"
-        reasons.append("ITEE_CONDITIONAL_PERMISSION")
-    if not bool(ctx.wall.strong_path):
+        if _allow_d1_range_execute(
+            ctx,
+            side=side,
+            rr=rr,
+            rr_floor=float(rr_floor),
+            sl_source=str(sl_source),
+            tp_sources=tp_sources,
+        ):
+            reasons.append("D1_RANGE_STRONG_STACK_CONFIRMED")
+        else:
+            status = "SETUP_READY"
+            reasons.append("ITEE_CONDITIONAL_PERMISSION")
+    range_probe_wall_supported = _is_d1_range_context(ctx) and _range_probe_wall_pool_supported(ctx, side)
+    if not bool(ctx.wall.strong_path) and not range_probe_wall_supported:
         status = "SETUP_READY"
         reasons.append("WALL_WEAK_PATH_ONLY")
+    elif range_probe_wall_supported and not bool(ctx.wall.strong_path):
+        reasons.append("RANGE_PROBE_WALL_POOL_CONFIRMED")
     if str(sl_source) == "AVANDRA_FALLBACK":
         status = "SETUP_READY"
         reasons.append("SL_MODULE_FALLBACK_ONLY")
@@ -304,5 +371,6 @@ def fuse_context(ctx: FusionContext, *, rr_floor: float = 1.0) -> FusionSetup:
             "itee_bias": str(ctx.itee.combined_bias),
             "itee_override": str(itee_override or ""),
             "avandra_score": int(ctx.avandra.score),
+            "avandra_setup_family": str(ctx.avandra.setup_family),
         },
     )

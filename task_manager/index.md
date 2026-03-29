@@ -163,6 +163,7 @@
 | TASK-0257 | Evaluate root fix versus better redesign for ITEE and Avandra | done | high | [TASK-0256] | task_manager/done/TASK-0257-evaluate-root-fix-vs-better-redesign-for-itee-avandra-2026-03-28_11-36-17.md |
 | TASK-0258 | Measure ITEE direction accuracy on logical windows | done | critical | [TASK-0253, TASK-0256, TASK-0257] | task_manager/done/TASK-0258-measure-itee-direction-accuracy-on-logical-windows-2026-03-28_12-06-16.md |
 | TASK-0259 | Redesign direction ownership between ITEE and Avandra | done | critical | [TASK-0256, TASK-0257, TASK-0258] | task_manager/done/TASK-0259-redesign-direction-ownership-between-itee-and-avandra-2026-03-28_12-10-43.md |
-| TASK-0260 | Calibrate ITEE direction against raw USDJPY windows | in_progress | critical | [TASK-0253, TASK-0256, TASK-0258, TASK-0259] | task_manager/in_progress/TASK-0260-calibrate-itee-direction-against-raw-usdjpy-windows-2026-03-29_08-18-01.md |
+| TASK-0260 | Calibrate ITEE direction against raw USDJPY windows | done | critical | [TASK-0253, TASK-0256, TASK-0258, TASK-0259] | task_manager/done/TASK-0260-calibrate-itee-direction-against-raw-usdjpy-windows-2026-03-29_08-18-01.md |
+| TASK-0261 | Rebuild Avandra trigger and D1-range contract against raw USDJPY windows | in_progress | critical | [TASK-0253, TASK-0256, TASK-0259, TASK-0260] | task_manager/in_progress/TASK-0261-rebuild-avandra-trigger-and-d1-range-contract-against-raw-usdjpy-windows-2026-03-29_08-53-00.md |
 
-Last Updated: 2026-03-29 08:18:01
+Last Updated: 2026-03-29 08:53:00

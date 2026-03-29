@@ -59,12 +59,16 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
     combined_bias = str(getattr(mtf_bias, "combined_bias", "NONE") or "NONE").strip().upper()
     entry_reason = str(getattr(mtf_bias, "entry_reason", "WAIT") or "WAIT").strip().upper()
     entry_ready = bool(getattr(mtf_bias, "entry_ready", False))
-    side = _side_from_text(combined_bias, entry_reason)
+    explicit_side = str(getattr(mtf_bias, "direction_side", "NONE") or "NONE").strip().upper()
+    side = explicit_side if explicit_side in {"BUY", "SELL"} else _side_from_text(combined_bias, entry_reason)
     regime_class = "trend"
     if "PULLBACK" in combined_bias:
         regime_class = "pullback"
     elif "PROBE" in combined_bias or str(getattr(mtf_bias, "D1", "") or "").strip().upper() == "RANGE":
         regime_class = "range_probe"
+    bias_side = _side_from_text(combined_bias, entry_reason)
+    if regime_class == "trend" and bias_side in {"BUY", "SELL"} and side in {"BUY", "SELL"} and bias_side != side:
+        regime_class = "pullback"
     blocked_reason = "OK"
     blocked = False
     permission_state = "ALLOWED"
@@ -138,6 +142,8 @@ def adapt_avandra(result: Optional[AvandraResult]) -> AvandraContext:
             killzone="NONE",
             h4_zone="UNKNOWN",
             score=0,
+            setup_family="NEUTRAL",
+            trend_alignment_strength=0,
             size_factor=1.0,
             reason="AVANDRA_MISSING",
             raw=None,
@@ -163,6 +169,8 @@ def adapt_avandra(result: Optional[AvandraResult]) -> AvandraContext:
         killzone=str(getattr(result, "killzone", "NONE") or "NONE").strip().upper(),
         h4_zone=str(getattr(metrics, "h4_zone", "UNKNOWN") or "UNKNOWN").strip().upper(),
         score=int(getattr(getattr(result, "trap_info", None), "confidence_score", 0) or 0),
+        setup_family=str(getattr(metrics, "setup_family", "NEUTRAL") or "NEUTRAL").strip().upper(),
+        trend_alignment_strength=int(getattr(metrics, "trend_alignment_strength", 0) or 0),
         size_factor=float(getattr(execution, "size_factor", 1.0) or 1.0),
         reason=str(getattr(flags, "reason", "OK") or "OK"),
         raw=result,

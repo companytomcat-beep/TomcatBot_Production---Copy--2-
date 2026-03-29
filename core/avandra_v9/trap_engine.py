@@ -56,66 +56,10 @@ def detect_sweep(
     ref_low: float,
     atr14: float,
 ) -> SweepResult:
+    candidates = detect_sweep_candidates(candles, ref_high=ref_high, ref_low=ref_low, atr14=atr14)
+    if candidates:
+        return candidates[0]
     eps = max(0.0, 0.1 * float(atr14))
-    if not candles or atr14 <= 0:
-        return SweepResult(
-            valid=False,
-            side="NONE",
-            sweep_index=None,
-            liquidity_swept=None,
-            sweep_high=None,
-            sweep_low=None,
-            reference_high=float(ref_high),
-            reference_low=float(ref_low),
-            epsilon=float(eps),
-            eqh_bonus_applied=False,
-            component_points=0.0,
-            reason="MISSING_CANDLES_OR_ATR",
-        )
-
-    eqh = _detect_equal_levels(candles, atr14=atr14, kind="HIGH")
-    eql = _detect_equal_levels(candles, atr14=atr14, kind="LOW")
-
-    for i in range(len(candles) - 1, -1, -1):
-        c = candles[i]
-        c_high = float(c.high)
-        c_low = float(c.low)
-        c_close = float(c.close)
-        if (c_high > float(ref_high) + eps) and (c_close < float(ref_high)):
-            bonus = bool(eqh)
-            points = 20.0 * (1.2 if bonus else 1.0)
-            return SweepResult(
-                valid=True,
-                side="SELL",
-                sweep_index=i,
-                liquidity_swept=float(c_high),
-                sweep_high=float(c_high),
-                sweep_low=float(c_low),
-                reference_high=float(ref_high),
-                reference_low=float(ref_low),
-                epsilon=float(eps),
-                eqh_bonus_applied=bonus,
-                component_points=float(points),
-                reason="SWEEP_ABOVE_RECLAIM_FAIL",
-            )
-        if (c_low < float(ref_low) - eps) and (c_close > float(ref_low)):
-            bonus = bool(eql)
-            points = 20.0 * (1.2 if bonus else 1.0)
-            return SweepResult(
-                valid=True,
-                side="BUY",
-                sweep_index=i,
-                liquidity_swept=float(c_low),
-                sweep_high=float(c_high),
-                sweep_low=float(c_low),
-                reference_high=float(ref_high),
-                reference_low=float(ref_low),
-                epsilon=float(eps),
-                eqh_bonus_applied=bonus,
-                component_points=float(points),
-                reason="SWEEP_BELOW_RECLAIM_WIN",
-            )
-
     return SweepResult(
         valid=False,
         side="NONE",
@@ -132,12 +76,76 @@ def detect_sweep(
     )
 
 
+def detect_sweep_candidates(
+    candles: Sequence[Candle],
+    *,
+    ref_high: float,
+    ref_low: float,
+    atr14: float,
+) -> List[SweepResult]:
+    eps = max(0.0, 0.1 * float(atr14))
+    if not candles or atr14 <= 0:
+        return []
+
+    eqh = _detect_equal_levels(candles, atr14=atr14, kind="HIGH")
+    eql = _detect_equal_levels(candles, atr14=atr14, kind="LOW")
+    out: List[SweepResult] = []
+
+    for i in range(len(candles) - 1, -1, -1):
+        c = candles[i]
+        c_high = float(c.high)
+        c_low = float(c.low)
+        c_close = float(c.close)
+        if (c_high > float(ref_high) + eps) and (c_close < float(ref_high)):
+            bonus = bool(eqh)
+            points = 20.0 * (1.2 if bonus else 1.0)
+            out.append(
+                SweepResult(
+                    valid=True,
+                    side="SELL",
+                    sweep_index=i,
+                    liquidity_swept=float(c_high),
+                    sweep_high=float(c_high),
+                    sweep_low=float(c_low),
+                    reference_high=float(ref_high),
+                    reference_low=float(ref_low),
+                    epsilon=float(eps),
+                    eqh_bonus_applied=bonus,
+                    component_points=float(points),
+                    reason="SWEEP_ABOVE_RECLAIM_FAIL",
+                )
+            )
+        if (c_low < float(ref_low) - eps) and (c_close > float(ref_low)):
+            bonus = bool(eql)
+            points = 20.0 * (1.2 if bonus else 1.0)
+            out.append(
+                SweepResult(
+                    valid=True,
+                    side="BUY",
+                    sweep_index=i,
+                    liquidity_swept=float(c_low),
+                    sweep_high=float(c_high),
+                    sweep_low=float(c_low),
+                    reference_high=float(ref_high),
+                    reference_low=float(ref_low),
+                    epsilon=float(eps),
+                    eqh_bonus_applied=bonus,
+                    component_points=float(points),
+                    reason="SWEEP_BELOW_RECLAIM_WIN",
+                )
+            )
+    return out
+
+
 def detect_displacement(
     frame: pd.DataFrame,
     *,
     start_index: int,
     atr14: float,
     expected_side: str = "NONE",
+    min_body_ratio: float = 0.60,
+    min_body_atr_mult: float = 1.2,
+    min_vol_mult: float = 1.4,
 ) -> DisplacementResult:
     if frame is None or frame.empty:
         return DisplacementResult(False, None, 0.0, 0.0, 0.0, reason="EMPTY_FRAME")
@@ -155,9 +163,9 @@ def detect_displacement(
         full_range = max(1e-12, high - low)
         body_size = abs(close - open_)
         body_ratio = body_size / full_range
-        ratio_ok = body_ratio >= 0.60
-        body_ok = body_size >= (1.2 * float(atr14))
-        vol_ok = vol_mult > 1.4
+        ratio_ok = body_ratio >= float(min_body_ratio)
+        body_ok = body_size >= (float(min_body_atr_mult) * float(atr14))
+        vol_ok = vol_mult > float(min_vol_mult)
         bullish = close > open_
         bearish = close < open_
         direction_ok = True
