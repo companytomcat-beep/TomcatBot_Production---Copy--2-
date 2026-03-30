@@ -61,6 +61,12 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
     entry_ready = bool(getattr(mtf_bias, "entry_ready", False))
     explicit_side = str(getattr(mtf_bias, "direction_side", "NONE") or "NONE").strip().upper()
     side = explicit_side if explicit_side in {"BUY", "SELL"} else _side_from_text(combined_bias, entry_reason)
+    specific_wait_reasons = {
+        "WAIT_H4_RANGE",
+        "WAIT_H1_BULLISH_FLIP",
+        "WAIT_H1_BEARISH_FLIP",
+        "D1_RANGE",
+    }
     regime_class = "trend"
     if "PULLBACK" in combined_bias:
         regime_class = "pullback"
@@ -84,11 +90,11 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
     elif bool(getattr(flags, "choppy", False)):
         blocked = False
         permission_state = "CONDITIONAL"
-        blocked_reason = "ITEE_CHOPPY"
+        blocked_reason = entry_reason if entry_reason in specific_wait_reasons else "ITEE_CHOPPY"
     elif bool(getattr(flags, "uncertain", False)):
         blocked = False
         permission_state = "CONDITIONAL"
-        blocked_reason = "ITEE_UNCERTAIN"
+        blocked_reason = entry_reason if entry_reason in specific_wait_reasons else "ITEE_UNCERTAIN"
     elif bool(getattr(flags, "no_trade", False)):
         blocked = False
         permission_state = "CONDITIONAL"

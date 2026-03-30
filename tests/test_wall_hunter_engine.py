@@ -152,3 +152,70 @@ def test_analyze_4h_context_keeps_confirmed_path_when_recent_pressure_is_unconfi
     assert result.meta["direction_stale"] is True
     assert result.projected_path.projected_path == "BEARISH_CONTINUATION_TO_SELL_SIDE_LIQUIDITY"
     assert result.projected_path.target_level == 149.0
+
+
+def test_effective_last_confirmed_direction_uses_recent_pressure_when_bias_is_very_stale():
+    events = [
+        _event(10, direction="BEAR", confirmed=True),
+        _event(140, direction="BULL", confirmed=False, ev_type="CHoCH"),
+        _event(141, direction="BULL", confirmed=False, ev_type="CHoCH"),
+        _event(142, direction="BEAR", confirmed=False, ev_type="BOS"),
+    ]
+    effective, meta = engine._effective_last_confirmed_direction(
+        events,
+        current_index=142,
+        max_confirmed_age_bars=24,
+        recent_opposite_lookback_bars=36,
+        min_recent_opposite_events=1,
+    )
+    assert effective == "UP"
+    assert meta["effective_direction_source"] == "RECENT_PRESSURE"
+    assert meta["direction_stale"] is True
+    assert meta["recent_pressure_direction"] == "UP"
+
+
+def test_analyze_4h_context_uses_recent_pressure_path_when_bias_is_very_stale(monkeypatch):
+    candles = [
+        Candle(
+            timestamp=1_700_000_000 + i * 14_400,
+            open=150.0 + i * 0.01,
+            high=150.5 + i * 0.01,
+            low=149.5 + i * 0.01,
+            close=150.1 + i * 0.01,
+            volume=100.0,
+        )
+        for i in range(160)
+    ]
+    liquidity = [
+        LiquidityLevel(price=152.0, type="BSL", score=12.0, touches=3, age_in_candles=10, pivot_index=11),
+        LiquidityLevel(price=149.0, type="SSL", score=10.0, touches=2, age_in_candles=15, pivot_index=9),
+    ]
+    structure_events = [
+        _event(10, direction="BEAR", confirmed=True),
+        _event(150, direction="BULL", confirmed=False, ev_type="CHoCH"),
+        _event(151, direction="BULL", confirmed=False, ev_type="CHoCH"),
+        _event(152, direction="BEAR", confirmed=False, ev_type="BOS"),
+    ]
+
+    monkeypatch.setattr(engine, "atr14", lambda *args, **kwargs: [1.0] * len(candles))
+    monkeypatch.setattr(engine, "sma_volume20", lambda *args, **kwargs: [100.0] * len(candles))
+    monkeypatch.setattr(engine, "detect_pivots_n3", lambda *args, **kwargs: [])
+    monkeypatch.setattr(engine, "build_liquidity_levels", lambda *args, **kwargs: liquidity)
+    monkeypatch.setattr(engine, "detect_structure_events", lambda *args, **kwargs: (structure_events, "DOWN"))
+    monkeypatch.setattr(engine, "build_ob_fvg_state", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(engine, "detect_sweeps", lambda *args, **kwargs: [])
+
+    result = engine.analyze_4h_context(
+        candles,
+        symbol="USDJPY",
+        pip_size=0.01,
+        max_confirmed_direction_age_bars=24,
+        recent_opposite_lookback_bars=36,
+        min_recent_opposite_events=1,
+    )
+
+    assert result.meta["last_confirmed_direction_raw"] == "DOWN"
+    assert result.meta["last_confirmed_direction_effective"] == "UP"
+    assert result.meta["effective_direction_source"] == "RECENT_PRESSURE"
+    assert result.projected_path.projected_path == "WEAK_BULLISH_PRESSURE_TO_BUY_SIDE_LIQUIDITY"
+    assert result.projected_path.target_level == 152.0

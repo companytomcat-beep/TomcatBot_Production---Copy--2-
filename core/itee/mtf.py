@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from typing import Any
 
 from .models import MTFBiasResult
 
@@ -18,6 +18,54 @@ def _label_to_side(label: str) -> str:
     if text == "DOWN":
         return "SELL"
     return "NONE"
+
+
+def _event_direction_to_side(direction: str) -> str:
+    text = str(direction or "").upper()
+    if text in {"UP", "BULL"}:
+        return "BUY"
+    if text in {"DOWN", "BEAR"}:
+        return "SELL"
+    return "NONE"
+
+
+def _recent_structure_side(tf_result: Any, *, max_events: int = 6, min_score_gap: float = 0.6) -> tuple[str, str]:
+    events = list(getattr(tf_result, "structure_events", []) or [])
+    if not events:
+        return "NONE", "NO_STRUCTURE_EVENTS"
+    recent = list(events[-int(max_events) :])
+    bull_score = 0.0
+    bear_score = 0.0
+    for idx, ev in enumerate(reversed(recent)):
+        direction = _event_direction_to_side(
+            getattr(ev, "direction", getattr(ev, "event_direction", "NONE"))
+        )
+        if direction == "NONE":
+            continue
+        event_type = str(
+            getattr(ev, "event_type", getattr(ev, "type", "UNKNOWN")) or "UNKNOWN"
+        ).upper()
+        base = 1.0
+        if "CHOCH" in event_type:
+            base = 1.2
+        elif "INTERNAL_BREAK" in event_type:
+            base = 0.85
+        if bool(getattr(ev, "major", True)) or bool(getattr(ev, "institutional_confirmed", False)):
+            base += 0.15
+        recency_weight = max(0.35, 1.0 - float(idx) * 0.12)
+        weight = float(base) * float(recency_weight)
+        if direction == "BUY":
+            bull_score += weight
+        elif direction == "SELL":
+            bear_score += weight
+    score_gap = abs(float(bull_score) - float(bear_score))
+    if bull_score <= 0.0 and bear_score <= 0.0:
+        return "NONE", "NO_DIRECTIONAL_STRUCTURE"
+    if score_gap < float(min_score_gap):
+        return "NONE", "STRUCTURE_MIXED"
+    if bull_score > bear_score:
+        return "BUY", "RECENT_STRUCTURE_UP"
+    return "SELL", "RECENT_STRUCTURE_DOWN"
 
 
 def label_from_mse_mid(*, mse_score: float, slope_norm: float) -> str:
@@ -61,6 +109,36 @@ def resolve_direction_side(d1_label: str, h4_label: str, h1_label: str) -> tuple
     return "NONE", "NO_DIRECTION"
 
 
+def resolve_direction_side_from_tf_results(d1_result: Any, h4_result: Any, h1_result: Any) -> tuple[str, str]:
+    d1_side = _label_to_side(getattr(d1_result, "label", "RANGE"))
+    h4_label = str(getattr(h4_result, "label", "RANGE") or "RANGE").upper()
+    h1_label = str(getattr(h1_result, "label", "RANGE") or "RANGE").upper()
+    h1_side, h1_reason = _recent_structure_side(h1_result)
+    h4_side, h4_reason = _recent_structure_side(h4_result)
+
+    if h1_side in {"BUY", "SELL"}:
+        if h4_side == h1_side:
+            return h1_side, f"H1_STRUCT_H4_STRUCT_ALIGNED_{h1_side}"
+        if h4_label == "RANGE":
+            return h1_side, f"H1_STRUCT_H4_RANGE_{h1_side}"
+        if d1_side == h1_side:
+            return h1_side, f"H1_STRUCT_D1_ALIGNED_{h1_side}"
+        if h4_side == "NONE":
+            return h1_side, f"H1_STRUCT_PRIMARY_{h1_side}"
+
+    if h4_side in {"BUY", "SELL"}:
+        if d1_side in {"NONE", h4_side}:
+            return h4_side, f"H4_STRUCT_PRIMARY_{h4_side}"
+        if h1_label == "RANGE":
+            return h4_side, f"H4_STRUCT_H1_RANGE_{h4_side}"
+
+    if h1_reason == "STRUCTURE_MIXED" and h4_side in {"BUY", "SELL"}:
+        return h4_side, f"H4_STRUCT_MIXED_H1_{h4_side}"
+    if h4_reason == "STRUCTURE_MIXED" and h1_side in {"BUY", "SELL"}:
+        return h1_side, f"H1_STRUCT_MIXED_H4_{h1_side}"
+    return "NONE", "NO_STRUCTURE_DIRECTION"
+
+
 def calculate_mtf_bias(d1_trend: str, h4_trend: str) -> str:
     d1 = str(d1_trend or "RANGE").upper()
     h4 = str(h4_trend or "RANGE").upper()
@@ -89,11 +167,13 @@ def build_mtf_bias(d1_label: str, h4_label: str, h1_label: str) -> MTFBiasResult
         entry_ready = True
         reason = "TREND_ALIGNED"
     elif combined == "Bullish_Pullback":
-        entry_ready = h1 == "UP"
-        reason = "H1_FLIP_CONFIRMED" if entry_ready else "WAIT_H1_BULLISH_FLIP"
-    elif combined == "Bearish_Pullback":
+        # In a pullback regime, H4 owns the active flow and H1 should confirm that
+        # same flow rather than reverting immediately back to the D1 side.
         entry_ready = h1 == "DOWN"
         reason = "H1_FLIP_CONFIRMED" if entry_ready else "WAIT_H1_BEARISH_FLIP"
+    elif combined == "Bearish_Pullback":
+        entry_ready = h1 == "UP"
+        reason = "H1_FLIP_CONFIRMED" if entry_ready else "WAIT_H1_BULLISH_FLIP"
     elif combined == "Choppy_Wait":
         if h4 == "UP" and h1 == "UP":
             combined = "Range_Bullish_Probe"

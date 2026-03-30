@@ -214,18 +214,39 @@ def _effective_last_confirmed_direction(
         lookback_bars=max(int(recent_opposite_lookback_bars), int(max_confirmed_age_bars)),
     )
     recent_pressure_confirmed_count = 0
+    recent_pressure_event_count = 0
     if str(recent_pressure_direction).upper() == "UP":
         recent_pressure_confirmed_count = int(pressure_meta.get("recent_pressure_bull_confirmed_count", 0) or 0)
+        recent_pressure_event_count = int(pressure_meta.get("recent_pressure_bull_count", 0) or 0)
     elif str(recent_pressure_direction).upper() == "DOWN":
         recent_pressure_confirmed_count = int(pressure_meta.get("recent_pressure_bear_confirmed_count", 0) or 0)
+        recent_pressure_event_count = int(pressure_meta.get("recent_pressure_bear_count", 0) or 0)
+    recent_pressure_score_gap = float(pressure_meta.get("recent_pressure_score_gap", 0.0) or 0.0)
+    stale_conflict_without_confirmation = bool(
+        age_bars >= int(max_confirmed_age_bars) * 4
+        and str(recent_pressure_direction).upper() in {"UP", "DOWN"}
+        and str(recent_pressure_direction).upper() != str(raw_direction).upper()
+        and recent_pressure_event_count >= 2
+        and recent_pressure_score_gap >= 1.5
+    )
+    stale_conflict_soft = bool(
+        age_bars >= int(max_confirmed_age_bars) * 4
+        and str(recent_pressure_direction).upper() in {"UP", "DOWN"}
+        and str(recent_pressure_direction).upper() != str(raw_direction).upper()
+        and recent_pressure_event_count >= 3
+        and recent_pressure_score_gap >= 2.0
+    )
     if (
         is_stale
         and str(recent_pressure_direction).upper() in {"UP", "DOWN"}
         and str(recent_pressure_direction).upper() != str(raw_direction).upper()
-        and recent_pressure_confirmed_count > 0
+        and (recent_pressure_confirmed_count > 0 or stale_conflict_without_confirmation)
     ):
         effective_direction = str(recent_pressure_direction).upper()
         effective_source = "RECENT_PRESSURE"
+    elif is_stale and stale_conflict_soft:
+        effective_direction = "UNKNOWN"
+        effective_source = "STALE_PRESSURE_CONFLICT"
     elif is_stale and str(raw_direction).upper() in {"UP", "DOWN"}:
         effective_direction = str(raw_direction).upper()
         effective_source = "STALE_CONFIRMED"

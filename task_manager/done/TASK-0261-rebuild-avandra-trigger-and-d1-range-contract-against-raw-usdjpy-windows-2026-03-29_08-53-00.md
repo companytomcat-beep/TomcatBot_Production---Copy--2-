@@ -1,10 +1,10 @@
 - ID: TASK-0261
 - Title: Rebuild Avandra trigger and D1-range contract against raw USDJPY windows
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0253, TASK-0256, TASK-0259, TASK-0260]
 - Created At: 2026-03-29 08:53:00
-- Updated At: 2026-03-29 08:53:00
+- Updated At: 2026-03-29 10:15:00
 
 ## Summary
 - واکاوی ریشه‌ای ماشه‌سازی آواندرا و قرارداد `D1_RANGE` روی ۲۰ فرصت خام USDJPY و اعمال اصلاحات محاسباتی/قراردادی تا فرصت‌های خام بیشتر به ستاپ سالم و قابل‌اجرا تبدیل شوند.
@@ -33,10 +33,10 @@
 - خروجی فعلی ITEE پس از TASK-0260 برای این دور مبنای بالادستی قابل اتکاتری نسبت به قبل دارد.
 
 ## Done Criteria
-- [ ] Implementation is complete and matches the requested outcome.
-- [ ] No unrelated code or config is changed.
-- [ ] Validation steps were executed and results were recorded.
-- [ ] Risks, limitations, or follow-up items were documented if applicable.
+- [x] Implementation is complete and matches the requested outcome.
+- [x] No unrelated code or config is changed.
+- [x] Validation steps were executed and results were recorded.
+- [x] Risks, limitations, or follow-up items were documented if applicable.
 
 ## Validation
 - Required checks:
@@ -102,7 +102,43 @@
 
 ## Final Report
 - Outcome summary:
+- منطق ماشه‌سازی آواندرا و قرارداد `D1_RANGE/range_probe` بازطراحی شد.
+- آواندرا حالا خانواده ستاپ را صریح می‌شناسد (`ZONE_REVERSAL | CONTINUATION_STRONG | CONTINUATION_WEAK | EQUILIBRIUM_BREAK`) و آستانه آماده‌بودن را بر همان مبنا تنظیم می‌کند.
+- در لایه ترکیب، `range_probe` دیگر فقط با `wall strong path` داوری نمی‌شود و اگر هدف هم‌جهت معتبر از وال وجود داشته باشد، می‌تواند به اجرای سالم برسد.
+- خروجی ماه سریع `USDJPY` از `2` معامله و `-37.12` سود خالص به `8` معامله و `+72.22` سود خالص رسید و ضریب سود به `3.4666` رسید.
 - Main findings:
+- باگ ریشه‌ای اول: آواندرا ستاپ‌های ادامه‌ای را مثل ستاپ برگشتی امتیاز می‌داد و بسیاری از فرصت‌های درست با `SCORE_BELOW_SET_READY_THRESHOLD` می‌افتادند.
+- باگ ریشه‌ای دوم: قرارداد `D1_RANGE` در `v2` هنوز روند‌محور بود و برای `range_probe` به‌شکل نادرست `wall strong path` می‌خواست.
+- بعد از اصلاح:
+- روی `20` پنجره خام:
+  - `correct_side = 16/20`
+  - `correct_ready = 6/20`
+- بازپخش متمرکز `2026-02-18` از `0` معامله به `2` معامله‌ی برده با `+55.61` سود خالص رسید.
+- `2026-02-10` و `2026-02-23` هنوز معامله ندادند و گلوگاه‌های اصلی‌شان به‌ترتیب به `WAIT_H4/H1` و `ITEE_SIDE_UNRESOLVED / WALL_PATH_SIDE_CONFLICT` منتقل شد.
 - Validation result:
+- `python -m pytest tests\\test_avandra_scoring.py tests\\test_avandra_sweep_displacement_delta.py tests\\test_avandra_golden_fixture.py tests\\test_strategy_blueprint_v2_fusion.py -q` -> `36 passed`
+- `python -m py_compile core\\avandra_v9\\models.py core\\avandra_v9\\engine.py core\\strategy_blueprint_v2\\contracts.py core\\strategy_blueprint_v2\\adapters.py core\\strategy_blueprint_v2\\fusion.py tests\\test_avandra_scoring.py tests\\test_strategy_blueprint_v2_fusion.py` -> پاس
+- بازپخش خام `20` پنجره در `backtest/output/task0261_raw_window_replay_after_contract2/raw_window_replay.json`
+- بازپخش‌های مرجع:
+  - `task0261b_v2_active_smoke_feb10_scoreprobe`
+  - `task0261b_v2_active_smoke_feb18_scoreprobe`
+  - `task0261b_v2_active_smoke_feb23_scoreprobe`
+  - `task0261b_v2_active_fast_prewar_1m_scoreprobe`
 - Changed files:
+- `core/avandra_v9/models.py`
+- `core/avandra_v9/engine.py`
+- `core/strategy_blueprint_v2/contracts.py`
+- `core/strategy_blueprint_v2/adapters.py`
+- `core/strategy_blueprint_v2/fusion.py`
+- `tests/test_avandra_scoring.py`
+- `tests/test_avandra_sweep_displacement_delta.py`
+- `tests/test_avandra_golden_fixture.py`
+- `tests/test_strategy_blueprint_v2_fusion.py`
+- `task_manager/index.md`
+- `task_manager/in_progress/TASK-0261-rebuild-avandra-trigger-and-d1-range-contract-against-raw-usdjpy-windows-2026-03-29_08-53-00.md`
 - Follow-up or blocker:
+- گلوگاه بعدی دیگر ماشه‌سازی آواندرا نیست؛ این‌ها مانده‌اند:
+  - `WAIT_H4_RANGE / WAIT_H1_BULLISH_FLIP`
+  - `ITEE_SIDE_UNRESOLVED`
+  - `WALL_PATH_SIDE_CONFLICT` روی بعضی پنجره‌های صعودی
+- دور بعد باید همین سه لایه را روی همان پنجره‌های خام باقی‌مانده باز کند.

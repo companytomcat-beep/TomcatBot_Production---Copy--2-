@@ -18,7 +18,7 @@ from .models import (
     IndicatorSnapshot,
     TFResult,
 )
-from .mtf import build_mtf_bias, label_from_mse_mid
+from .mtf import build_mtf_bias, label_from_mse_mid, resolve_direction_side_from_tf_results
 from .pivots import detect_major_swings, detect_minor_swings, detect_structure_events, infer_trend_context, last_major_bounds
 
 
@@ -197,6 +197,20 @@ def analyze_itee(
         reason = "UNCERTAIN_REDUCE_RISK"
 
     mtf_bias = build_mtf_bias(d1_result.label, h4_result.label, h1_result.label)
+    fallback_side, fallback_reason = resolve_direction_side_from_tf_results(
+        d1_result,
+        h4_result,
+        h1_result,
+    )
+    current_side = str(getattr(mtf_bias, "direction_side", "NONE") or "NONE").upper()
+    current_bias = str(getattr(mtf_bias, "combined_bias", "UNKNOWN") or "UNKNOWN").upper()
+    if fallback_side in {"BUY", "SELL"}:
+        if current_side not in {"BUY", "SELL"}:
+            mtf_bias.direction_side = str(fallback_side)
+            mtf_bias.direction_reason = str(fallback_reason)
+        elif current_side != fallback_side and current_bias in {"BULLISH_PULLBACK", "BEARISH_PULLBACK"}:
+            mtf_bias.direction_side = str(fallback_side)
+            mtf_bias.direction_reason = str(fallback_reason)
     low, high = last_major_bounds(h4_extra["major"])
     reversal_zones: List[Dict[str, Any]] = []
     if high is not None:

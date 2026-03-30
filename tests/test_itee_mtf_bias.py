@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from core.itee.mtf import build_mtf_bias, calculate_mtf_bias, label_from_mse_mid
+from types import SimpleNamespace
+
+from core.itee.engine import analyze_itee
+from core.itee.models import IndicatorSnapshot, StructureEvent, TFResult
+from core.itee.mtf import build_mtf_bias, calculate_mtf_bias, label_from_mse_mid, resolve_direction_side_from_tf_results
 
 
 def test_label_thresholds():
@@ -23,18 +27,20 @@ def test_calculate_mtf_bias_matrix():
 
 
 def test_h1_gating_for_pullbacks():
-    bull_wait = build_mtf_bias("UP", "DOWN", "DOWN")
+    bull_wait = build_mtf_bias("UP", "DOWN", "UP")
     assert bull_wait.combined_bias == "Bullish_Pullback"
     assert bull_wait.entry_ready is False
+    assert bull_wait.entry_reason == "WAIT_H1_BEARISH_FLIP"
 
-    bull_ready = build_mtf_bias("UP", "DOWN", "UP")
+    bull_ready = build_mtf_bias("UP", "DOWN", "DOWN")
     assert bull_ready.entry_ready is True
 
-    bear_wait = build_mtf_bias("DOWN", "UP", "UP")
+    bear_wait = build_mtf_bias("DOWN", "UP", "DOWN")
     assert bear_wait.combined_bias == "Bearish_Pullback"
     assert bear_wait.entry_ready is False
+    assert bear_wait.entry_reason == "WAIT_H1_BULLISH_FLIP"
 
-    bear_ready = build_mtf_bias("DOWN", "UP", "DOWN")
+    bear_ready = build_mtf_bias("DOWN", "UP", "UP")
     assert bear_ready.entry_ready is True
 
 
@@ -82,3 +88,65 @@ def test_direction_side_prefers_h1_when_it_resolves_current_flow():
     assert countertrend.combined_bias == "Bearish_Trend"
     assert countertrend.direction_side == "BUY"
     assert countertrend.direction_reason == "H1_COUNTER_HIGHER_TF_UP"
+
+
+def _tf_result(label: str, directions: list[str]) -> TFResult:
+    events = [
+        StructureEvent(
+            index=idx,
+            timestamp=1_700_000_000 + idx * 3_600,
+            event_type="BOS",
+            direction=direction,
+            level_price=150.0 + idx,
+            close_price=150.5 + idx,
+            major=True,
+        )
+        for idx, direction in enumerate(directions, start=1)
+    ]
+    return TFResult(
+        label=label,
+        indicators=IndicatorSnapshot(),
+        swings_major=[],
+        swings_minor=[],
+        structure_events=events,
+        engine_scores={},
+        engine_diagnostics={},
+    )
+
+
+def test_structure_fallback_resolves_side_when_labels_are_range():
+    d1 = _tf_result("DOWN", ["DOWN"])
+    h4 = _tf_result("RANGE", ["UP", "UP"])
+    h1 = _tf_result("RANGE", ["UP", "UP", "UP"])
+
+    side, reason = resolve_direction_side_from_tf_results(d1, h4, h1)
+
+    assert side == "BUY"
+    assert reason == "H1_STRUCT_H4_STRUCT_ALIGNED_BUY"
+
+
+def test_analyze_itee_uses_structure_side_when_pullback_labels_conflict(monkeypatch):
+    d1_result = _tf_result("DOWN", ["DOWN", "DOWN"])
+    h4_result = _tf_result("UP", ["DOWN", "DOWN", "DOWN"])
+    h1_result = _tf_result("UP", ["DOWN", "DOWN", "DOWN", "DOWN"])
+
+    queue = [
+        (d1_result, {"major": [], "structure_events": []}),
+        (h4_result, {"major": [], "structure_events": list(h4_result.structure_events)}),
+        (h1_result, {"major": [], "structure_events": []}),
+    ]
+
+    monkeypatch.setattr(
+        "core.itee.engine.normalize_and_align",
+        lambda *args, **kwargs: SimpleNamespace(d1=[object()], h4=[object()], h1=[object()]),
+    )
+    monkeypatch.setattr("core.itee.engine._tail_window", lambda seq, _window: seq)
+    monkeypatch.setattr("core.itee.engine._detect_choppy_5", lambda _candles: False)
+    monkeypatch.setattr("core.itee.engine.last_major_bounds", lambda _major: (None, None))
+    monkeypatch.setattr("core.itee.engine._tf_compute", lambda _candles: queue.pop(0))
+
+    res = analyze_itee([], [], [], min_candles=200, exclude_last_candle=False, analysis_window=500)
+
+    assert res.mtf_bias.combined_bias == "Bearish_Pullback"
+    assert res.mtf_bias.direction_side == "SELL"
+    assert res.mtf_bias.direction_reason == "H1_STRUCT_H4_STRUCT_ALIGNED_SELL"

@@ -164,6 +164,10 @@
 | TASK-0258 | Measure ITEE direction accuracy on logical windows | done | critical | [TASK-0253, TASK-0256, TASK-0257] | task_manager/done/TASK-0258-measure-itee-direction-accuracy-on-logical-windows-2026-03-28_12-06-16.md |
 | TASK-0259 | Redesign direction ownership between ITEE and Avandra | done | critical | [TASK-0256, TASK-0257, TASK-0258] | task_manager/done/TASK-0259-redesign-direction-ownership-between-itee-and-avandra-2026-03-28_12-10-43.md |
 | TASK-0260 | Calibrate ITEE direction against raw USDJPY windows | done | critical | [TASK-0253, TASK-0256, TASK-0258, TASK-0259] | task_manager/done/TASK-0260-calibrate-itee-direction-against-raw-usdjpy-windows-2026-03-29_08-18-01.md |
-| TASK-0261 | Rebuild Avandra trigger and D1-range contract against raw USDJPY windows | in_progress | critical | [TASK-0253, TASK-0256, TASK-0259, TASK-0260] | task_manager/in_progress/TASK-0261-rebuild-avandra-trigger-and-d1-range-contract-against-raw-usdjpy-windows-2026-03-29_08-53-00.md |
+| TASK-0261 | Rebuild Avandra trigger and D1-range contract against raw USDJPY windows | done | critical | [TASK-0253, TASK-0256, TASK-0259, TASK-0260] | task_manager/done/TASK-0261-rebuild-avandra-trigger-and-d1-range-contract-against-raw-usdjpy-windows-2026-03-29_08-53-00.md |
+| TASK-0262 | Resolve ITEE wait states side-unresolved and Wall conflicts on USDJPY | done | critical | [TASK-0253, TASK-0255, TASK-0256, TASK-0260, TASK-0261] | task_manager/done/TASK-0262-resolve-itee-wait-states-side-unresolved-and-wall-conflicts-on-usdjpy-2026-03-29_10-20-00.md |
+| TASK-0263 | Resolve remaining wait no-trigger and Asia bottlenecks on USDJPY | done | critical | [TASK-0253, TASK-0260, TASK-0261, TASK-0262] | task_manager/done/TASK-0263-resolve-remaining-wait-no-trigger-and-asia-bottlenecks-on-usdjpy-2026-03-29_13-20-00.md |
+| TASK-0264 | Extract detailed ledger for 36 USDJPY trades | done | high | [TASK-0263] | task_manager/done/TASK-0264-extract-detailed-ledger-for-36-usdjpy-trades-2026-03-29_15-05-00.md |
+| TASK-0265 | Fix Avandra no-trigger and D1-range residual bottlenecks | done | critical | [TASK-0263] | task_manager/done/TASK-0265-fix-avandra-no-trigger-and-d1-range-residual-bottlenecks-2026-03-29_15-30-00.md |
 
-Last Updated: 2026-03-29 08:53:00
+Last Updated: 2026-03-29 20:35:00

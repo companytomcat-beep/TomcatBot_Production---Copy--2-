@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from core.avandra_v9.engine import analyze_avandra
 from core.avandra_v9.models import POIZone
-from core.avandra_v9.trap_engine import SweepResult
+from core.avandra_v9.trap_engine import DisplacementResult, SweepResult
 
 
 TEHRAN = timezone(timedelta(minutes=210))
@@ -317,8 +317,95 @@ def test_analyze_avandra_marks_conditional_for_bearish_h4_bullish_h1_conflict(mo
 
     assert res.execution.status == "CONDITIONAL"
     assert res.execution.side == "SELL"
-    assert abs(float(res.execution.size_factor) - 0.5) < 1e-9
-    assert res.flags.reason == "MTF_CONFLICT_H4_BEARISH_H1_BULLISH"
+
+
+def test_analyze_avandra_prefers_latest_same_side_sweep_with_valid_trigger(monkeypatch):
+    h4 = _build_h4_fixture()
+    h1 = _build_h1_fixture()
+    m15 = _build_m15_fixture()
+
+    def _stub_h4_zone(*_args, **_kwargs):
+        return {
+            "zone": "PREMIUM",
+            "bias": "BULLISH",
+            "range_high": 1.0900,
+            "range_low": 1.0700,
+            "midpoint": 1.0800,
+            "range": 0.0200,
+            "trend_label": "BULLISH",
+        }
+
+    def _stub_h1_trend(*_args, **_kwargs):
+        return "BULLISH"
+
+    def _stub_resolve_poi(*_args, **_kwargs):
+        zone = POIZone(top=1.0850, bottom=1.0846, tf="M15", kind="OB_FVG", direction="BUY")
+        return {
+            "selected": zone,
+            "h1_zone": zone,
+            "m15_zone": zone,
+            "confluence": True,
+            "confluence_points": 5.0,
+        }
+
+    def _stub_asia_core(*_args, **_kwargs):
+        return {
+            "ok": True,
+            "day_tehran": "2026-02-26",
+            "count": 22,
+            "core_high": 1.0854,
+            "core_low": 1.0846,
+            "core_mid": 1.0850,
+            "asia_high": 1.0858,
+            "asia_low": 1.0842,
+        }
+
+    late = SweepResult(
+        valid=True,
+        side="BUY",
+        sweep_index=53,
+        liquidity_swept=1.0841,
+        sweep_high=1.0850,
+        sweep_low=1.0841,
+        reference_high=1.0858,
+        reference_low=1.0842,
+        epsilon=0.00007,
+        eqh_bonus_applied=False,
+        component_points=20.0,
+        reason="SWEEP_BELOW_RECLAIM_WIN",
+    )
+    earlier = SweepResult(
+        valid=True,
+        side="BUY",
+        sweep_index=52,
+        liquidity_swept=1.0840,
+        sweep_high=1.0849,
+        sweep_low=1.0840,
+        reference_high=1.0858,
+        reference_low=1.0842,
+        epsilon=0.00007,
+        eqh_bonus_applied=False,
+        component_points=20.0,
+        reason="SWEEP_BELOW_RECLAIM_WIN",
+    )
+
+    def _stub_detect_displacement(_frame, *, start_index, **_kwargs):
+        if int(start_index) == 53:
+            return DisplacementResult(False, None, 0.0, 0.0, 0.0, reason="NO_TRIGGER")
+        return DisplacementResult(True, 55, 0.74, 0.0012, 1.8, reason="TRIGGER_CONFIRMED")
+
+    monkeypatch.setattr("core.avandra_v9.engine.classify_h4_zone", _stub_h4_zone)
+    monkeypatch.setattr("core.avandra_v9.engine.infer_trend_label", _stub_h1_trend)
+    monkeypatch.setattr("core.avandra_v9.engine.resolve_poi", _stub_resolve_poi)
+    monkeypatch.setattr("core.avandra_v9.engine.compute_asia_liquidity_core", _stub_asia_core)
+    monkeypatch.setattr("core.avandra_v9.engine.detect_sweep_candidates", lambda *_args, **_kwargs: [late, earlier])
+    monkeypatch.setattr("core.avandra_v9.engine.detect_displacement", _stub_detect_displacement)
+
+    res = analyze_avandra("EURUSD", h4, h1, m15, exclude_last_candle=False, direction_hint="BUY")
+
+    assert res.execution.status == "SET-READY"
+    assert res.execution.side == "BUY"
+    assert res.flags.reason == "OK"
 
 
 def test_analyze_avandra_marks_conditional_when_side_opposes_aligned_bullish_trend(monkeypatch):

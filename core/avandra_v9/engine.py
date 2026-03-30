@@ -242,6 +242,51 @@ def _choose_sweep_candidate(
     return candidates[0] if candidates else None
 
 
+def _choose_triggerable_sweep_candidate(
+    candidates,
+    frame,
+    *,
+    atr14: float,
+    direction_hint: str,
+    zone_side: str,
+    h4_trend_label: str,
+    h1_trend_label: str,
+):
+    hint_side = str(direction_hint or "NONE").upper()
+    zone_side_norm = str(zone_side or "NONE").upper()
+    preferred_side = hint_side if hint_side in {"BUY", "SELL"} else zone_side_norm
+    if preferred_side in {"BUY", "SELL"}:
+        thresholds = _displacement_thresholds(
+            side=preferred_side,
+            direction_hint=hint_side,
+            h4_trend_label=h4_trend_label,
+            h1_trend_label=h1_trend_label,
+        )
+        for candidate in list(candidates or []):
+            if str(candidate.side or "NONE").upper() != preferred_side:
+                continue
+            sweep_index = int(candidate.sweep_index or 0)
+            displacement = detect_displacement(
+                frame,
+                start_index=sweep_index,
+                atr14=atr14,
+                expected_side=str(candidate.side or "NONE"),
+                min_body_ratio=float(thresholds["min_body_ratio"]),
+                min_body_atr_mult=float(thresholds["min_body_atr_mult"]),
+                min_vol_mult=float(thresholds["min_vol_mult"]),
+            )
+            if displacement.valid:
+                return candidate, displacement
+        for candidate in list(candidates or []):
+            if str(candidate.side or "NONE").upper() == preferred_side:
+                return candidate, None
+    return _choose_sweep_candidate(
+        candidates,
+        direction_hint=direction_hint,
+        zone_side=zone_side,
+    ), None
+
+
 def _displacement_thresholds(
     *,
     side: str,
@@ -434,10 +479,14 @@ def analyze_avandra(
     ref_high = max(asia_high, core_high)
     ref_low = min(asia_low, core_low)
     sweep_candidates = detect_sweep_candidates(m15_c, ref_high=ref_high, ref_low=ref_low, atr14=atr14)
-    sweep = _choose_sweep_candidate(
+    sweep, preselected_displacement = _choose_triggerable_sweep_candidate(
         sweep_candidates,
+        ind_m15,
+        atr14=atr14,
         direction_hint=preferred_side,
         zone_side=zone_side,
+        h4_trend_label=h4_trend_label,
+        h1_trend_label=h1_trend_label,
     )
 
     if sweep is None or not sweep.valid:
@@ -473,7 +522,7 @@ def analyze_avandra(
         h4_trend_label=h4_trend_label,
         h1_trend_label=h1_trend_label,
     )
-    displacement = detect_displacement(
+    displacement = preselected_displacement or detect_displacement(
         ind_m15,
         start_index=int(sweep.sweep_index or 0),
         atr14=atr14,

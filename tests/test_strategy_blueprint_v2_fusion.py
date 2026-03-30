@@ -85,6 +85,38 @@ def _itee_conditional(*, side: str = "BUY", reason: str = "ITEE_UNCERTAIN", regi
     return out
 
 
+def _itee_wait_conditional(*, side: str = "BUY", reason: str = "WAIT_H4_RANGE", regime: str = "trend", tes: float = 48.0) -> ITEEResult:
+    if reason == "WAIT_H1_BULLISH_FLIP":
+        d1, h4, h1 = "UP", "DOWN", "RANGE"
+        combined = "Bullish_Pullback"
+    elif reason == "WAIT_H1_BEARISH_FLIP":
+        d1, h4, h1 = "DOWN", "UP", "RANGE"
+        combined = "Bearish_Pullback"
+    else:
+        d1, h4, h1 = ("DOWN", "RANGE", "UP") if side == "BUY" else ("UP", "RANGE", "DOWN")
+        combined = "Conflict"
+    return ITEEResult(
+        per_tf={"D1": _tf(d1), "H4": _tf(h4), "H1": _tf(h1)},
+        mtf_bias=MTFBiasResult(
+            D1=d1,
+            H4=h4,
+            H1=h1,
+            combined_bias=combined,
+            entry_ready=False,
+            entry_reason=reason,
+            direction_side=side,
+            direction_reason="TEST",
+        ),
+        trend_exhaustion_score=tes,
+        exhaustion_probability=tes,
+        trend_phase="Weakening",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=(reason == "ITEE_UNCERTAIN"), choppy=False, reason="OK"),
+    )
+
+
 def test_adapt_itee_prefers_explicit_direction_side_over_bias_text():
     raw = ITEEResult(
         per_tf={"D1": _tf("DOWN"), "H4": _tf("DOWN"), "H1": _tf("UP")},
@@ -111,7 +143,45 @@ def test_adapt_itee_prefers_explicit_direction_side_over_bias_text():
     assert ctx.regime_class == "pullback"
 
 
-def _avandra(*, side: str = "BUY", score: int = 88, sl: float = 1.0980, tp1: float = 1.1040, status: str = "SET-READY", zone: str | None = None) -> AvandraResult:
+def test_adapt_itee_keeps_specific_wait_reason_even_when_uncertain():
+    raw = ITEEResult(
+        per_tf={"D1": _tf("DOWN"), "H4": _tf("UP"), "H1": _tf("RANGE")},
+        mtf_bias=MTFBiasResult(
+            D1="DOWN",
+            H4="UP",
+            H1="RANGE",
+            combined_bias="Bearish_Pullback",
+            entry_ready=False,
+            entry_reason="WAIT_H1_BULLISH_FLIP",
+            direction_side="BUY",
+            direction_reason="TEST",
+        ),
+        trend_exhaustion_score=56.0,
+        exhaustion_probability=56.0,
+        trend_phase="Near Exhaustion",
+        base_engines={},
+        base_engine_statuses={},
+        reversal_zones=[],
+        flags=ITEEFlags(data_error=False, no_trade=False, uncertain=True, choppy=False, reason="OK"),
+    )
+
+    ctx = adapt_itee(raw)
+
+    assert ctx.permission_state == "CONDITIONAL"
+    assert ctx.blocking_reason == "WAIT_H1_BULLISH_FLIP"
+
+
+def _avandra(
+    *,
+    side: str = "BUY",
+    score: int = 88,
+    sl: float = 1.0980,
+    tp1: float = 1.1040,
+    status: str = "SET-READY",
+    zone: str | None = None,
+    setup_family: str = "NEUTRAL",
+    trend_alignment_strength: int = 0,
+) -> AvandraResult:
     return AvandraResult(
         asset="USDJPY",
         timestamp_tehran="2026-02-27T12:00:00+03:30",
@@ -136,7 +206,11 @@ def _avandra(*, side: str = "BUY", score: int = 88, sl: float = 1.0980, tp1: flo
             risk_mode="FULL",
             size_factor=1.0,
         ),
-        metrics=Metrics(h4_zone=zone or ("DISCOUNT" if side == "BUY" else "PREMIUM")),
+        metrics=Metrics(
+            h4_zone=zone or ("DISCOUNT" if side == "BUY" else "PREMIUM"),
+            setup_family=setup_family,
+            trend_alignment_strength=trend_alignment_strength,
+        ),
         flags=Flags(data_error=False, reason="OK"),
     )
 
@@ -453,6 +527,46 @@ def test_v2_fusion_degrades_conditional_itee_permission_to_setup_ready():
     assert "ITEE_CONDITIONAL_PERMISSION" in setup.reasons
 
 
+def test_v2_fusion_allows_wait_h4_range_when_stack_is_strong_and_aligned():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee_wait_conditional(side="SELL", reason="WAIT_H4_RANGE")),
+        avandra=adapt_avandra(
+            _avandra(
+                side="SELL",
+                status="SET-READY",
+                zone="PREMIUM",
+                score=72,
+                sl=1.1025,
+                tp1=1.0940,
+                setup_family="CONTINUATION_STRONG",
+                trend_alignment_strength=2,
+            )
+        ),
+        ghost=adapt_ghost(
+            GhostSLResult(
+                signal_id="x",
+                timestamp="2026-02-27T08:30:00+00:00",
+                H4=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+                H1=GhostTFResult(sl_price=None, status="FAILED_NEUTRAL", anchor_type="NONE", gate_failed="G3"),
+                M15=GhostTFResult(sl_price=1.1025, status="PASS", anchor_type="OB_A", gate_failed=None),
+                verification_hash="HASH",
+                invalidation_criteria="Price close beyond Anchor level",
+                execution_mode="Ghost_v4.0",
+                risk_dist_pct=0.5,
+                risk_status="OK",
+                audit_log=[],
+            )
+        ),
+        wall=adapt_wall(_wall(projected=1.0940, strong_path=True, target_type="SSL")),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "EXECUTE_READY"
+    assert "ITEE_CONDITIONAL_STACK_CONFIRMED" in setup.reasons
+    assert "ITEE_CONDITIONAL_PERMISSION" not in setup.reasons
+
+
 def test_v2_fusion_blocks_when_conditional_itee_side_and_avandra_side_conflict():
     ctx = FusionContext(
         symbol="USDJPY",
@@ -557,6 +671,39 @@ def test_v2_fusion_does_not_block_when_wall_path_is_fallback_only():
     assert "WALL_PATH_SIDE_CONFLICT" not in setup.reasons
     assert "WALL_WEAK_PATH_ONLY" in setup.reasons
     assert "SL_MODULE_FALLBACK_ONLY" in setup.reasons
+
+
+def test_v2_fusion_allows_pullback_when_wall_path_conflicts_but_local_pool_supports_side():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee(side="BUY", regime="pullback")),
+        avandra=adapt_avandra(
+            _avandra(
+                side="BUY",
+                status="SET-READY",
+                zone="DISCOUNT",
+                score=72,
+                setup_family="CONTINUATION_STRONG",
+                trend_alignment_strength=2,
+            )
+        ),
+        ghost=adapt_ghost(_ghost(pass_tf="M15")),
+        wall=adapt_wall(
+            _wall(
+                projected=1.0940,
+                strong_path=True,
+                path_name="BEARISH_CONTINUATION_TO_SELL_SIDE_LIQUIDITY",
+                target_type="SSL",
+                pool_specs=[(1.1040, "BSL"), (1.1050, "BSL"), (1.0940, "SSL")],
+            )
+        ),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "EXECUTE_READY"
+    assert "WALL_CONFLICT_LOCAL_POOL_CONFIRMED" in setup.reasons
+    assert "WALL_PATH_SIDE_CONFLICT" not in setup.reasons
+    assert setup.tp_sources[0] == "WALL_POOL_BSL"
 
 
 def test_v2_fusion_degrades_even_valid_setup_when_itee_permission_is_conditional():

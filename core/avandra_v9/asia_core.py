@@ -37,16 +37,21 @@ def compute_asia_liquidity_core(
         return {"ok": False, "reason": "NO_M15_DATA"}
 
     day_last = utc_to_tehran(int(m15_candles[-1].timestamp), offset_minutes=offset_minutes).date()
-    day_rows: List[Candle] = []
+    rows_by_day: Dict[date, List[Candle]] = {}
     for c in m15_candles:
         local_dt = utc_to_tehran(int(c.timestamp), offset_minutes=offset_minutes)
-        if local_dt.date() != day_last:
-            continue
         if _in_asia_window(local_dt.timetz().replace(tzinfo=None)):
-            day_rows.append(c)
+            rows_by_day.setdefault(local_dt.date(), []).append(c)
 
+    day_rows = list(rows_by_day.get(day_last, []))
+    selected_day = day_last
     if len(day_rows) < int(min_candles):
-        return {"ok": False, "reason": "ASIA_WINDOW_INSUFFICIENT_CANDLES", "count": len(day_rows)}
+        completed_days = sorted(day for day, rows in rows_by_day.items() if day < day_last and len(rows) >= int(min_candles))
+        if completed_days:
+            selected_day = completed_days[-1]
+            day_rows = list(rows_by_day[selected_day])
+        else:
+            return {"ok": False, "reason": "ASIA_WINDOW_INSUFFICIENT_CANDLES", "count": len(day_rows)}
 
     closes = sorted(float(c.close) for c in day_rows)
     highs = [float(c.high) for c in day_rows]
@@ -57,7 +62,7 @@ def compute_asia_liquidity_core(
 
     return {
         "ok": True,
-        "day_tehran": str(day_last),
+        "day_tehran": str(selected_day),
         "count": len(day_rows),
         "core_high": float(core_high),
         "core_low": float(core_low),
@@ -65,4 +70,3 @@ def compute_asia_liquidity_core(
         "asia_high": float(max(highs)),
         "asia_low": float(min(lows)),
     }
-
