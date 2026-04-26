@@ -2,11 +2,11 @@
 
 - ID: TASK-0272
 - Title: Activate demo bot on 20 symbols and persist full MetaTrader trade history to csv
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0270, TASK-0271]
 - Created At: 2026-04-26 15:15:00
-- Updated At: 2026-04-26 15:15:00
+- Updated At: 2026-04-26 15:38:53
 
 ## Summary
 - ثبت نقطه امن گیت و ارسال آن به گیت‌هاب قبل از تغییرات جدید.
@@ -104,7 +104,38 @@
 
 ## Final Report
 - Outcome summary:
+- وضعیت فعلی مخزن پیش از تغییرات جدید در کامیت `3cffe82` ثبت و به گیت‌هاب ارسال شد.
+- خروجی‌گیر تاریخچه کامل متاتریدر برای سفارش‌ها و معاملات پیاده شد و به اجرای زنده ربات وصل شد.
+- ربات با ۲۰ نماد روی حساب دمو بالا آمد، فایل کنترل زنده دوباره فعال شد، و اسکن زنده شروع شد.
 - Main findings:
+- نمادهای فعال روی این حساب دمو با اسم‌های واقعی کارگزار تأیید شدند و ۲۰ نماد با انتخاب موفق `20/20` بار شدند.
+- فایل‌های `csv` تاریخچه با فیلدهای واقعی متاتریدر ساخته شدند:
+- `runtime/mt5_history/mt5_deals_history.csv`
+- `runtime/mt5_history/mt5_orders_history.csv`
+- ستون‌های ثبت‌شده برای معاملات دقیقا شامل این فیلدها هستند:
+- `ticket, order, time, time_msc, type, entry, magic, position_id, reason, volume, price, commission, swap, profit, fee, symbol, comment, external_id`
+- ستون‌های ثبت‌شده برای سفارش‌ها دقیقا شامل این فیلدها هستند:
+- `ticket, time_setup, time_setup_msc, time_done, time_done_msc, time_expiration, type, type_time, type_filling, state, magic, position_id, position_by_id, reason, volume_initial, volume_current, price_open, sl, tp, price_current, price_stoplimit, symbol, comment, external_id`
+- خروجی‌گیر در اجرای زنده هر `60` ثانیه یک بار تازه‌سازی می‌شود.
 - Validation result:
+- آزمون واحد `tests/test_mt5_history_exporter.py` با موفقیت گذشت.
+- راستی‌آزمایی واقعی روی حساب دمو انجام شد:
+- `deals_rows=373`
+- `orders_rows=372`
+- سرستون‌های `csv` با ساختار واقعی متاتریدر تطبیق داده شدند.
+- اجرای زنده ربات در لاگ تأیید شد:
+- `MT5 history export sync complete`
+- `Robot enabled mode=LIVE`
+- `Starting scan for 20 symbols`
 - Changed files:
+- `.gitignore`
+- `config/config.yaml`
+- `core/config_loader.py`
+- `core/data_engine.py`
+- `core/mt5_history_exporter.py`
+- `main.py`
+- `tests/test_mt5_history_exporter.py`
+- `runtime/robot_control.json`
 - Follow-up or blocker:
+- ربات اکنون فعال است و نخستین اسکن زنده و نخستین همگام‌سازی تاریخچه را انجام داده است.
+- در لاگ زنده، یک سیگنال `ADAUSD` دیده شد که به‌خاطر `SPREAD_FLOOR_ADJUSTED` وارد معامله نشد؛ این خطا نیست، ولی می‌تواند بعدا برای تنظیم دقیق‌تر نمادهای کریپتویی بررسی شود.

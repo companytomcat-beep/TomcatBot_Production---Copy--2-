@@ -50,6 +50,15 @@ risk:
   min_sl_spread_ratio: 2.5
   max_spread_points_by_symbol:
     XAUUSD: 70
+    GBPJPY: 60
+    AUDJPY: 40
+    EURAUD: 50
+    EURCAD: 45
+    BTCUSD: 500
+    ETHUSD: 800
+    SOLUSD: 300
+    XRPUSD: 300
+    ADAUSD: 300
   min_stop_points: 10
   auto_adjust_sl_for_spread: true
   min_volume_policy: REJECT
@@ -69,8 +78,25 @@ risk:
   risk_brake_cooldown_hours: 24
 symbols:
 - EURUSD
-- USDJPY
+- GBPUSD
 - AUDUSD
+- NZDUSD
+- USDJPY
+- USDCHF
+- USDCAD
+- EURJPY
+- GBPJPY
+- AUDJPY
+- EURGBP
+- GBPCHF
+- EURCHF
+- EURAUD
+- EURCAD
+- BTCUSD
+- ETHUSD
+- SOLUSD
+- XRPUSD
+- ADAUSD
 strategy:
   # Blueprint runtime timeframe wiring
   trend_tf: H4
@@ -187,6 +213,10 @@ execution:
   incremental_cache_rows: 500
   tick_feed_enabled: true
   tick_poll_interval_sec: 0.5
+  mt5_history_export_enabled: true
+  mt5_history_export_interval_sec: 60
+  mt5_history_export_output_dir: runtime/mt5_history
+  mt5_history_export_positions_enabled: true
   execution_drift_monitor_enabled: false
   execution_drift_window_trades: 50
   execution_drift_max_fill_slippage_points: 30.0

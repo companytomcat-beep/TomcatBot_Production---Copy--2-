@@ -181,6 +181,11 @@ class ExecutionConfig(BaseModel):
     reject_report_flush_minutes: int = 60
     reject_report_top_n: int = 20
     reject_report_output_dir: str = "runtime/reports"
+    # MT5 account history exporter (live/demo only).
+    mt5_history_export_enabled: bool = False
+    mt5_history_export_interval_sec: float = 60.0
+    mt5_history_export_output_dir: str = "runtime/mt5_history"
+    mt5_history_export_positions_enabled: bool = True
     # Mandatory promotion gate before live mode (opt-in).
     enforce_promotion_gate_for_live: bool = False
     promotion_gate_artifact_path: str = ""

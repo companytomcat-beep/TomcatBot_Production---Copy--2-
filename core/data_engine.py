@@ -1234,6 +1234,139 @@ class MetaTraderEngine:
             logging.exception('get_open_positions failed for symbol=%s', symbol)
             return []
 
+    def get_open_positions_full(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return full broker position rows using original MT5 field names."""
+        try:
+            raw_positions = mt5.positions_get(symbol=symbol) if symbol else mt5.positions_get()
+            if raw_positions is None:
+                return []
+            out: List[Dict[str, Any]] = []
+            for row in raw_positions:
+                rec = self._mt5_row_to_dict(row)
+                if rec:
+                    out.append(rec)
+            return out
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_open_positions_full",
+                operation="positions_get_full",
+                logger=logging.getLogger(__name__),
+                symbol=symbol,
+                recoverable=True,
+            )
+            return []
+
+    def ensure_symbols_selected(self, symbols: List[str]) -> Dict[str, bool]:
+        """Request all provided symbols to be selected/visible in the terminal."""
+        out: Dict[str, bool] = {}
+        for raw_symbol in list(symbols or []):
+            symbol = str(raw_symbol or "").strip()
+            if not symbol:
+                continue
+            try:
+                out[symbol] = bool(mt5.symbol_select(symbol, True))
+            except Exception:
+                record_exception(
+                    "core.data_engine.MetaTraderEngine.ensure_symbols_selected",
+                    operation="symbol_select",
+                    logger=logging.getLogger(__name__),
+                    symbol=symbol,
+                    recoverable=True,
+                )
+                out[symbol] = False
+        return out
+
+    def _mt5_row_to_dict(self, row: Any) -> Dict[str, Any]:
+        """Convert MT5 namedtuple-like rows to plain dicts without losing fields."""
+        try:
+            if row is None:
+                return {}
+            if hasattr(row, "_asdict"):
+                raw = row._asdict()
+            else:
+                fields = list(getattr(row, "_fields", []) or [])
+                raw = {str(name): getattr(row, name, None) for name in fields}
+            out: Dict[str, Any] = {}
+            for key, value in dict(raw or {}).items():
+                name = str(key)
+                if isinstance(value, datetime):
+                    try:
+                        if value.tzinfo is None:
+                            out[name] = value.replace(tzinfo=timezone.utc).isoformat()
+                        else:
+                            out[name] = value.astimezone(timezone.utc).isoformat()
+                    except Exception:
+                        out[name] = str(value)
+                else:
+                    out[name] = value
+            return out
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine._mt5_row_to_dict",
+                operation="coerce_mt5_row",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+            return {}
+
+    def get_history_deals(
+        self,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return MT5 deal history rows with original field names preserved."""
+        try:
+            if not self.connected:
+                self.connect(max_retries=2)
+            start = date_from or datetime(2000, 1, 1, tzinfo=timezone.utc)
+            end = date_to or datetime.now(timezone.utc)
+            raw_rows = mt5.history_deals_get(start, end)
+            if raw_rows is None:
+                return []
+            out: List[Dict[str, Any]] = []
+            for row in raw_rows:
+                rec = self._mt5_row_to_dict(row)
+                if rec:
+                    out.append(rec)
+            return out
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_history_deals",
+                operation="history_deals_get",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+            return []
+
+    def get_history_orders(
+        self,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return MT5 order history rows with original field names preserved."""
+        try:
+            if not self.connected:
+                self.connect(max_retries=2)
+            start = date_from or datetime(2000, 1, 1, tzinfo=timezone.utc)
+            end = date_to or datetime.now(timezone.utc)
+            raw_rows = mt5.history_orders_get(start, end)
+            if raw_rows is None:
+                return []
+            out: List[Dict[str, Any]] = []
+            for row in raw_rows:
+                rec = self._mt5_row_to_dict(row)
+                if rec:
+                    out.append(rec)
+            return out
+        except Exception:
+            record_exception(
+                "core.data_engine.MetaTraderEngine.get_history_orders",
+                operation="history_orders_get",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+            return []
+
     def check_open_position_side(self, symbol: str, action: str) -> bool:
         """Return True if an open position exists for symbol with the same side (BUY/SELL)."""
         try:

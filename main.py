@@ -54,6 +54,7 @@ from core.risk_brake import evaluate_risk_brake
 from core.execution_drift import update_execution_drift
 from core.reject_report import update_reject_report
 from core.live_promotion_guard import evaluate_live_promotion_guard
+from core.mt5_history_exporter import MT5HistoryExporter
 from core.mt5_manager import init_engine
 from core.orchestrator import run_orchestrator
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
@@ -2489,6 +2490,22 @@ def main() -> None:
         logging.info('[BOOT] ========== STARTUP COMPLETE ==========')
         logging.info('[INIT] Loaded %d symbols from config: %s', len(symbols), symbols[:5] if len(symbols) > 5 else symbols)
         try:
+            if hasattr(engine, "ensure_symbols_selected"):
+                select_map = engine.ensure_symbols_selected(symbols)
+                selected_ok = sum(1 for ok in select_map.values() if bool(ok))
+                logging.info(
+                    "[INIT] Symbol selection requested ok=%d/%d",
+                    selected_ok,
+                    len(select_map),
+                )
+        except Exception:
+            record_exception(
+                "main.main",
+                operation="ensure_symbols_selected",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+        try:
             execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
             tick_feed_enabled = bool(execution_cfg.get("tick_feed_enabled", False))
             tick_poll_interval = float(execution_cfg.get("tick_poll_interval_sec", 0.5))
@@ -2505,6 +2522,38 @@ def main() -> None:
             record_exception(
                 "main.main",
                 operation="start_tick_feed",
+                logger=logging.getLogger(__name__),
+                recoverable=True,
+            )
+        try:
+            execution_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
+            mt5_history_export_enabled = bool(execution_cfg.get("mt5_history_export_enabled", False))
+            mt5_history_export_interval = float(execution_cfg.get("mt5_history_export_interval_sec", 60.0))
+            mt5_history_export_output_dir = str(
+                execution_cfg.get("mt5_history_export_output_dir", "runtime/mt5_history") or "runtime/mt5_history"
+            )
+            mt5_history_export_positions = bool(execution_cfg.get("mt5_history_export_positions_enabled", True))
+            if mt5_history_export_enabled:
+                exporter = MT5HistoryExporter(
+                    engine,
+                    output_dir=mt5_history_export_output_dir,
+                    interval_sec=mt5_history_export_interval,
+                    stop_event=_stop_event,
+                    export_positions_snapshot=mt5_history_export_positions,
+                )
+                started = bool(exporter.start())
+                logging.info(
+                    "[INIT] MT5 history export enabled=%s started=%s interval=%.1fs out=%s positions=%s",
+                    mt5_history_export_enabled,
+                    started,
+                    mt5_history_export_interval,
+                    mt5_history_export_output_dir,
+                    mt5_history_export_positions,
+                )
+        except Exception:
+            record_exception(
+                "main.main",
+                operation="start_mt5_history_exporter",
                 logger=logging.getLogger(__name__),
                 recoverable=True,
             )

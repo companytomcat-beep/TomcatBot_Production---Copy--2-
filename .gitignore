@@ -63,3 +63,4 @@ runtime/run_*_debug*.py
 
 # Runtime reports (generated artifacts)
 runtime/reports/
+runtime/mt5_history/
