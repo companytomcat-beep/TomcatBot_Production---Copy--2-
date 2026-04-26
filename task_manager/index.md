@@ -169,5 +169,12 @@
 | TASK-0263 | Resolve remaining wait no-trigger and Asia bottlenecks on USDJPY | done | critical | [TASK-0253, TASK-0260, TASK-0261, TASK-0262] | task_manager/done/TASK-0263-resolve-remaining-wait-no-trigger-and-asia-bottlenecks-on-usdjpy-2026-03-29_13-20-00.md |
 | TASK-0264 | Extract detailed ledger for 36 USDJPY trades | done | high | [TASK-0263] | task_manager/done/TASK-0264-extract-detailed-ledger-for-36-usdjpy-trades-2026-03-29_15-05-00.md |
 | TASK-0265 | Fix Avandra no-trigger and D1-range residual bottlenecks | done | critical | [TASK-0263] | task_manager/done/TASK-0265-fix-avandra-no-trigger-and-d1-range-residual-bottlenecks-2026-03-29_15-30-00.md |
+| TASK-0266 | Root-cause audit low setup quality on USDJPY | done | critical | [TASK-0253, TASK-0263, TASK-0265] | task_manager/done/TASK-0266-root-cause-audit-low-setup-quality-on-usdjpy-2026-03-29_20-45-00.md |
+| TASK-0267 | Create code-only offline copy | done | medium | [] | task_manager/done/TASK-0267-create-code-only-offline-copy-2026-04-20_02-41-38.md |
+| TASK-0268 | Write deep ITEE module documentation and confidence guide | done | medium | [TASK-0256, TASK-0258, TASK-0260] | task_manager/done/TASK-0268-write-deep-itee-module-documentation-and-confidence-guide-2026-04-20_20-09-02.md |
+| TASK-0269 | Write deep docs for Avandra Ghost and Wall | done | medium | [TASK-0242, TASK-0245, TASK-0261, TASK-0265, TASK-0268] | task_manager/done/TASK-0269-write-deep-docs-for-avandra-ghost-and-wall-2026-04-21_02-01-18.md |
+| TASK-0270 | Design the best hybrid tick-data utilization system for precise entry and low-drawdown open-trade management | todo | critical | [TASK-0189, TASK-0190, TASK-0246, TASK-0247, TASK-0268, TASK-0269] | task_manager/todo/TASK-0270-best-tick-data-utilization-system-2026-04-26_15-02-21.md |
+| TASK-0271 | Design and implement a low-drawdown exit architecture with early profit lock, structural trailing, and hypothesis-failure exits | todo | critical | [TASK-0104, TASK-0185, TASK-0186, TASK-0246, TASK-0247, TASK-0270] | task_manager/todo/TASK-0271-low-drawdown-exit-architecture-2026-04-26_15-09-25.md |
+| TASK-0272 | Activate demo bot on 20 symbols and persist full MetaTrader trade history to csv | in_progress | critical | [TASK-0270, TASK-0271] | task_manager/in_progress/TASK-0272-activate-demo-20-symbols-and-export-mt5-history-2026-04-26_15-15-00.md |
 
-Last Updated: 2026-03-29 20:35:00
+Last Updated: 2026-04-26 15:15:00

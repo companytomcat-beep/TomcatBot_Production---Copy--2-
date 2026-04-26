@@ -31,6 +31,12 @@
 14. `14-project-diagrams.md`
 15. `10-strengths-weaknesses-and-overall-assessment.md`
 
+## پرونده‌های عمیق ماژولی
+- `15-itee-deep-dive.md`
+- `16-avandra-deep-dive.md`
+- `17-ghost-sl-deep-dive.md`
+- `18-wall-hunter-deep-dive.md`
+
 ## خلاصه یک‌خطی راهبرد فعلی
 ربات ابتدا چند تایم‌فریم را می‌گیرد، بعد با چند موتور تحلیلی تصمیم می‌سازد، بعد با فیلترهای ریسک و کیفیت آن را کنترل می‌کند، بعد سفارش می‌فرستد، و بعد از باز شدن معامله آن را مدیریت می‌کند.
 

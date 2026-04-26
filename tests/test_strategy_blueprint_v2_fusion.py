@@ -305,7 +305,7 @@ def test_v2_fusion_executes_with_ghost_stop_and_wall_targets():
     assert setup.status == "EXECUTE_READY"
     assert setup.side == "BUY"
     assert setup.sl_source == "GHOST_M15"
-    assert setup.tp_sources[0] == "WALL_PROJECTED_PATH"
+    assert setup.tp_sources[0] == "WALL_POOL_BSL"
     assert setup.rr is not None and setup.rr >= 1.0
 
 
@@ -383,6 +383,73 @@ def test_v2_fusion_promotes_farther_wall_target_when_nearest_breaks_rr_floor():
     assert "TP_PROMOTED_FOR_RR" in setup.reasons
     assert "WALL_WEAK_PATH_ONLY" in setup.reasons
     assert setup.rr is not None and setup.rr >= 1.0
+
+
+def test_v2_fusion_prefers_concrete_wall_pool_before_projected_path_when_both_are_valid():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee(side="BUY", regime="trend")),
+        avandra=adapt_avandra(_avandra(side="BUY", status="SET-READY", zone="DISCOUNT", sl=1.0980, tp1=1.1040)),
+        ghost=adapt_ghost(_ghost(pass_tf="M15")),
+        wall=adapt_wall(
+            _wall(
+                projected=1.1020,
+                strong_path=True,
+                target_type="BSL",
+                pool_specs=[(1.1040, "BSL"), (1.1060, "BSL"), (1.1010, "SSL")],
+            )
+        ),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.status == "EXECUTE_READY"
+    assert abs(float(setup.tp[0]) - 1.1040) < 1e-9
+    assert setup.tp_sources[0] == "WALL_POOL_BSL"
+
+
+def test_v2_fusion_prefers_h1_stop_for_weak_range_probe_continuation():
+    ctx = FusionContext(
+        symbol="USDJPY",
+        ts_utc=1_700_000_000,
+        itee=adapt_itee(_itee(side="BUY", regime="range_probe")),
+        avandra=adapt_avandra(
+            _avandra(
+                side="BUY",
+                status="SET-READY",
+                zone="DISCOUNT",
+                sl=1.0975,
+                tp1=1.1040,
+                setup_family="CONTINUATION_WEAK",
+                trend_alignment_strength=1,
+            )
+        ),
+        ghost=adapt_ghost(
+            GhostSLResult(
+                signal_id="x",
+                timestamp="2026-02-27T08:30:00+00:00",
+                H4=GhostTFResult(sl_price=1.0950, status="PASS", anchor_type="OB_A", gate_failed=None),
+                H1=GhostTFResult(sl_price=1.0970, status="PASS", anchor_type="OB_A", gate_failed=None),
+                M15=GhostTFResult(sl_price=1.0985, status="PASS", anchor_type="OB_A", gate_failed=None),
+                verification_hash="HASH",
+                invalidation_criteria="Price close beyond Anchor level",
+                execution_mode="Ghost_v4.0",
+                risk_dist_pct=0.5,
+                risk_status="OK",
+                audit_log=[],
+            )
+        ),
+        wall=adapt_wall(
+            _wall(
+                projected=1.1020,
+                strong_path=False,
+                path_name="WEAK_BULLISH_PRESSURE_TO_BUY_SIDE_LIQUIDITY",
+                target_type="BSL",
+                pool_specs=[(1.1040, "BSL"), (1.1060, "BSL")],
+            )
+        ),
+    )
+    setup = fuse_context(ctx, rr_floor=1.0)
+    assert setup.sl_source == "GHOST_H1"
 
 
 def test_v2_fusion_keeps_d1_range_blocked_even_if_avandra_is_set_ready():
@@ -718,7 +785,7 @@ def test_v2_fusion_degrades_even_valid_setup_when_itee_permission_is_conditional
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "SETUP_READY"
     assert setup.sl_source == "GHOST_M15"
-    assert setup.tp_sources[0] == "WALL_PROJECTED_PATH"
+    assert setup.tp_sources[0] == "WALL_POOL_BSL"
     assert "ITEE_CONDITIONAL_PERMISSION" in setup.reasons
 
 
@@ -742,7 +809,7 @@ def test_v2_fusion_degrades_even_valid_setup_when_wall_path_is_weak():
     setup = fuse_context(ctx, rr_floor=1.0)
     assert setup.status == "SETUP_READY"
     assert setup.sl_source == "GHOST_M15"
-    assert setup.tp_sources[0] == "WALL_PROJECTED_PATH"
+    assert setup.tp_sources[0] == "WALL_POOL_BSL"
     assert "WALL_WEAK_PATH_ONLY" in setup.reasons
 
 

@@ -255,12 +255,6 @@ def adapt_wall(result: Optional[WallHunterResult]) -> WallContext:
     projected_path = str(getattr(projected, "projected_path", "UNDEFINED") or "UNDEFINED")
     projected_target_type = str(getattr(projected, "target_type", "NONE") or "NONE").upper()
     targets: List[WallTarget] = []
-    _append_unique_target(
-        targets,
-        projected_target,
-        "WALL_PROJECTED_PATH",
-        target_type=projected_target_type,
-    )
     for pool in list(getattr(result, "liquidity_pools", []) or []):
         price = _safe_float(getattr(pool, "price", None))
         pool_type = str(getattr(pool, "type", "NONE") or "NONE").upper()
@@ -270,6 +264,14 @@ def adapt_wall(result: Optional[WallHunterResult]) -> WallContext:
             f"WALL_POOL_{pool_type}",
             target_type=pool_type,
         )
+    # Concrete liquidity pools must come first; projected path is a structural
+    # thesis and should not overshadow an actual mapped pool at the same level.
+    _append_unique_target(
+        targets,
+        projected_target,
+        "WALL_PROJECTED_PATH",
+        target_type=projected_target_type,
+    )
     strong_path = projected_target is not None and projected_path not in {
         "UNDEFINED",
         "FALLBACK_TO_HIGHEST_SCORE_POOL",

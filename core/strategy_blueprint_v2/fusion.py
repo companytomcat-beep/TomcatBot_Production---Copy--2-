@@ -42,6 +42,23 @@ def _stop_is_valid_for_side(side: str, entry: float, sl: float) -> bool:
     return False
 
 
+def _ordered_ghost_candidates(ctx: FusionContext, *, side: str) -> List:
+    candidates = list(ctx.ghost.candidates or [])
+    regime_class = str(ctx.itee.regime_class or "")
+    setup_family = str(ctx.avandra.setup_family or "").upper()
+    projected_path = str(ctx.wall.projected_path or "").upper()
+    side_norm = str(side or "").upper()
+    if (
+        regime_class == "range_probe"
+        and setup_family == "CONTINUATION_WEAK"
+        and projected_path.startswith("WEAK_")
+        and side_norm in {"BUY", "SELL"}
+    ):
+        priority = {"H1": 0, "M15": 1, "H4": 2}
+        return sorted(candidates, key=lambda item: priority.get(str(getattr(item, "timeframe", "")).upper(), 99))
+    return candidates
+
+
 def _pick_stop(ctx: FusionContext, *, side: str, entry: float) -> Tuple[Optional[float], str, List[str]]:
     reasons: List[str] = []
     if ctx.ghost.data_error:
@@ -49,7 +66,7 @@ def _pick_stop(ctx: FusionContext, *, side: str, entry: float) -> Tuple[Optional
         if ctx.ghost.blocking_reason and str(ctx.ghost.blocking_reason).upper() != "GHOST_DATA_ERROR":
             reasons.append(str(ctx.ghost.blocking_reason))
         return None, "NONE", reasons
-    for candidate in list(ctx.ghost.candidates or []):
+    for candidate in _ordered_ghost_candidates(ctx, side=side):
         candidate_sl = float(candidate.sl)
         if _stop_is_valid_for_side(side, entry, candidate_sl):
             return candidate_sl, f"GHOST_{candidate.timeframe}", reasons
@@ -148,6 +165,15 @@ def _pick_rr_promoted_index(
     return promoted
 
 
+def _wall_target_priority(target: WallTarget) -> tuple[int, float]:
+    source = str(getattr(target, "source", "NONE") or "NONE").upper()
+    if source.startswith("WALL_POOL_"):
+        return (0, 0.0)
+    if source == "WALL_PROJECTED_PATH":
+        return (1, 0.0)
+    return (2, 0.0)
+
+
 def _pick_targets(
     ctx: FusionContext,
     side: str,
@@ -163,7 +189,10 @@ def _pick_targets(
     for target in list(ctx.wall.targets or []):
         if _valid_target(side, entry, float(target.price)) and _target_semantically_matches_side(side, target):
             wall_candidates.append(target)
-    wall_candidates = sorted(wall_candidates, key=lambda item: abs(float(item.price) - float(entry)))
+    wall_candidates = sorted(
+        wall_candidates,
+        key=lambda item: (_wall_target_priority(item), abs(float(item.price) - float(entry))),
+    )
     if wall_candidates:
         wall_prices = [float(item.price) for item in wall_candidates]
         promoted_idx = _pick_rr_promoted_index(side, entry, sl, rr_floor, wall_prices)
