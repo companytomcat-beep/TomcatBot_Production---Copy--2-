@@ -176,5 +176,6 @@
 | TASK-0270 | Design the best hybrid tick-data utilization system for precise entry and low-drawdown open-trade management | todo | critical | [TASK-0189, TASK-0190, TASK-0246, TASK-0247, TASK-0268, TASK-0269] | task_manager/todo/TASK-0270-best-tick-data-utilization-system-2026-04-26_15-02-21.md |
 | TASK-0271 | Design and implement a low-drawdown exit architecture with early profit lock, structural trailing, and hypothesis-failure exits | todo | critical | [TASK-0104, TASK-0185, TASK-0186, TASK-0246, TASK-0247, TASK-0270] | task_manager/todo/TASK-0271-low-drawdown-exit-architecture-2026-04-26_15-09-25.md |
 | TASK-0272 | Activate demo bot on 20 symbols and persist full MetaTrader trade history to csv | done | critical | [TASK-0270, TASK-0271] | task_manager/done/TASK-0272-activate-demo-20-symbols-and-export-mt5-history-2026-04-26_15-15-00.md |
+| TASK-0273 | Deep project scan advantages and development plan | done | medium | [] | task_manager/done/TASK-0273-deep-project-scan-advantages-development-plan-2026-05-22_14-30-00.md |
 
-Last Updated: 2026-04-26 15:38:53
+Last Updated: 2026-05-22 14:30:00
