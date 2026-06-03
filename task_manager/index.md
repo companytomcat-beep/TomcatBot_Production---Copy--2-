@@ -177,5 +177,7 @@
 | TASK-0271 | Design and implement a low-drawdown exit architecture with early profit lock, structural trailing, and hypothesis-failure exits | todo | critical | [TASK-0104, TASK-0185, TASK-0186, TASK-0246, TASK-0247, TASK-0270] | task_manager/todo/TASK-0271-low-drawdown-exit-architecture-2026-04-26_15-09-25.md |
 | TASK-0272 | Activate demo bot on 20 symbols and persist full MetaTrader trade history to csv | done | critical | [TASK-0270, TASK-0271] | task_manager/done/TASK-0272-activate-demo-20-symbols-and-export-mt5-history-2026-04-26_15-15-00.md |
 | TASK-0273 | Deep project scan advantages and development plan | done | medium | [] | task_manager/done/TASK-0273-deep-project-scan-advantages-development-plan-2026-05-22_14-30-00.md |
+| TASK-0275 | Level 0 disk cleanup on cursor branch | done | high | [] | task_manager/done/TASK-0275-level0-disk-cleanup-2026-06-03_12-00-00.md |
+| TASK-0276 | Level 1 config and legacy docs archive | done | high | [TASK-0275] | task_manager/done/TASK-0276-level1-config-and-docs-archive-2026-06-03_12-30-00.md |
 
-Last Updated: 2026-05-22 14:30:00
+Last Updated: 2026-06-03 12:35:00
