@@ -1,4 +1,4 @@
-﻿"""Equal levels and S2 relocation rules for Ghost SL Finder."""
+"""Equal levels and S2 relocation rules for Ghost SL Finder."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-﻿"""Daily/weekly risk auto-brake for live runtime (opt-in)."""
+"""Daily/weekly risk auto-brake for live runtime (opt-in)."""
 
 from __future__ import annotations
 

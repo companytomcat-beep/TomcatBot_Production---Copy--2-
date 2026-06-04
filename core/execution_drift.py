@@ -1,4 +1,4 @@
-﻿"""Live execution drift monitor (analysis/control layer, opt-in)."""
+"""Live execution drift monitor (analysis/control layer, opt-in)."""
 
 from __future__ import annotations
 

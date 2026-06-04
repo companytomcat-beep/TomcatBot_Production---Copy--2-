@@ -1,4 +1,4 @@
-﻿"""Bias derivation (BOS/CHoCH close-only) for Ghost SL Finder."""
+"""Bias derivation (BOS/CHoCH close-only) for Ghost SL Finder."""
 
 from __future__ import annotations
 

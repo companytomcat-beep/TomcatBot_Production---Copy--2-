@@ -1,4 +1,4 @@
-﻿"""Mandatory promotion gate enforcement before live runtime (opt-in)."""
+"""Mandatory promotion gate enforcement before live runtime (opt-in)."""
 
 from __future__ import annotations
 

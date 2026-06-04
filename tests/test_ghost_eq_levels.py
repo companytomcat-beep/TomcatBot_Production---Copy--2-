@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from core.sl_finder_ghost.eq_levels import detect_eqh_eql, select_s2_level, sl_hits_equal_level
 from core.sl_finder_ghost.models import Pivot

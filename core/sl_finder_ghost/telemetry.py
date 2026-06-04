@@ -1,4 +1,4 @@
-﻿"""Telemetry helpers for Ghost v4.0."""
+"""Telemetry helpers for Ghost v4.0."""
 
 from __future__ import annotations
 

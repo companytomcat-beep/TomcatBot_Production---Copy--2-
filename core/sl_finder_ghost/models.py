@@ -1,4 +1,4 @@
-﻿"""Typed models and contracts for Ghost v4.0 / 9-Gate SL protocol."""
+"""Typed models and contracts for Ghost v4.0 / 9-Gate SL protocol."""
 
 from __future__ import annotations
 

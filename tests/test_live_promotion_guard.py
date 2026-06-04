@@ -1,4 +1,4 @@
-﻿import json
+import json
 
 from core.live_promotion_guard import evaluate_live_promotion_guard
 

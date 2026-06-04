@@ -1,4 +1,4 @@
-﻿"""Shared data-bundle helpers for blueprint runtime (v2)."""
+"""Shared data-bundle helpers for blueprint runtime (v2)."""
 
 from __future__ import annotations
 

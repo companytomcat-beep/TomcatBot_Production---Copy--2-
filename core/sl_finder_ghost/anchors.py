@@ -1,4 +1,4 @@
-﻿"""Anchor catalog (OB/FVG/Swing) and grading for Ghost SL Finder."""
+"""Anchor catalog (OB/FVG/Swing) and grading for Ghost SL Finder."""
 
 from __future__ import annotations
 

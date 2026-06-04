@@ -1,4 +1,4 @@
-﻿"""9-Gate Ghost v4.0 protocol orchestrator."""
+"""9-Gate Ghost v4.0 protocol orchestrator."""
 
 from __future__ import annotations
 

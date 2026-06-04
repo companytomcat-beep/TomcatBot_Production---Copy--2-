@@ -1,4 +1,4 @@
-﻿from core.execution_drift import update_execution_drift
+from core.execution_drift import update_execution_drift
 
 
 def test_execution_drift_disabled():

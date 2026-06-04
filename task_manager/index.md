@@ -197,3 +197,5 @@ Last Updated: 2026-06-03 23:15:00
 | TASK-0278 | Level 2 repo structure cleanup | done | medium | [TASK-0277] | task_manager/done/TASK-0278-level2-repo-structure-cleanup-2026-06-04_05-40-00.md |
 | TASK-0279 | Remove blueprint v1, keep v2 only | done | critical | [TASK-0278] | task_manager/done/TASK-0279-remove-blueprint-v1-keep-v2-only-2026-06-03_22-53-41.md |
 | TASK-0280 | Merge v2 package; remove signal/analytic layers | done | critical | [TASK-0279] | task_manager/done/TASK-0280-merge-v2-package-remove-legacy-layers-2026-06-03_23-15-00.md |
+| TASK-0281 | Final cleanup audit and structure tests | done | high | [TASK-0280] | task_manager/done/TASK-0281-final-cleanup-audit-and-structure-tests-2026-06-04_00-30-00.md |
+| TASK-0282 | Phase 4 gitignore, docs, archive dead modules | done | high | [TASK-0281] | task_manager/done/TASK-0282-phase4-cleanup-gitignore-docs-dead-modules-2026-06-04_01-00-00.md |

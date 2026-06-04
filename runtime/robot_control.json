@@ -1,8 +1,0 @@
-{
-  "enabled": true,
-  "mode": "live",
-  "updated_at": "2026-04-26T22:35:29.415573+00:00",
-  "updated_by": "codex_demo_rollout",
-  "reason": "enable_demo_20_symbols",
-  "source": "file"
-}

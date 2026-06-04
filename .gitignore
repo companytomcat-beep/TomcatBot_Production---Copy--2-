@@ -49,6 +49,13 @@ bot_state.db
 # Misc
 *.log
 
+# Local IDE / notes (not part of the bot)
+.obsidian/
+
+# Local runtime state and generated reports (keep runtime/README.md if added)
+runtime/*
+!runtime/README.md
+
 # Google Drive / cloud sync temporary artifacts
 .tmp.driveupload/
 *.tmp.driveupload

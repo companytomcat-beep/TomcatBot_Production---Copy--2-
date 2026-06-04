@@ -1,4 +1,4 @@
-﻿"""Indicator helpers for Ghost SL Finder."""
+"""Indicator helpers for Ghost SL Finder."""
 
 from __future__ import annotations
 

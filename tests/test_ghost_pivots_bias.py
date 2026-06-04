@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from core.sl_finder_ghost.bias import coherence_pass, derive_bias, detect_structure_events
 from core.sl_finder_ghost.models import Candle

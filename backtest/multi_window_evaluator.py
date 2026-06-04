@@ -1,4 +1,4 @@
-﻿"""Run the same strategy across multiple windows and summarize robustness metrics.
+"""Run the same strategy across multiple windows and summarize robustness metrics.
 
 Usage example:
   python backtest/multi_window_evaluator.py --mode days --windows-days 7,14,30 --symbols EURUSD,GBPUSD

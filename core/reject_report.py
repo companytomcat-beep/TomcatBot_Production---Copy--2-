@@ -1,4 +1,4 @@
-﻿"""Daily reject root-cause reporter (opt-in, runtime)."""
+"""Daily reject root-cause reporter (opt-in, runtime)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-﻿"""Pivot and swing utilities for Ghost SL Finder."""
+"""Pivot and swing utilities for Ghost SL Finder."""
 
 from __future__ import annotations
 

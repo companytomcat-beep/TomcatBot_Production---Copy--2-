@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from core.sl_finder_ghost.indicators import atr14_series, sma_volume20_series, true_range
 from core.sl_finder_ghost.models import Candle

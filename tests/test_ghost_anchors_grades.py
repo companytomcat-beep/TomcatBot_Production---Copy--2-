@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from core.sl_finder_ghost.anchors import catalog_anchors, detect_fvg_candidates
 from core.sl_finder_ghost.indicators import sma_volume20_series

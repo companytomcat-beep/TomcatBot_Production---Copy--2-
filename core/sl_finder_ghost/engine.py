@@ -1,4 +1,4 @@
-﻿"""Public API for Ghost v4.0 SL Finder."""
+"""Public API for Ghost v4.0 SL Finder."""
 
 from __future__ import annotations
 
