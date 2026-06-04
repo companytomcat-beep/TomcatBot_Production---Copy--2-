@@ -117,6 +117,12 @@ from backtest.engine.loader import (
     _build_symbol_frames,
 )
 
+from backtest.engine.timeline import (
+    build_time_index,
+    resolve_simulation_timeline,
+    bars_at_time,
+)
+from backtest.engine.simulator import new_runtime_stats
 from backtest.engine.broker import (
     BacktestBroker,
     PendingOrder,
@@ -137,7 +143,6 @@ from backtest.engine.broker import (
     _position_matches_setup_family,
     _pending_order_matches_setup_family,
 )
-
 
 
 def _bundle_runtime_atr(bundle: Dict[str, Any], idx: int, period: int) -> float:
@@ -1518,26 +1523,8 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             spread_points_by_symbol=spread_points_by_symbol_cfg,
         )
 
-        time_index: Dict[datetime, List[Tuple[str, int]]] = {}
-        for symbol in symbols:
-            df = symbol_frames[symbol]["df_entry"]
-            for idx, t in enumerate(df["time"].tolist()):
-                py_t = t.to_pydatetime() if hasattr(t, "to_pydatetime") else t
-                if py_t.tzinfo is None:
-                    py_t = py_t.replace(tzinfo=timezone.utc)
-                time_index.setdefault(py_t, []).append((symbol, idx))
-        timeline_all = sorted(time_index.keys())
-        timeline = [t for t in timeline_all if t >= start_utc]
-        if not timeline:
-            # Synthetic/unit-test fixtures may not overlap requested period; keep
-            # historical timeline to preserve deterministic test behavior.
-            timeline = list(timeline_all)
-        if not timeline:
-            raise RuntimeError("Timeline is empty after loading historical data.")
-        total_symbol_bars = 0
-        for t in timeline:
-            total_symbol_bars += int(len(time_index.get(t, [])))
-        total_symbol_bars = max(1, int(total_symbol_bars))
+        time_index = build_time_index(symbol_frames, symbols)
+        timeline, _timeline_all, total_symbol_bars = resolve_simulation_timeline(time_index, start_utc)
         processed_symbol_bars = 0
         report_progress(
             20.0,
@@ -1554,98 +1541,20 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
         trade_execution_audit_rows: List[Dict[str, Any]] = []
         strategy_stage_trace_rows: List[Dict[str, Any]] = []
         blueprint_candle_audit_rows: List[Dict[str, Any]] = []
-        runtime_stats = {
-            "risk_percent": risk_percent,
-            "max_open_trades": max_open_trades,
-            "bars_processed": 0,
-            "signals_generated": 0,
-            "signals_generated_by_side": {},
-            "signals_generated_by_symbol": {},
-            "signals_scheduled": 0,
-            "signals_scheduled_by_side": {},
-            "signals_scheduled_by_symbol": {},
-            "duplicate_signal_blocks": 0,
-            "duplicate_signal_block_reasons": {},
-            "duplicate_signal_blocks_by_symbol": {},
-            "duplicate_signal_blocks_dedup": 0,
-            "max_open_blocks": 0,
-            "orders_executed": 0,
-            "orders_executed_by_side": {},
-            "orders_executed_by_symbol": {},
-            "orders_skipped_invalid_levels": 0,
-            "orders_skipped_risk_calc": 0,
-            "orders_auto_adjusted_spread_floor": 0,
-            "invalid_levels_reasons": {},
-            "risk_calc_reasons": {},
-            "sizing_roundups_count": 0,
-            "sizing_roundup_reasons": {},
-            "orders_skipped_duplicate_open": 0,
-            "orders_skipped_duplicate_open_reasons": {},
-            "orders_skipped_duplicate_open_by_symbol": {},
-            "orders_skipped_max_open": 0,
-            "orders_skipped_portfolio_risk": 0,
-            "orders_skipped_no_next_bar": 0,
-            "orders_skipped_rr_quality": 0,
-            "setups_invalidated_count": 0,
-            "invalidation_reasons": {},
-            "rr_quality_reasons": {},
-            "rr_quality_guard_enabled": bool(rr_quality_guard_enabled),
-            "rr_quality_floor": float(min_rr_quality_floor),
-            "collision_resolution_policy": str(collision_policy),
-            "collision_resolved_to_sl": 0,
-            "collision_resolved_to_tp": 0,
-            "simulate_bid_ask_fills": bool(simulate_bid_ask_fills_cfg),
-            "spread_aware_stop_triggers": bool(spread_aware_stop_triggers_cfg),
-            "gap_exit_at_open": bool(gap_exit_at_open_cfg),
-            "spread_points_default": float(spread_points_default_cfg),
-            "spread_points_by_symbol": dict(spread_points_by_symbol_cfg),
-            "spread_rejects_count": 0,
-            "spread_rejects_by_symbol": {},
-            "news_filter_unavailable_count": 0,
-            "news_filter_blocks_count": 0,
-            "news_filter_disabled_count": 0,
-            "news_cache_hits": 0,
-            "news_cache_misses": 0,
-            "news_fetch_failures": 0,
-            "exceptions_caught_count": 0,
-            "exceptions_by_location": {},
-            "portfolio_risk_blocks": 0,
-            "portfolio_risk_reasons": {},
-            "portfolio_risk_blocks_by_symbol": {},
-            "regime_gate_blocks": 0,
-            "regime_gate_reasons": {},
-            "regime_gate_regime_counts": {},
-            "regime_gate_blocks_by_symbol": {},
-            "sweep_candidates_found": 0,
-            "sweep_candidates_buy_found": 0,
-            "sweep_candidates_sell_found": 0,
-            "sweep_candidates_rejected_reason": {},
-            "time_mgmt_close_count": 0,
-            "time_mgmt_close_reasons": {},
-            "time_mgmt_protected_count": 0,
-            "post_fill_reanchor_count": 0,
-            "post_fill_invalid_levels_count": 0,
-            "post_fill_modify_attempts": 0,
-            "post_fill_modify_failures": 0,
-            "post_fill_force_close_count": 0,
-            "gap_exit_stop_loss_count": 0,
-            "gap_exit_take_profit_count": 0,
-            "blueprint_detected_count": 0,
-            "blueprint_accepted_count": 0,
-            "blueprint_reject_count": 0,
-            "blueprint_reason_histogram": {},
-            "blueprint_state_histogram": {},
-            "blueprint_funnel_by_symbol": {},
-            "blueprint_stage_trace_enabled": bool(stage_trace_enabled),
-            "blueprint_runtime_profile_enabled": bool(runtime_profile_enabled),
-            "blueprint_stage_profile": {},
-            "blueprint_generation_calls": 0,
-            "blueprint_generation_elapsed_ms_total": 0.0,
-            "blueprint_generation_elapsed_ms_max": 0.0,
-            "blueprint_generation_elapsed_ms_avg": 0.0,
-            "itee_cache_hits": 0,
-            "itee_cache_misses": 0,
-        }
+        runtime_stats = new_runtime_stats(
+            risk_percent=risk_percent,
+            max_open_trades=max_open_trades,
+            rr_quality_guard_enabled=rr_quality_guard_enabled,
+            min_rr_quality_floor=min_rr_quality_floor,
+            collision_policy=collision_policy,
+            simulate_bid_ask_fills=simulate_bid_ask_fills_cfg,
+            spread_aware_stop_triggers=spread_aware_stop_triggers_cfg,
+            gap_exit_at_open=gap_exit_at_open_cfg,
+            spread_points_default=spread_points_default_cfg,
+            spread_points_by_symbol=spread_points_by_symbol_cfg,
+            stage_trace_enabled=stage_trace_enabled,
+            runtime_profile_enabled=runtime_profile_enabled,
+        )
         symbol_runtime_cfg_cache: Dict[str, Dict[str, Any]] = {}
 
         def _runtime_cfg_for_symbol(symbol: str) -> Dict[str, Any]:
@@ -1781,7 +1690,7 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
             return runtime_cfg
 
         for bar_time in timeline:
-            bars = sorted(time_index.get(bar_time, []), key=lambda x: x[0])
+            bars = bars_at_time(time_index, bar_time)
             for symbol, idx in bars:
                 bundle = symbol_frames[symbol]
                 df = bundle["df_entry"]
