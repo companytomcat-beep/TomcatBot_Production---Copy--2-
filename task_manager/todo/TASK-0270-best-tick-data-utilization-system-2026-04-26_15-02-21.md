@@ -32,7 +32,7 @@
 - پویا کردن آهنگ پایش بازار بر اساس وضعیت نماد و وضعیت معامله.
 - افزودن تله‌متری (داده‌برداری و گزارش‌گیری) برای سنجش واقعی اثر این تغییر.
 - حفظ هم‌راستایی تا حد ممکن بین زنده، سایه‌ای و بک‌تست.
-- به‌روزرسانی اسناد مرجع در `documentation/strategy_review`.
+- به‌روزرسانی اسناد مرجع در `documentation/strategy`.
 - خارج از محدوده:
 - بازنویسی کامل چهار ماژول راهبردی `ITEE / AVANDRA / Ghost SL / Wall Hunter`.
 - تبدیل کل موتور ربات به یک سامانه تمام‌تیک و رویدادمحور.
@@ -67,7 +67,7 @@
 - [ ] آهنگ پایش تیک و مدیریت معامله بر اساس وضعیت نماد پویا شود.
 - [ ] گزارش‌های قبل و بعد برای معیارهای اجرای ورود، لغزش، حفظ سود، و افت سرمایه تولید شوند.
 - [ ] رفتار پایه فعلی با پرچم خاموش‌کردن قابلیت جدید قابل بازگشت باشد.
-- [ ] اسناد مرجع در `documentation/strategy_review` به‌روزرسانی شوند.
+- [ ] اسناد مرجع در `documentation/strategy` به‌روزرسانی شوند.
 
 ## Validation
 - Required checks:
@@ -107,9 +107,9 @@
 - [execution_layer/trade_guardian.py](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/execution_layer/trade_guardian.py)
 - [execution_layer/time_management.py](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/execution_layer/time_management.py)
 - [core/order_validation.py](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/core/order_validation.py)
-- [documentation/strategy_review/README.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy_review/README.md)
-- [documentation/strategy_review/06-filters-risk-execution-and-trade-management.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy_review/06-filters-risk-execution-and-trade-management.md)
-- [documentation/strategy_review/07-live-vs-backtest.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy_review/07-live-vs-backtest.md)
+- [documentation/strategy/README.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy/README.md)
+- [documentation/strategy/06-filters-risk-execution-and-trade-management.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy/06-filters-risk-execution-and-trade-management.md)
+- [documentation/strategy/07-live-vs-backtest.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy/07-live-vs-backtest.md)
 - Files expected to be created:
 - `execution_layer/tick_entry_controller.py`
 - `execution_layer/tick_profit_guard.py`
@@ -119,7 +119,7 @@
 - `tests/test_tick_entry_controller.py`
 - `tests/test_tick_profit_guard.py`
 - `tests/test_tick_scheduler.py`
-- `docs/` یا `documentation/strategy_review/` برای گزارش مقایسه قبل/بعد
+- `documentation/operations/` یا `documentation/strategy/` برای گزارش مقایسه قبل/بعد
 - Files that must remain unchanged:
 - منطق خام ماژول‌های `ITEE / AVANDRA / Ghost SL / Wall Hunter` مگر اینکه اجرای این تسک ناچار به سازگاری جزئی ثبت‌شده باشد.
 
@@ -219,9 +219,9 @@
 - [execution_layer/trade_guardian.py](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/execution_layer/trade_guardian.py)
 - [execution_layer/time_management.py](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/execution_layer/time_management.py)
 - [core/order_validation.py](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/core/order_validation.py)
-- [documentation/strategy_review/00-active-config-map.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy_review/00-active-config-map.md)
-- [documentation/strategy_review/06-filters-risk-execution-and-trade-management.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy_review/06-filters-risk-execution-and-trade-management.md)
-- [documentation/strategy_review/07-live-vs-backtest.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy_review/07-live-vs-backtest.md)
+- [documentation/strategy/00-active-config-map.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy/00-active-config-map.md)
+- [documentation/strategy/06-filters-risk-execution-and-trade-management.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy/06-filters-risk-execution-and-trade-management.md)
+- [documentation/strategy/07-live-vs-backtest.md](/C:/Users/Administrator/Desktop/vs%20code%20projects/TomcatBot_Production%20-%20Copy%20(2)/documentation/strategy/07-live-vs-backtest.md)
 
 ## Important references
 - TASK-0189: Quantify blueprint entry-fill contract mismatch

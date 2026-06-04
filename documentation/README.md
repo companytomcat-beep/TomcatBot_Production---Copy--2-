@@ -1,13 +1,28 @@
-# Documentation
+# مستندات TomcatBot
 
-## Start here (current)
+پوشهٔ واحد مستندات پروژه (ادغام `docs/` و `documentation/` قدیمی).
 
-- [`strategy_review/`](strategy_review/) — active strategy, modules, backtest flow (Persian)
+## از کجا شروع کنم؟
 
-## Archive
+| هدف | مسیر |
+|-----|------|
+| **فهم راهبرد و مسیر داده تا اجرا** | [`strategy/README.md`](strategy/README.md) |
+| **گیت‌ها، بک‌تست، آمادگی سرمایه واقعی** | [`operations/README.md`](operations/README.md) |
+| **مشخصات فنی ماژول‌ها** | [`modules/README.md`](modules/README.md) |
+| **باگ‌ها، تایم‌لاین، موجودی پاک‌سازی** | [`project/README.md`](project/README.md) |
+| **گزارش‌ها و مستندات تاریخی** | [`archive/README.md`](archive/README.md) |
 
-- [`archive/legacy/`](archive/legacy/) — superseded guides (`BOT_ARCHITECTURE`, `STRATEGY_GUIDE`)
+## ساختار
 
-## Other
+```
+documentation/
+├── strategy/          # راهنمای فارسی ربات (مسیر فعال v2)
+├── operations/        # گیت، runbook، baseline، پروتکل عملیاتی
+├── modules/           # spec ماژول‌های ITEE / Avandra / Ghost / Wall
+├── project/           # متادیتای پروژه
+└── archive/           # legacy، taskboard، گزارش فاز
+```
 
-- `KNOWN_BUGS.md`, `PROJECT_TIMELINE.md`, `PROJECT_CLEANUP.md` — historical notes; prefer `strategy_review` for architecture.
+## نقشه کد
+
+[`PROJECT_MAP.md`](../PROJECT_MAP.md) در ریشهٔ repo — جهت‌یابی سریع کد اجرایی.

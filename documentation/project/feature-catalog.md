@@ -155,7 +155,7 @@
 - نسبت فعال: `73.44%`
 
 گزارش عددی کامل:
-- `docs/feature_activation_report.md`
+- `documentation/archive/historical-reports/feature_activation_report.md`
 
 ---
 

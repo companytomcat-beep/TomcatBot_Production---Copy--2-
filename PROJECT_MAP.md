@@ -31,31 +31,28 @@ Quick orientation on branch `cursor`. **Production uses blueprint v2 only** (`co
 | `market_structure.py` | Swings / BOS (MTF + guardian) |
 | `liquidity_levels.py` / `liquidity_sweep.py` | EQ levels + sweep checks (MTF) |
 
-## Removed (2026-06)
+## Documentation (single tree)
 
-- `core/strategy_blueprint_v2/` — merged into `core/strategy_blueprint/`
-- `signal_layers/` — logic moved into blueprint helpers where still needed
-- `analytic_layers/` — same
+| Path | Role |
+|------|------|
+| [documentation/README.md](documentation/README.md) | **Index** — start here |
+| [documentation/strategy/](documentation/strategy/) | Persian strategy walkthrough (active path) |
+| [documentation/strategy/03-blueprint-fusion-runtime.md](documentation/strategy/03-blueprint-fusion-runtime.md) | Fusion runtime |
+| [documentation/operations/](documentation/operations/) | Gates, runbooks, baselines, protocols |
+| [documentation/modules/](documentation/modules/) | Module specs |
+| [documentation/project/](documentation/project/) | Feature catalog, cleanup inventory, bugs |
+| [documentation/archive/](documentation/archive/) | Historical docs |
 
-## Archive
+## Archive / removed from runtime
 
 | Path | Role |
 |------|------|
 | [config/archive/](config/archive/) | Old configs and experiment profiles |
 | [tools/archive/](tools/archive/) | Retired audit tools |
 
-## Documentation
-
-| Path | Role |
-|------|------|
-| [documentation/strategy_review/](documentation/strategy_review/) | **Main** strategy docs (Persian) |
-| [documentation/strategy_review/03-blueprint-fusion-runtime.md](documentation/strategy_review/03-blueprint-fusion-runtime.md) | Current fusion path |
-| [docs/](docs/) | Gates, baselines, operational runbooks |
-| [task_manager/index.md](task_manager/index.md) | Task history + open work |
-
 ## Local-only (gitignored)
 
-`venv/`, `logs/`, `backtest/output/`, `data_history/`, `runtime/reports/`, `*.db`
+`venv/`, `logs/`, `backtest/output/`, `data_history/`, `runtime/`, `*.db`
 
 ## Open tasks
 

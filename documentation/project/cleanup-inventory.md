@@ -28,8 +28,8 @@
 | `dashboard/` | پنل وب |
 | `tests/` | رگرسیون |
 | `tools/` | گیت، ممیزی، گزارش (بدون `tools/archive` در اجرای روزانه) |
-| `docs/` | راهنمای عملیاتی |
-| `documentation/strategy_review/` | مستند راهبرد (نیاز به به‌روزرسانی جزئی) |
+| `documentation/operations/` | گیت، runbook، baseline، پروتکل |
+| `documentation/strategy/` | مستند راهبرد فارسی (مسیر فعال) |
 | `utils/`, `typings/` | کمکی / stub MT5 |
 
 ### آرشیو (نگه دار، بدون حذف)
@@ -37,8 +37,7 @@
 | پوشه | نقش |
 |------|-----|
 | `config/archive/` | پروفایل و اسنپ‌شات قدیمی |
-| `docs/archive/` | گزارش‌ها و taskboard تاریخی |
-| `documentation/archive/legacy/` | `BOT_ARCHITECTURE`, `STRATEGY_GUIDE` |
+| `documentation/archive/` | legacy، گزارش‌ها، taskboard، phase |
 | `tools/archive/` | ابزار shadow gap v1 vs v2 |
 | `task_manager/done/` | تاریخچه تسک (متادیتا) |
 
@@ -60,9 +59,9 @@
 | مورد | اقدام پیشنهادی |
 |------|----------------|
 | `documentation/PROJECT_CLEANUP.md` | آرشیو یا بازنویسی (ساختار 2026-02) |
-| `documentation/strategy_review/03-blueprint-orchestrator-and-state-machine.md` | برچسب «تاریخی»؛ مرجع فعال: `03-blueprint-fusion-runtime.md` |
-| `documentation/strategy_review/11-*.md`, `14-*.md` | به‌روز مسیر fusion |
-| `docs/feature_catalog_detailed.md` | حذف ارجاع `signal_layers/signal_generator` |
+| `documentation/strategy/03-blueprint-orchestrator-and-state-machine.md` | برچسب «تاریخی»؛ مرجع فعال: `03-blueprint-fusion-runtime.md` |
+| `documentation/strategy/11-*.md`, `14-*.md` | به‌روز مسیر fusion |
+| `documentation/project/feature-catalog.md` | workflow واقعی v2 |
 | `helpers/`, `scripts/`, `reports/` در PROJECT_CLEANUP | وجود ندارند — فقط اصلاح doc |
 
 ---
@@ -112,7 +111,8 @@
 ## اولویت اجرای مرحله ۴ — انجام شد (2026-06-04)
 
 1. [x] `.gitignore`: `.obsidian/`, `runtime/*` (به‌جز `runtime/README.md`)؛ untrack از git
-2. [x] به‌روزرسانی `documentation/strategy_review` و `docs/feature_catalog_detailed.md`
+2. [x] به‌روزرسانی `documentation/strategy` و `documentation/project/feature-catalog.md`
+5. [x] ادغام `docs/` + `documentation/` → درخت واحد `documentation/` (2026-06-04)
 3. [x] آرشیو `economic_calendar`، `risk_manager`؛ حذف API خبر تکراری از `data_engine`؛ حذف تست‌های یتیم
 4. [x] آرشیو `tools/debug_*`؛ حذف `utils/logger_setup.py`
 5. [ ] rename تست‌های `test_strategy_blueprint_v2_*` (اختیاری — بعداً)

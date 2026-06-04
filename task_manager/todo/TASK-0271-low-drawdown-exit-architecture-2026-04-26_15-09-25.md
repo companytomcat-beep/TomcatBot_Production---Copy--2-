@@ -161,15 +161,15 @@
 - [main.py](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/main.py>)
 - [execution_layer/trade_guardian.py](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/execution_layer/trade_guardian.py>)
 - [execution_layer/time_management.py](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/execution_layer/time_management.py>)
-- [documentation/strategy_review/06-filters-risk-execution-and-trade-management.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy_review/06-filters-risk-execution-and-trade-management.md>)
-- [documentation/strategy_review/12-backtest-evaluation-framework.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy_review/12-backtest-evaluation-framework.md>)
+- [documentation/strategy/06-filters-risk-execution-and-trade-management.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy/06-filters-risk-execution-and-trade-management.md>)
+- [documentation/strategy/12-backtest-evaluation-framework.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy/12-backtest-evaluation-framework.md>)
 - Files expected to be created:
 - `execution_layer/exit_state_machine.py`
 - `execution_layer/hypothesis_exit.py`
 - `core/exit_telemetry.py`
 - `tests/test_exit_state_machine.py`
 - `tests/test_hypothesis_exit.py`
-- یک گزارش مقایسه‌ای خروج در `docs/` یا `documentation/strategy_review/`
+- یک گزارش مقایسه‌ای خروج در `documentation/operations/` یا `documentation/strategy/`
 - Files that must remain unchanged:
 - منطق خام چهار ماژول سیگنال‌ساز مگر در حد سازگاری ثبت‌شده
 
@@ -245,8 +245,8 @@
 - [execution_layer/time_management.py](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/execution_layer/time_management.py>)
 - [main.py](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/main.py>)
 - [config/config.yaml](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/config/config.yaml>)
-- [documentation/strategy_review/06-filters-risk-execution-and-trade-management.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy_review/06-filters-risk-execution-and-trade-management.md>)
-- [documentation/strategy_review/12-backtest-evaluation-framework.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy_review/12-backtest-evaluation-framework.md>)
+- [documentation/strategy/06-filters-risk-execution-and-trade-management.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy/06-filters-risk-execution-and-trade-management.md>)
+- [documentation/strategy/12-backtest-evaluation-framework.md](</C:/Users/Administrator/Desktop/vs code projects/TomcatBot_Production - Copy (2)/documentation/strategy/12-backtest-evaluation-framework.md>)
 
 ## Important references
 - TASK-0104: Enforce one-variable-per-iteration experiment protocol

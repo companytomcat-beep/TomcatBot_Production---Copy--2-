@@ -4,7 +4,7 @@
 
 | ID | Title | Status | Priority | File |
 |---|---|---|---|---|
-| TASK-0243 | Walk through full bot path (publish strategy_review doc) | todo | high | task_manager/todo/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
+| TASK-0243 | Walk through full bot path (publish strategy doc) | todo | high | task_manager/todo/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
 | TASK-0270 | Hybrid tick-data utilization system | todo | critical | task_manager/todo/TASK-0270-best-tick-data-utilization-system-2026-04-26_15-02-21.md |
 | TASK-0271 | Low-drawdown exit architecture | todo | critical | task_manager/todo/TASK-0271-low-drawdown-exit-architecture-2026-04-26_15-09-25.md |
 
@@ -191,7 +191,7 @@
 | TASK-0275 | Level 0 disk cleanup on cursor branch | done | high | [] | task_manager/done/TASK-0275-level0-disk-cleanup-2026-06-03_12-00-00.md |
 | TASK-0276 | Level 1 config and legacy docs archive | done | high | [TASK-0275] | task_manager/done/TASK-0276-level1-config-and-docs-archive-2026-06-03_12-30-00.md |
 
-Last Updated: 2026-06-03 23:15:00
+Last Updated: 2026-06-04 02:30:00
 
 | TASK-0277 | Close stale in_progress and obsolete todo tasks | done | medium | [TASK-0276] | task_manager/done/TASK-0277-close-stale-open-tasks-2026-06-03_18-35-00.md |
 | TASK-0278 | Level 2 repo structure cleanup | done | medium | [TASK-0277] | task_manager/done/TASK-0278-level2-repo-structure-cleanup-2026-06-04_05-40-00.md |
