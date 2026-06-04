@@ -115,4 +115,4 @@
 5. [x] ادغام `docs/` + `documentation/` → درخت واحد `documentation/` (2026-06-04)
 3. [x] آرشیو `economic_calendar`، `risk_manager`؛ حذف API خبر تکراری از `data_engine`؛ حذف تست‌های یتیم
 4. [x] آرشیو `tools/debug_*`؛ حذف `utils/logger_setup.py`
-5. [ ] rename تست‌های `test_strategy_blueprint_v2_*` (اختیاری — بعداً)
+5. [x] rename تست‌های `test_strategy_blueprint_v2_*` → `test_strategy_blueprint_fusion_*`
