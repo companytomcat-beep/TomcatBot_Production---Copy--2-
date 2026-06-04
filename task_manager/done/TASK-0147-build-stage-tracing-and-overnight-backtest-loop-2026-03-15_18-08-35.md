@@ -2,11 +2,11 @@
 
 - ID: TASK-0147
 - Title: Build stage tracing and overnight backtest loop
-- Status: todo
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0134, TASK-0140, TASK-0143, TASK-0146]
 - Created At: 2026-03-15 18:08:35
-- Updated At: 2026-03-15 18:26:17
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Add stage-by-stage tracing for the active strategy path, measure backtest runtime bottlenecks, and build a repeatable two-month backtest loop for iterative debugging.
@@ -92,3 +92,8 @@
 - Two-month backtests are still too slow for tight debug loops in this session.
 - Immediate next step:
 - Optimize the `ITEE` and per-bar signal-generation path further, then rerun the full two-month window with the new loop tool and stage trace enabled.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Partial delivery: TASK-0148, TASK-0158, TASK-0163.

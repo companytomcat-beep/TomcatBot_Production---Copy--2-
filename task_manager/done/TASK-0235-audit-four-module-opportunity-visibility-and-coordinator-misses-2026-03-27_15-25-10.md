@@ -2,11 +2,11 @@
 
 - ID: TASK-0235
 - Title: Audit four-module opportunity visibility and coordinator misses
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0232]
 - Created At: 2026-03-27 15:25:10
-- Updated At: 2026-03-27 15:48:44
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Deeply audit real opportunity clusters on the fixed one-month `USDJPY` window, verify what each of the four modules actually saw, and identify where the coordinator failed to turn a valid cluster into a correct timed trade.
@@ -106,3 +106,10 @@
 - prove how old the last confirmed structural break is on real clusters
 - decide whether stale confirmed direction should degrade to neutral/fallback instead of emitting a strong opposite-side path
 - rerun the fast one-month `USDJPY` window after that fix and compare cluster visibility again
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Reason: work superseded or already delivered in later tasks; kept for project history only.
+- Do not reopen unless new evidence contradicts the successor tasks listed below.
+- Successors: Successor: TASK-0254, TASK-0251 through TASK-0266.

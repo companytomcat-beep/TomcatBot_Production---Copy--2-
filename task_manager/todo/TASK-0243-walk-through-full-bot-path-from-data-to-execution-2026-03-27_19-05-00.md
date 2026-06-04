@@ -2,7 +2,7 @@
 
 - ID: TASK-0243
 - Title: Walk through full bot path from data to execution
-- Status: in_progress
+- Status: todo
 - Priority: high
 - Dependencies: [TASK-0219, TASK-0242]
 - Created At: 2026-03-27 19:05:00

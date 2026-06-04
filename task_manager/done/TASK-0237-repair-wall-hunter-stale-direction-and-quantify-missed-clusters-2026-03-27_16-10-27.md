@@ -2,11 +2,11 @@
 
 - ID: TASK-0237
 - Title: Repair Wall Hunter stale direction and quantify missed clusters
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0235]
 - Created At: 2026-03-27 16:10:27
-- Updated At: 2026-03-27 16:35:42
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Prove whether stale `Wall Hunter` direction is a major cause of missed opportunity clusters, repair that logic inside the module itself, and remeasure trade count, cluster visibility, and edge on the fixed one-month `USDJPY` window.
@@ -148,3 +148,10 @@
 - why the `2026-02-09` buy still exits only by stop
 - why the `2026-02-25` sell still has weak realized `RR`
 - whether entry anchor, `Ghost` stop selection, or trailing management is distorting otherwise valid four-module confirmations
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Reason: work superseded or already delivered in later tasks; kept for project history only.
+- Do not reopen unless new evidence contradicts the successor tasks listed below.
+- Successors: Delivered in-file (Progress Notes); follow-up in TASK-0239+.

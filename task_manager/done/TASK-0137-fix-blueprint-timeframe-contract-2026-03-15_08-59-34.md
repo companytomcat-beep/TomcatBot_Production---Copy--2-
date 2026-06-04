@@ -2,11 +2,11 @@
 
 - ID: TASK-0137
 - Title: Fix effective timeframe contract when blueprint is enabled
-- Status: todo
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0118, TASK-0134]
 - Created At: 2026-03-15 08:59:34
-- Updated At: 2026-03-15 09:00:56
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Make blueprint mode ignore legacy strategy MTF switches and expose one effective fixed timeframe contract.
@@ -85,3 +85,8 @@
 ## Handoff Notes
 - This task is registered by the planning chat and is intended for execution by a separate executor.
 - If the executor cannot complete the task, the blocker and exact technical reason must be recorded.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Superseded by TASK-0138 (done).

@@ -2,11 +2,11 @@
 
 - ID: TASK-0240
 - Title: Root-cause audit of opportunity clusters and three losses
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0237, TASK-0239]
 - Created At: 2026-03-27 17:20:32
-- Updated At: 2026-03-27 17:51:18
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Audit the month at the opportunity-cluster level instead of raw monthly reject counts, explain why the three surviving trades lost, and identify the deepest remaining blockers that prevent four-module agreement from turning clusters into valid trades.
@@ -117,3 +117,10 @@
 - The next root repair should target wall-target semantics directly:
 - `v2` must stop using liquidity pools only by relative price and start respecting the semantic side of the pool (`BSL` for buys, `SSL` for sells).
 - After that, the next audit should reopen `ITEE` uncertain clusters one by one to see whether they are true no-trade regimes or hidden missed opportunities.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Reason: work superseded or already delivered in later tasks; kept for project history only.
+- Do not reopen unless new evidence contradicts the successor tasks listed below.
+- Successors: Successor: TASK-0245 through TASK-0266.

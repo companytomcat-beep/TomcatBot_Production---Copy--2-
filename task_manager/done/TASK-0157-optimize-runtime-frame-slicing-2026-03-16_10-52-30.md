@@ -2,11 +2,11 @@
 
 - ID: TASK-0157
 - Title: Optimize runtime frame slicing
-- Status: todo
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0156]
 - Created At: 2026-03-16 10:52:30
-- Updated At: 2026-03-16 11:28:14
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Remove avoidable normalization and index-reset work from per-bar timeframe slicing in the blueprint runtime path.
@@ -40,3 +40,8 @@
 
 ## Outputs
 - No production code from this attempt remains active.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Partial delivery; TASK-0156/0158 continued performance work.

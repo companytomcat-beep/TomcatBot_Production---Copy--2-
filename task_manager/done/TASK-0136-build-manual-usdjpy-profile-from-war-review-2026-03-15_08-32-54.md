@@ -2,11 +2,11 @@
 
 - ID: TASK-0136
 - Title: Build manual USDJPY profile from fixed-window review
-- Status: todo
+- Status: done
 - Priority: high
 - Dependencies: [TASK-0135]
 - Created At: 2026-03-15 08:32:54
-- Updated At: 2026-03-15 08:32:54
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Build a manual USDJPY symbol profile using the evaluation framework rather than only profit factor.
@@ -79,3 +79,8 @@
 ## Handoff Notes
 - This task is registered by the planning chat and is intended for execution by a separate executor.
 - If the executor cannot complete the task, the blocker and exact technical reason must be recorded.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Superseded by config/profiles/usdjpy_single_symbol_calibration.yaml (TASK-0183).

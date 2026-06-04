@@ -2,11 +2,11 @@
 
 - ID: TASK-0241
 - Title: Calibrate USDJPY module paths starting with wall target semantics
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0240]
 - Created At: 2026-03-27 18:00:38
-- Updated At: 2026-03-27 18:12:38
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Start module-by-module USDJPY calibration by repairing Wall Hunter target semantics so the fusion layer can only consume targets that match the trade side and liquidity meaning.
@@ -103,3 +103,10 @@
 - Next root repair should target `Ghost` coherence:
 - stop letting `H4` forcibly invalidate lower-timeframe same-side candidates when the actual execution side is anchored by the lower timeframe
 - then rerun the month to see whether the `2026-02-09 BUY` cluster becomes a genuine four-module setup instead of a fallback-only setup
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Reason: work superseded or already delivered in later tasks; kept for project history only.
+- Do not reopen unless new evidence contradicts the successor tasks listed below.
+- Successors: Successor: TASK-0242, TASK-0244.

@@ -1,10 +1,10 @@
 - ID: TASK-0165
 - Title: Audit ITEE D1-range and Avandra trigger/conflict paths
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0164]
 - Created At: 2026-03-16 14:45:06
-- Updated At: 2026-03-22 18:13:55
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Audit the exact code paths that dominate the failed one-month pre-war USDJPY window: ITEE `D1_RANGE` gating and Avandra trigger/zone-conflict rejection paths.
@@ -1021,3 +1021,10 @@
 - time management is salvaging a subset of weak entries
 - the main weakness is entry semantic quality of the accepted `WAIT_H4_RANGE + ASIA` family
 - The next safe slice should stay read-only and compare the lone clean `2026-01-21` take-profit cluster against these four `SL_BEFORE_TP` clusters to find the smallest upstream semantic discriminator before widening the contract again.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Reason: work superseded or already delivered in later tasks; kept for project history only.
+- Do not reopen unless new evidence contradicts the successor tasks listed below.
+- Successors: Successor chain: TASK-0166 through TASK-0215, TASK-0256 through TASK-0265.

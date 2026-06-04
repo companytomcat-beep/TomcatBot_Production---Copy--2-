@@ -2,11 +2,11 @@
 
 - ID: TASK-0225
 - Title: Fix v2 D1-range gating against real shadow gap
-- Status: todo
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0224]
 - Created At: 2026-03-27 12:56:07
-- Updated At: 2026-03-27 13:18:40
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Repair the `v2` fusion contract for real-data `D1_RANGE` cases where `ITEE` reports `Choppy_Wait` but `AVANDRA` is already `SET-READY`, then rerun the fixed USDJPY shadow window and compare the divergence.
@@ -85,3 +85,8 @@
 
 ## Handoff Notes
 - This task is registered for direct execution in the current chat.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Stopped intentionally; continued in TASK-0226 (done).

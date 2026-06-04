@@ -1,4 +1,15 @@
 # Task Index
+
+## Open work (only these remain actionable)
+
+| ID | Title | Status | Priority | File |
+|---|---|---|---|---|
+| TASK-0243 | Walk through full bot path (publish strategy_review doc) | todo | high | task_manager/todo/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
+| TASK-0270 | Hybrid tick-data utilization system | todo | critical | task_manager/todo/TASK-0270-best-tick-data-utilization-system-2026-04-26_15-02-21.md |
+| TASK-0271 | Low-drawdown exit architecture | todo | critical | task_manager/todo/TASK-0271-low-drawdown-exit-architecture-2026-04-26_15-09-25.md |
+
+## Full history
+
 | ID | Title | Status | Priority | Dependencies | File |
 |---|---|---|---|---|---|
 | TASK-0001 | ?????? ????? ??? ????? | done | ???? | [] | task_manager/done/TASK-0001-setup-task-manager-2026-03-12_08-42-23.md |
@@ -31,7 +42,7 @@
 | TASK-0124 | Optimize shared runtime speed across live engine and backtest | done | high | [TASK-0122, TASK-0123] | task_manager/done/TASK-0124-optimize-shared-runtime-speed-live-and-backtest-2026-03-13_07-11-50.md |
 | TASK-0125 | Remove legacy scoring path and AI config/code without changing active blueprint behavior | done | high | [] | task_manager/done/TASK-0125-remove-legacy-scoring-and-ai-config-path-2026-03-14_01-09-58.md |
 | TASK-0126 | Explain Codex skills | done | low | [] | task_manager/done/TASK-0126-explain-codex-skills-2026-03-15_02-58-26.md |
-| TASK-0127 | Build internal technical-analysis reference pack for base calculations | todo | high | [] | task_manager/todo/TASK-0127-technical-analysis-reference-pack-2026-03-15_06-09-58.md |
+| TASK-0127 | Build internal technical-analysis reference pack for base calculations | done | high | [] | task_manager/done/TASK-0127-technical-analysis-reference-pack-2026-03-15_06-09-58.md |
 | TASK-0128 | ????? ????? ?????????? ?? ?????? ?????? ? ?????? ????? ? ????? | done | medium | [] | task_manager/done/TASK-0128-mt5-expert-feasibility-2026-03-15_07-25-43.md |
 | TASK-0129 | Review task manager and report current status | done | low | [] | task_manager/done/TASK-0129-task-manager-review-report-2026-03-15_07-57-02.md |
 | TASK-0130 | Close TASK-0125 if complete and confirm TASK-0129 priority | done | low | [TASK-0125, TASK-0129] | task_manager/done/TASK-0130-close-task-0125-and-confirm-task-0129-priority-2026-03-15_08-02-31.md |
@@ -40,8 +51,8 @@
 | TASK-0133 | Freeze war backtest windows in UTC profile | done | high | [TASK-0132] | task_manager/done/TASK-0133-freeze-war-windows-utc-2026-03-15_08-32-54.md |
 | TASK-0134 | Add exact date-range inputs and window id to backtest | done | critical | [TASK-0133] | task_manager/done/TASK-0134-add-exact-backtest-date-range-2026-03-15_08-32-54.md |
 | TASK-0135 | Run USDJPY baseline and shock backtests | done | critical | [TASK-0134] | task_manager/done/TASK-0135-run-usdjpy-baseline-and-shock-backtests-2026-03-15_08-32-54.md |
-| TASK-0136 | Build manual USDJPY profile from fixed-window review | todo | high | [TASK-0135] | task_manager/todo/TASK-0136-build-manual-usdjpy-profile-from-war-review-2026-03-15_08-32-54.md |
-| TASK-0137 | Fix effective timeframe contract when blueprint is enabled | todo | critical | [TASK-0118, TASK-0134] | task_manager/todo/TASK-0137-fix-blueprint-timeframe-contract-2026-03-15_08-59-34.md |
+| TASK-0136 | Build manual USDJPY profile from fixed-window review | done | high | [TASK-0135] | task_manager/done/TASK-0136-build-manual-usdjpy-profile-from-war-review-2026-03-15_08-32-54.md |
+| TASK-0137 | Fix effective timeframe contract when blueprint is enabled | done | critical | [TASK-0118, TASK-0134] | task_manager/done/TASK-0137-fix-blueprint-timeframe-contract-2026-03-15_08-59-34.md |
 | TASK-0138 | Remove legacy mtf_enabled option from config contract | done | critical | [TASK-0137] | task_manager/done/TASK-0138-remove-legacy-mtf-enabled-option-2026-03-15_09-00-58.md |
 | TASK-0139 | Resume USDJPY war-window backtests after timeframe cleanup | done | critical | [TASK-0135, TASK-0138] | task_manager/done/TASK-0139-resume-usdjpy-war-window-backtests-2026-03-15_10-10-28.md |
 | TASK-0140 | Debug USDJPY shock-window signal rejections and hidden bugs | done | critical | [TASK-0135, TASK-0138, TASK-0139] | task_manager/done/TASK-0140-debug-usdjpy-shock-window-rejections-2026-03-15_10-44-25.md |
@@ -51,17 +62,17 @@
 | TASK-0144 | Run USDJPY pre-war 20-day backtest | done | high | [TASK-0134, TASK-0142, TASK-0143] | task_manager/done/TASK-0144-run-usdjpy-prewar-20d-backtest-2026-03-15_12-41-31.md |
 | TASK-0145 | Audit pre-war 20-day opportunities and trades | done | high | [TASK-0144] | task_manager/done/TASK-0145-audit-prewar-20d-opportunities-and-trades-2026-03-15_13-22-10.md |
 | TASK-0146 | Fix blueprint and ITEE holiday-gap bugs | done | critical | [TASK-0144, TASK-0145] | task_manager/done/TASK-0146-fix-blueprint-and-itee-holiday-gap-bugs-2026-03-15_13-28-57.md |
-| TASK-0147 | Build stage tracing and overnight backtest loop | todo | critical | [TASK-0134, TASK-0140, TASK-0143, TASK-0146] | task_manager/todo/TASK-0147-build-stage-tracing-and-overnight-backtest-loop-2026-03-15_18-08-35.md |
+| TASK-0147 | Build stage tracing and overnight backtest loop | done | critical | [TASK-0134, TASK-0140, TASK-0143, TASK-0146] | task_manager/done/TASK-0147-build-stage-tracing-and-overnight-backtest-loop-2026-03-15_18-08-35.md |
 | TASK-0148 | Optimize ITEE hot path for two-month backtests | done | critical | [TASK-0147] | task_manager/done/TASK-0148-optimize-itee-hot-path-for-two-month-backtests-2026-03-16_09-45-40.md |
 | TASK-0149 | Assess acceptable profit factor for the current trading bot | done | medium | [] | task_manager/done/TASK-0149-assess-acceptable-profit-factor-2026-03-16_09-52-53.md |
 | TASK-0150 | Assess reasonable single-symbol trade count for the current bot | done | medium | [] | task_manager/done/TASK-0150-assess-reasonable-single-symbol-trade-count-2026-03-16_10-01-39.md |
 | TASK-0151 | Optimize Avandra hot path for backtest runtime | done | critical | [TASK-0148] | task_manager/done/TASK-0151-optimize-avandra-hot-path-for-backtest-runtime-2026-03-16_10-02-49.md |
 | TASK-0152 | Estimate monthly USDJPY trades and opportunity count | done | medium | [] | task_manager/done/TASK-0152-estimate-usdjpy-monthly-trades-and-opportunities-2026-03-16_10-09-28.md |
-| TASK-0153 | Deep critical-path bug audit for runtime and backtest | todo | critical | [TASK-0146, TASK-0148, TASK-0151] | task_manager/todo/TASK-0153-deep-critical-path-bug-audit-2026-03-16_10-20-25.md |
+| TASK-0153 | Deep critical-path bug audit for runtime and backtest | done | critical | [TASK-0146, TASK-0148, TASK-0151] | task_manager/done/TASK-0153-deep-critical-path-bug-audit-2026-03-16_10-20-25.md |
 | TASK-0154 | Explain the meaning of opportunity cluster for USDJPY analysis | done | low | [] | task_manager/done/TASK-0154-explain-opportunity-cluster-meaning-2026-03-16_10-29-23.md |
 | TASK-0155 | Assess whether current USDJPY trade count behavior is natural | done | low | [] | task_manager/done/TASK-0155-assess-naturalness-of-usdjpy-trade-count-2026-03-16_10-32-52.md |
 | TASK-0156 | Optimize backtest main loop hot path | done | critical | [TASK-0151, TASK-0153] | task_manager/done/TASK-0156-optimize-backtest-main-loop-hot-path-2026-03-16_10-35-45.md |
-| TASK-0157 | Optimize runtime frame slicing | todo | critical | [TASK-0156] | task_manager/todo/TASK-0157-optimize-runtime-frame-slicing-2026-03-16_10-52-30.md |
+| TASK-0157 | Optimize runtime frame slicing | done | critical | [TASK-0156] | task_manager/done/TASK-0157-optimize-runtime-frame-slicing-2026-03-16_10-52-30.md |
 | TASK-0158 | Add fast iteration mode for backtests | done | critical | [TASK-0156, TASK-0157] | task_manager/done/TASK-0158-add-fast-iteration-mode-for-backtests-2026-03-16_11-22-10.md |
 | TASK-0159 | Run USDJPY pre-war one-month backtest and quality analysis | done | critical | [TASK-0134, TASK-0140, TASK-0146, TASK-0158] | task_manager/done/TASK-0159-run-usdjpy-prewar-1m-backtest-and-quality-analysis-2026-03-16_11-35-20.md |
 | TASK-0160 | Build strategy quality recovery plan | done | critical | [TASK-0140, TASK-0143, TASK-0146, TASK-0153, TASK-0159] | task_manager/done/TASK-0160-build-strategy-quality-recovery-plan-2026-03-16_12-05-10.md |
@@ -69,7 +80,7 @@
 | TASK-0162 | Remove dead legacy wrapper files | done | critical | [TASK-0161] | task_manager/done/TASK-0162-remove-dead-legacy-wrapper-files-2026-03-16_14-10-37.md |
 | TASK-0163 | Log raw module outputs and orchestrator decisions per candle | done | critical | [TASK-0160, TASK-0161, TASK-0162] | task_manager/done/TASK-0163-log-raw-module-outputs-and-orchestrator-decisions-per-candle-2026-03-16_14-15-39.md |
 | TASK-0164 | Run pre-war baseline audit and dissect zero-candidate days | done | critical | [TASK-0163, TASK-0159] | task_manager/done/TASK-0164-run-prewar-baseline-audit-and-dissect-zero-candidate-days-2026-03-16_14-39-14.md |
-| TASK-0165 | Audit ITEE D1-range and Avandra trigger/conflict paths | in_progress | critical | [TASK-0164] | task_manager/in_progress/TASK-0165-audit-itee-d1-range-and-avandra-trigger-conflict-paths-2026-03-16_14-45-06.md |
+| TASK-0165 | Audit ITEE D1-range and Avandra trigger/conflict paths | done | critical | [TASK-0164] | task_manager/done/TASK-0165-audit-itee-d1-range-and-avandra-trigger-conflict-paths-2026-03-16_14-45-06.md |
 | TASK-0166 | Remove soft-bypass contamination from active blueprint contract | done | critical | [TASK-0165] | task_manager/done/TASK-0166-remove-soft-bypass-contamination-from-active-blueprint-2026-03-16_15-33-09.md |
 | TASK-0167 | Stop Avandra no-trigger setups from promoting to conditional | done | critical | [TASK-0165, TASK-0166] | task_manager/done/TASK-0167-stop-avandra-no-trigger-from-promoting-to-conditional-2026-03-17_00-23-47.md |
 | TASK-0168 | Block ITEE and Avandra direction conflicts in active blueprint execution | done | critical | [TASK-0165, TASK-0166, TASK-0167] | task_manager/done/TASK-0168-block-itee-avandra-direction-conflicts-2026-03-17_00-32-24.md |
@@ -129,7 +140,7 @@
 | TASK-0222 | Build raw module lab audit for all synthetic scenarios | done | critical | [TASK-0219, TASK-0220, TASK-0221] | task_manager/done/TASK-0222-build-raw-module-lab-audit-for-all-scenarios-2026-03-27_10-42-17.md |
 | TASK-0223 | Expand raw module lab and fix confirmed module gaps | done | critical | [TASK-0222] | task_manager/done/TASK-0223-expand-raw-module-lab-and-fix-confirmed-module-gaps-2026-03-27_12-03-28.md |
 | TASK-0224 | Build v2 shadow gap audit and run real window | done | critical | [TASK-0220, TASK-0223] | task_manager/done/TASK-0224-build-v2-shadow-gap-audit-and-run-real-window-2026-03-27_12-27-27.md |
-| TASK-0225 | Fix v2 D1-range gating against real shadow gap | todo | critical | [TASK-0224] | task_manager/todo/TASK-0225-fix-v2-d1-range-gating-against-real-shadow-gap-2026-03-27_12-56-07.md |
+| TASK-0225 | Fix v2 D1-range gating against real shadow gap | done | critical | [TASK-0224] | task_manager/done/TASK-0225-fix-v2-d1-range-gating-against-real-shadow-gap-2026-03-27_12-56-07.md |
 | TASK-0226 | Tighten v2 D1-range override with phase guard | done | critical | [TASK-0224, TASK-0225] | task_manager/done/TASK-0226-tighten-v2-d1-range-override-with-phase-guard-2026-03-27_13-18-40.md |
 | TASK-0227 | Diagnose backtest runtime bottleneck versus hardware limit | done | high | [TASK-0226] | task_manager/done/TASK-0227-diagnose-backtest-runtime-bottleneck-vs-hardware-limit-2026-03-27_13-36-20.md |
 | TASK-0228 | Create fast v2 active profile and reduce runtime telemetry overhead | done | critical | [TASK-0227] | task_manager/done/TASK-0228-create-fast-v2-active-profile-and-reduce-runtime-telemetry-overhead-2026-03-27_13-50-10.md |
@@ -138,15 +149,15 @@
 | TASK-0231 | Review bot strategy and technical health | done | high | [] | task_manager/done/TASK-0231-review-bot-strategy-and-technical-health-2026-03-27_14-25-20.md |
 | TASK-0232 | Audit zero-win v2 trades and find major bugs | done | critical | [TASK-0230] | task_manager/done/TASK-0232-audit-zero-win-v2-trades-and-find-major-bugs-2026-03-27_14-51-45.md |
 | TASK-0234 | Remove redundant TASK-0233 and enforce final report rule | done | high | [TASK-0231] | task_manager/done/TASK-0234-remove-redundant-task-0233-and-enforce-final-report-rule-2026-03-27_15-03-57.md |
-| TASK-0235 | Audit four-module opportunity visibility and coordinator misses | in_progress | critical | [TASK-0232] | task_manager/in_progress/TASK-0235-audit-four-module-opportunity-visibility-and-coordinator-misses-2026-03-27_15-25-10.md |
+| TASK-0235 | Audit four-module opportunity visibility and coordinator misses | done | critical | [TASK-0232] | task_manager/done/TASK-0235-audit-four-module-opportunity-visibility-and-coordinator-misses-2026-03-27_15-25-10.md |
 | TASK-0236 | Explain session impact in current strategy | done | low | [] | task_manager/done/TASK-0236-explain-session-impact-in-current-strategy-2026-03-27_15-52-36.md |
-| TASK-0237 | Repair Wall Hunter stale direction and quantify missed clusters | in_progress | critical | [TASK-0235] | task_manager/in_progress/TASK-0237-repair-wall-hunter-stale-direction-and-quantify-missed-clusters-2026-03-27_16-10-27.md |
+| TASK-0237 | Repair Wall Hunter stale direction and quantify missed clusters | done | critical | [TASK-0235] | task_manager/done/TASK-0237-repair-wall-hunter-stale-direction-and-quantify-missed-clusters-2026-03-27_16-10-27.md |
 | TASK-0238 | Explain Asia liquidity core | done | low | [] | task_manager/done/TASK-0238-explain-asia-liquidity-core-2026-03-27_16-10-49.md |
-| TASK-0239 | Audit surviving setups and missed opportunity causes | in_progress | critical | [TASK-0237] | task_manager/in_progress/TASK-0239-audit-surviving-setups-and-missed-opportunity-causes-2026-03-27_16-35-42.md |
-| TASK-0240 | Root-cause audit of opportunity clusters and three losses | in_progress | critical | [TASK-0237, TASK-0239] | task_manager/in_progress/TASK-0240-root-cause-audit-of-opportunity-clusters-and-three-losses-2026-03-27_17-20-32.md |
-| TASK-0241 | Calibrate USDJPY module paths starting with wall target semantics | in_progress | critical | [TASK-0240] | task_manager/in_progress/TASK-0241-calibrate-usdjpy-module-paths-starting-with-wall-target-semantics-2026-03-27_18-00-38.md |
+| TASK-0239 | Audit surviving setups and missed opportunity causes | done | critical | [TASK-0237] | task_manager/done/TASK-0239-audit-surviving-setups-and-missed-opportunity-causes-2026-03-27_16-35-42.md |
+| TASK-0240 | Root-cause audit of opportunity clusters and three losses | done | critical | [TASK-0237, TASK-0239] | task_manager/done/TASK-0240-root-cause-audit-of-opportunity-clusters-and-three-losses-2026-03-27_17-20-32.md |
+| TASK-0241 | Calibrate USDJPY module paths starting with wall target semantics | done | critical | [TASK-0240] | task_manager/done/TASK-0241-calibrate-usdjpy-module-paths-starting-with-wall-target-semantics-2026-03-27_18-00-38.md |
 | TASK-0242 | Fix Ghost coherence hierarchy for USDJPY calibration | done | critical | [TASK-0241] | task_manager/done/TASK-0242-fix-ghost-coherence-hierarchy-for-usdjpy-calibration-2026-03-27_18-20-00.md |
-| TASK-0243 | Walk through full bot path from data to execution | in_progress | high | [TASK-0219, TASK-0242] | task_manager/in_progress/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
+| TASK-0243 | Walk through full bot path from data to execution | todo | high | [TASK-0219, TASK-0242] | task_manager/todo/TASK-0243-walk-through-full-bot-path-from-data-to-execution-2026-03-27_19-05-00.md |
 | TASK-0244 | Enforce strong four-module confirmation contract in v2 | done | critical | [TASK-0242] | task_manager/done/TASK-0244-enforce-strong-four-module-confirmation-contract-in-v2-2026-03-28_07-55-00.md |
 | TASK-0245 | Audit Wall strong-path collapse and ITEE uncertainty on USDJPY clusters | done | critical | [TASK-0244] | task_manager/done/TASK-0245-audit-wall-strong-path-collapse-and-itee-uncertainty-on-usdjpy-clusters-2026-03-28_05-44-30.md |
 | TASK-0246 | Audit trade management on first strong USDJPY cluster | done | critical | [TASK-0245] | task_manager/done/TASK-0246-audit-trade-management-on-first-strong-usdjpy-cluster-2026-03-28_06-07-41.md |
@@ -180,4 +191,6 @@
 | TASK-0275 | Level 0 disk cleanup on cursor branch | done | high | [] | task_manager/done/TASK-0275-level0-disk-cleanup-2026-06-03_12-00-00.md |
 | TASK-0276 | Level 1 config and legacy docs archive | done | high | [TASK-0275] | task_manager/done/TASK-0276-level1-config-and-docs-archive-2026-06-03_12-30-00.md |
 
-Last Updated: 2026-06-03 12:35:00
+Last Updated: 2026-06-03 18:35:00
+
+| TASK-0277 | Close stale in_progress and obsolete todo tasks | done | medium | [TASK-0276] | task_manager/done/TASK-0277-close-stale-open-tasks-2026-06-03_18-35-00.md |

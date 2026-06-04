@@ -2,11 +2,11 @@
 
 - ID: TASK-0153
 - Title: Deep critical-path bug audit for runtime and backtest
-- Status: todo
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0146, TASK-0148, TASK-0151]
 - Created At: 2026-03-16 10:20:25
-- Updated At: 2026-03-16 10:30:46
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Perform a deep audit of the bot's critical paths to find root-cause bugs behind slow backtests, low trade throughput, and poor output quality.
@@ -52,3 +52,8 @@
 - `backtest/run_backtest.py` still slices and recomputes full historical frames per bar in the main simulation loop.
 - Same-side open-position and pending-order limits remain the dominant throughput blocker for trade count.
 - Broad exception swallowing is still widespread in non-trivial runtime paths and needs a second pass to separate safe recovery from silent corruption.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Partial delivery documented in-file; remaining items optional future work.

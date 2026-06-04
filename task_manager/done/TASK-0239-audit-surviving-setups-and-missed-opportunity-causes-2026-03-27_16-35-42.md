@@ -2,11 +2,11 @@
 
 - ID: TASK-0239
 - Title: Audit surviving setups and missed opportunity causes
-- Status: in_progress
+- Status: done
 - Priority: critical
 - Dependencies: [TASK-0237]
 - Created At: 2026-03-27 16:35:42
-- Updated At: 2026-03-27 16:35:42
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Explain why stale `Wall Hunter` direction was downgraded to `UNKNOWN`, audit the surviving month trades one by one, and quantify why the rest of the opportunity clusters did not convert into executed trades on the fixed one-month `USDJPY` window.
@@ -80,3 +80,10 @@
 - wall path too often degrades to fallback-only
 - `Ghost` often provides side-invalid stop geometry
 - `Avandra` fallback TP/SL is carrying too much of the setup
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Reason: work superseded or already delivered in later tasks; kept for project history only.
+- Do not reopen unless new evidence contradicts the successor tasks listed below.
+- Successors: Successor: TASK-0240, TASK-0245 through TASK-0254.

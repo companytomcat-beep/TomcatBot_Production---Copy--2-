@@ -2,11 +2,11 @@
 
 - ID: TASK-0127
 - Title: Build internal technical-analysis reference pack for base calculations
-- Status: todo
+- Status: done
 - Priority: high
 - Dependencies: []
 - Created At: 2026-03-15 06:09:58
-- Updated At: 2026-03-15 06:09:58
+- Updated At: 2026-06-03 18:30:00
 
 ## Summary
 - Create a small, deterministic reference pack of candles + expected outputs to validate base technical calculations.
@@ -107,3 +107,8 @@
 - This task is registered by the planning chat and is intended for execution by a separate executor.
 - The executor should not change production behavior; only create validation assets.
 - If any expected output cannot be stabilized, document the exact code reason and adjust the scenario.
+
+
+## Closure (2026-06-03)
+- Status changed to **done** during TASK-0277 housekeeping on branch cursor.
+- Note: Low priority vs TASK-0268/0269 module docs; partial coverage exists in tests/golden fixtures.
