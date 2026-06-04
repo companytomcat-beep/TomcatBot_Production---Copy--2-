@@ -26,7 +26,7 @@
      - ماژول‌ها: ITEE، Avandra، Wall Hunter، Ghost SL
      - آداپتور + فیوژن (`adapters.py`, `fusion.py`)
      - گیت‌های MTF در `core/mtf_utils.py` (سوینگ / سویپ نقدینگی از `market_structure`, `liquidity_*`)
-     - فیلتر خبر در config موجود است ولی در `main.py` سیم‌کشی نشده (`news_filter_enabled: false` در پیش‌فرض)
+     - فیلتر خبر: `core/news_filter/` در `live/scan_pipeline.py` قبل از `generate_runtime_signals` (در بک‌تست داخل `backtest/engine/bar_loop.py`؛ پیش‌فرض config ممکن است خاموش باشد)
 
 4. **گیت‌های قبل از اجرا**
    - MTF trend gate: `core/mtf_utils.py::filter_signals_by_trend`
@@ -37,7 +37,7 @@
    - position sizing: `core/position_sizing.py`
 
 5. **ارسال سفارش و مدیریت پس از پرشدن**
-   - فایل: `main.py`
+   - اسکن و اجرا: `live/scan_pipeline.py` (فراخوانی از `main.py`)
    - re-anchor روی `price_open`: `reanchor_levels_to_fill(...)`
    - صحت SL/TP بعد از fill: `validate_levels_relative_to_fill(...)`
 
@@ -47,7 +47,7 @@
    - ماژول کمکی زمانی: `execution_layer/time_management.py`
 
 7. **گزارش‌گیری**
-   - بک‌تست: `backtest/run_backtest.py`
+   - بک‌تست: `backtest/run_backtest.py` + `backtest/engine/reporting.py`
    - گزارش‌ها: `backtest_report.json`, `symbol_performance.csv`, `management_events.csv`, `scoring_v2.csv`, `collision_report.csv`, ...
    - داشبورد: `dashboard/app.py`, `dashboard/services.py`
 

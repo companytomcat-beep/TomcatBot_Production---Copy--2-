@@ -13,3 +13,4 @@ from backtest.engine.timeline import (
     bars_at_time,
 )
 from backtest.engine.simulator import new_runtime_stats
+from backtest.engine.bar_loop import run_bar_simulation

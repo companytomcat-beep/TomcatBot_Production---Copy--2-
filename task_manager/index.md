@@ -200,3 +200,5 @@ Last Updated: 2026-06-04 02:30:00
 | TASK-0281 | Final cleanup audit and structure tests | done | high | [TASK-0280] | task_manager/done/TASK-0281-final-cleanup-audit-and-structure-tests-2026-06-04_00-30-00.md |
 | TASK-0282 | Phase 4 gitignore, docs, archive dead modules | done | high | [TASK-0281] | task_manager/done/TASK-0282-phase4-cleanup-gitignore-docs-dead-modules-2026-06-04_01-00-00.md |
 | TASK-0283 | Backtest engine split (broker/loader) + fusion test rename | done | high | [TASK-0282] | task_manager/done/TASK-0283-backtest-engine-split-phase4-5-2026-06-04_12-39-35.md |
+| TASK-0284 | Extract backtest bar simulation loop to bar_loop.py | done | high | [TASK-0283] | task_manager/done/TASK-0284-extract-backtest-bar-loop-2026-06-04_20-45-00.md |
+| TASK-0285 | Complete architecture plan remainder (reporting, docs, fixes) | done | high | [TASK-0284] | task_manager/done/TASK-0285-complete-architecture-plan-remainder-2026-06-04_21-10-00.md |

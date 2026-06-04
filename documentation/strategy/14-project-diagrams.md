@@ -28,12 +28,11 @@ mindmap
       core/avandra_v9/indicators.py
       core/sl_finder_ghost/indicators.py
       core/wall_hunter/indicators.py
-    بلوپرینت
+    بلوپرینت (فیوژن v2)
       core/strategy_blueprint/runtime_bridge.py
-      core/strategy_blueprint/orchestrator.py
-      core/strategy_blueprint/conflict_rules.py
-      core/strategy_blueprint/state_machine.py
-      core/strategy_blueprint/validation.py
+      core/strategy_blueprint/fusion_runtime.py
+      core/strategy_blueprint/fusion.py
+      core/strategy_blueprint/data_bundle.py
     ماژول‌های تحلیل
       ITEE
         core/itee/engine.py
@@ -61,7 +60,14 @@ mindmap
       core/portfolio_risk.py
       core/regime_gate.py
       execution_layer/trade_guardian.py
-      execution_layer/risk_manager.py
+    بک‌تست (موتور ماژولار)
+      backtest/run_backtest.py
+      backtest/engine/bar_loop.py
+      backtest/engine/broker.py
+    زنده (تجزیه‌شده)
+      main.py
+      live/scan_pipeline.py
+      live/trade_lifecycle.py
     اجرا و مدیریت معامله
       execution_layer/time_management.py
       execution_layer/dry_order_executor.py

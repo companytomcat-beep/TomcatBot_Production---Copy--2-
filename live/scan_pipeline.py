@@ -185,18 +185,18 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
             risk_brake_summary = evaluate_risk_brake(
                 cfg_local if isinstance(cfg_local, dict) else {},
                 account_balance=acct_balance_now,
-                state=_risk_brake_state,
+                state=S._risk_brake_state,
             )
-            _risk_brake_stats["evaluations"] = int(_risk_brake_stats.get("evaluations", 0) or 0) + 1
-            _risk_brake_stats["last_reason"] = str(risk_brake_summary.get("reason", "UNKNOWN"))
-            _risk_brake_stats["last_daily_drawdown_pct"] = float(
+            S._risk_brake_stats["evaluations"] = int(S._risk_brake_stats.get("evaluations", 0) or 0) + 1
+            S._risk_brake_stats["last_reason"] = str(risk_brake_summary.get("reason", "UNKNOWN"))
+            S._risk_brake_stats["last_daily_drawdown_pct"] = float(
                 risk_brake_summary.get("daily_drawdown_pct", 0.0) or 0.0
             )
-            _risk_brake_stats["last_weekly_drawdown_pct"] = float(
+            S._risk_brake_stats["last_weekly_drawdown_pct"] = float(
                 risk_brake_summary.get("weekly_drawdown_pct", 0.0) or 0.0
             )
             if bool(risk_brake_summary.get("active", False)):
-                _risk_brake_stats["active_count"] = int(_risk_brake_stats.get("active_count", 0) or 0) + 1
+                S._risk_brake_stats["active_count"] = int(S._risk_brake_stats.get("active_count", 0) or 0) + 1
                 if bool(risk_brake_summary.get("force_shadow", False)):
                     if not dry_mode:
                         logging.warning(
@@ -204,13 +204,13 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
                             risk_brake_summary.get("reason"),
                         )
                     dry_mode = True
-                    _risk_brake_stats["forced_shadow_count"] = int(
-                        _risk_brake_stats.get("forced_shadow_count", 0) or 0
+                    S._risk_brake_stats["forced_shadow_count"] = int(
+                        S._risk_brake_stats.get("forced_shadow_count", 0) or 0
                     ) + 1
                 if not bool(risk_brake_summary.get("allow_new_orders", True)):
                     block_new_orders_due_to_brake = True
-                    _risk_brake_stats["blocked_new_orders_count"] = int(
-                        _risk_brake_stats.get("blocked_new_orders_count", 0) or 0
+                    S._risk_brake_stats["blocked_new_orders_count"] = int(
+                        S._risk_brake_stats.get("blocked_new_orders_count", 0) or 0
                     ) + 1
                     logging.warning(
                         "[RISK-BRAKE] active reason=%s mode=BLOCK_NEW -> new orders blocked in this cycle",
@@ -456,11 +456,11 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
                                     '[EXEC] Risk brake blocked new order for %s %s (reason=%s)',
                                     symbol,
                                     str(getattr(sig, 'direction', '')).upper(),
-                                    _risk_brake_stats.get('last_reason'),
+                                    S._risk_brake_stats.get('last_reason'),
                                 )
                                 if signal_log_enabled:
                                     action_tmp = 'BUY' if getattr(sig, 'direction', '').lower().startswith('b') else 'SELL'
-                                    brake_reason = str(_risk_brake_stats.get('last_reason'))
+                                    brake_reason = str(S._risk_brake_stats.get('last_reason'))
                                     emit_signal_event(
                                         logging.getLogger(__name__),
                                         level=signal_log_level,
@@ -1246,7 +1246,7 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
                                         try:
                                             drift_summary = update_execution_drift(
                                                 cfg_local if isinstance(cfg_local, dict) else {},
-                                                state=_execution_drift_state,
+                                                state=S._execution_drift_state,
                                                 symbol=symbol,
                                                 direction=action,
                                                 signal_entry=signal_entry,
@@ -1257,24 +1257,24 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
                                                 tick_size=tick_size,
                                             )
                                             if bool(drift_summary.get("enabled", False)):
-                                                _execution_drift_stats["samples"] = int(
-                                                    _execution_drift_stats.get("samples", 0) or 0
+                                                S._execution_drift_stats["samples"] = int(
+                                                    S._execution_drift_stats.get("samples", 0) or 0
                                                 ) + 1
-                                                _execution_drift_stats["last_reason"] = str(
+                                                S._execution_drift_stats["last_reason"] = str(
                                                     drift_summary.get("reason", "UNKNOWN")
                                                 )
-                                                _execution_drift_stats["last_slippage_mean_points"] = float(
+                                                S._execution_drift_stats["last_slippage_mean_points"] = float(
                                                     drift_summary.get("slippage_mean_points", 0.0) or 0.0
                                                 )
-                                                _execution_drift_stats["last_wrong_side_rate"] = float(
+                                                S._execution_drift_stats["last_wrong_side_rate"] = float(
                                                     drift_summary.get("wrong_side_rate", 0.0) or 0.0
                                                 )
-                                                _execution_drift_stats["last_reanchor_rate"] = float(
+                                                S._execution_drift_stats["last_reanchor_rate"] = float(
                                                     drift_summary.get("reanchor_rate", 0.0) or 0.0
                                                 )
                                                 if bool(drift_summary.get("breach", False)):
-                                                    _execution_drift_stats["breach_count"] = int(
-                                                        _execution_drift_stats.get("breach_count", 0) or 0
+                                                    S._execution_drift_stats["breach_count"] = int(
+                                                        S._execution_drift_stats.get("breach_count", 0) or 0
                                                     ) + 1
                                                     logging.warning(
                                                         "[EXEC-DRIFT] breach symbol=%s reason=%s mean_slip_pts=%.3f wrong_side_rate=%.3f reanchor_rate=%.3f",
@@ -1285,7 +1285,7 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
                                                         float(drift_summary.get("reanchor_rate", 0.0) or 0.0),
                                                     )
                                                 if bool(drift_summary.get("force_shadow", False)):
-                                                    if not bool(_execution_drift_state.get("shadow_forced", False)):
+                                                    if not bool(S._execution_drift_state.get("shadow_forced", False)):
                                                         try:
                                                             write_control_state(
                                                                 True,
@@ -1293,9 +1293,9 @@ def run_scan_cycle(engine_obj: Any, symbols: List[str], verbose: bool = False) -
                                                                 reason=f"execution_drift_breach:{drift_summary.get('reason')}",
                                                                 mode="shadow",
                                                             )
-                                                            _execution_drift_state["shadow_forced"] = True
-                                                            _execution_drift_stats["forced_shadow_count"] = int(
-                                                                _execution_drift_stats.get("forced_shadow_count", 0)
+                                                            S._execution_drift_state["shadow_forced"] = True
+                                                            S._execution_drift_stats["forced_shadow_count"] = int(
+                                                                S._execution_drift_stats.get("forced_shadow_count", 0)
                                                                 or 0
                                                             ) + 1
                                                             logging.warning(

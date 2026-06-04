@@ -54,3 +54,46 @@ def _build_entry_runtime_metrics(df: Optional[pd.DataFrame]) -> Dict[str, Any]:
         "atr_cache": {14: atr_default} if not atr_default.empty else {},
         "regime_cache": {14: _compute_regime_series_from_tr(tr, atr_default)} if not atr_default.empty else {},
     }
+
+
+def bundle_runtime_atr(bundle: Dict[str, Any], idx: int, period: int) -> float:
+    metrics = bundle.get("runtime_metrics")
+    if not isinstance(metrics, dict):
+        return 0.0
+    atr_cache = metrics.setdefault("atr_cache", {})
+    period_key = max(2, int(period))
+    atr_series = atr_cache.get(period_key)
+    if atr_series is None:
+        atr_series = _compute_atr_series_from_tr(metrics.get("tr"), period=period_key)
+        atr_cache[period_key] = atr_series
+    try:
+        val = float(atr_series.iat[int(idx)])
+        return val if math.isfinite(val) and val > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def bundle_runtime_regime(bundle: Dict[str, Any], idx: int, *, atr_window: int = 14) -> str:
+    metrics = bundle.get("runtime_metrics")
+    if not isinstance(metrics, dict):
+        return "NORMAL"
+    regime_cache = metrics.setdefault("regime_cache", {})
+    window_key = max(2, int(atr_window))
+    regime_series = regime_cache.get(window_key)
+    if regime_series is None:
+        atr_series = metrics.setdefault("atr_cache", {}).get(window_key)
+        if atr_series is None:
+            atr_series = _compute_atr_series_from_tr(metrics.get("tr"), period=window_key)
+            metrics.setdefault("atr_cache", {})[window_key] = atr_series
+        regime_series = _compute_regime_series_from_tr(metrics.get("tr"), atr_series)
+        regime_cache[window_key] = regime_series
+    try:
+        raw = regime_series.iat[int(idx)]
+        val = str(raw).strip().upper()
+        return val if val else "NORMAL"
+    except Exception:
+        return "NORMAL"
+
+
+_bundle_runtime_atr = bundle_runtime_atr
+_bundle_runtime_regime = bundle_runtime_regime
