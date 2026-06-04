@@ -48,22 +48,22 @@ def test_runtime_bridge_records_runner_exception(monkeypatch):
         "ghost_sl": {"tick_size": 0.0001},
     }
 
-    def _raise_itee(*args, **kwargs):
-        raise RuntimeError("itee boom")
+    def _raise_v2(**kwargs):
+        raise RuntimeError("v2 boom")
 
-    monkeypatch.setattr(rb, "analyze_itee", _raise_itee)
-    signals, setup = rb.generate_blueprint_signals(
+    monkeypatch.setattr(rb, "generate_blueprint_signals_v2", _raise_v2)
+    signals, setup = rb.generate_runtime_signals(
         symbol="EURUSD",
         frames_by_tf=frames,
         cfg=cfg,
         symbol_info={"point": 0.0001, "digits": 5, "tick_size": 0.0001},
     )
     assert isinstance(signals, list)
-    assert setup is not None
+    assert setup is None
     snap = snapshot_exception_counters(reset=False)
     assert int(snap.get("exceptions_caught_count", 0)) >= 1
     by_loc = dict(snap.get("exceptions_by_location", {}) or {})
-    assert int(by_loc.get("core.strategy_blueprint.runtime_bridge.run_itee", 0)) >= 1
+    assert int(by_loc.get("core.strategy_blueprint.runtime_bridge.generate_runtime_signals", 0)) >= 1
 
 
 def test_main_post_fill_stat_no_silent_swallow(monkeypatch):

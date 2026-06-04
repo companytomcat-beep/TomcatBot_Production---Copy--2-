@@ -66,60 +66,13 @@ def _cfg(version: str, *, candle_audit_enabled: bool = True) -> dict:
     }
 
 
-def test_runtime_shadow_keeps_v1_output_and_records_shadow_diff(monkeypatch):
-    def fake_v1(**kwargs):
-        signal = Signal(
-            symbol="USDJPY",
-            direction="buy",
-            entry_price=1.1,
-            sl=1.09,
-            tp=1.12,
-            confidence_score=80.0,
-            setup_type="BLUEPRINT",
-        )
-        setup = type("Setup", (), {"state": "EXECUTE_READY"})()
-        rb._set_blueprint_diag(
-            detected_count=1,
-            accepted_count=1,
-            state="EXECUTE_READY",
-            reason="SIGNAL_ACCEPTED",
-            symbol="USDJPY",
-        )
-        return [signal], setup
-
-    def fake_v2(**kwargs):
-        signal = Signal(
-            symbol="USDJPY",
-            direction="buy",
-            entry_price=1.101,
-            sl=1.091,
-            tp=1.121,
-            confidence_score=82.0,
-            setup_type="BLUEPRINT_V2",
-        )
-        setup = FusionSetup(
-            status="EXECUTE_READY",
-            symbol="USDJPY",
-            ts_utc=1_700_000_000,
-            side="BUY",
-            regime_class="trend",
-            entry=1.101,
-            entry_zone=EntryZone(top=1.1012, bottom=1.1008, source="AVANDRA_M15_OB_FVG"),
-            sl=1.091,
-            sl_source="GHOST_M15",
-            tp=[1.121, 1.13, 1.14],
-            tp_sources=["WALL_PROJECTED_PATH", "WALL_POOL_BSL", "WALL_POOL_BSL"],
-            rr=2.0,
-            size_factor=1.0,
-            reasons=[],
-            metadata={"avandra_score": 82},
-        )
-        return [signal], setup, {"engine_version": "v2"}
-
-    monkeypatch.setattr(rb, "generate_blueprint_signals", fake_v1)
+def test_runtime_maps_removed_engine_versions_to_v2_active(monkeypatch):
     import core.strategy_blueprint_v2.runtime as v2_runtime
 
-    monkeypatch.setattr(v2_runtime, "generate_blueprint_signals_v2", fake_v2)
+    def fake_v2(**kwargs):
+        return [], None, {"engine_version": "v2"}
+
+    monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
     start = datetime(2026, 2, 27, tzinfo=timezone.utc)
     frames = {
@@ -128,11 +81,8 @@ def test_runtime_shadow_keeps_v1_output_and_records_shadow_diff(monkeypatch):
         "H1": _mk_df(10, start, 60, 1.0),
         "M15": _mk_df(10, start, 15, 1.0),
     }
-    signals, _ = rb.generate_runtime_signals(symbol="USDJPY", frames_by_tf=frames, cfg=_cfg("v2_shadow"))
-    diag = rb.snapshot_blueprint_diagnostics()
-    assert len(signals) == 1
-    assert diag["engine_version"] == "v2_shadow"
-    assert diag["shadow_diff"]["accepted_changed"] is False
+    rb.generate_runtime_signals(symbol="USDJPY", frames_by_tf=frames, cfg=_cfg("v1"))
+    assert rb.snapshot_blueprint_diagnostics()["engine_version"] == "v2_active"
 
 
 def test_runtime_active_returns_v2_signal(monkeypatch):
@@ -167,7 +117,7 @@ def test_runtime_active_returns_v2_signal(monkeypatch):
 
     import core.strategy_blueprint_v2.runtime as v2_runtime
 
-    monkeypatch.setattr(v2_runtime, "generate_blueprint_signals_v2", fake_v2)
+    monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
     start = datetime(2026, 2, 27, tzinfo=timezone.utc)
     frames = {
@@ -215,7 +165,7 @@ def test_runtime_active_fast_mode_uses_slim_diagnostics(monkeypatch):
 
     import core.strategy_blueprint_v2.runtime as v2_runtime
 
-    monkeypatch.setattr(v2_runtime, "generate_blueprint_signals_v2", fake_v2)
+    monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
     start = datetime(2026, 2, 27, tzinfo=timezone.utc)
     frames = {
@@ -294,7 +244,7 @@ def test_active_candle_audit_row_reads_v2_setup_shape(monkeypatch):
 
     import core.strategy_blueprint_v2.runtime as v2_runtime
 
-    monkeypatch.setattr(v2_runtime, "generate_blueprint_signals_v2", fake_v2)
+    monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
     start = datetime(2026, 2, 27, tzinfo=timezone.utc)
     frames = {
@@ -408,73 +358,6 @@ def test_build_emitted_signal_snapshot_includes_rearm_identity_fields():
     snapshot = build_emitted_signal_snapshot(signal)
     assert snapshot["rearm_key"] == "USDJPY|BUY|BLUEPRINT_V2"
     assert snapshot["setup_family_key"] == "USDJPY|BUY|BLUEPRINT_V2"
-
-
-def test_shadow_candle_audit_row_includes_shadow_payload(monkeypatch):
-    def fake_v1(**kwargs):
-        signal = Signal(
-            symbol="USDJPY",
-            direction="buy",
-            entry_price=1.1,
-            sl=1.09,
-            tp=1.12,
-            confidence_score=80.0,
-            setup_type="BLUEPRINT",
-        )
-        setup = type("Setup", (), {"state": "EXECUTE_READY"})()
-        rb._set_blueprint_diag(
-            detected_count=1,
-            accepted_count=1,
-            state="EXECUTE_READY",
-            reason="SIGNAL_ACCEPTED",
-            symbol="USDJPY",
-            emitted_signal_snapshot={"direction": "buy", "entry": 1.1, "sl": 1.09, "tp1": 1.12},
-        )
-        return [signal], setup
-
-    def fake_v2(**kwargs):
-        setup = FusionSetup(
-            status="SETUP_READY",
-            symbol="USDJPY",
-            ts_utc=1_700_000_000,
-            side="BUY",
-            regime_class="pullback",
-            entry=1.101,
-            entry_zone=EntryZone(top=1.1012, bottom=1.1008, source="AVANDRA_M15_OB_FVG"),
-            sl=1.091,
-            sl_source="GHOST_M15",
-            tp=[1.121, None, None],
-            tp_sources=["WALL_PROJECTED_PATH", "NONE", "NONE"],
-            rr=0.8,
-            size_factor=0.75,
-            reasons=["RR_BELOW_FLOOR"],
-            metadata={"avandra_score": 82},
-        )
-        return [], setup, {"engine_version": "v2", "context": {"itee": {}, "avandra": {}, "ghost": {}, "wall": {}}, "setup": setup.to_dict()}
-
-    monkeypatch.setattr(rb, "generate_blueprint_signals", fake_v1)
-    import core.strategy_blueprint_v2.runtime as v2_runtime
-
-    monkeypatch.setattr(v2_runtime, "generate_blueprint_signals_v2", fake_v2)
-
-    start = datetime(2026, 2, 27, tzinfo=timezone.utc)
-    frames = {
-        "D1": _mk_df(10, start, 1440, 1.0),
-        "H4": _mk_df(10, start, 240, 1.0),
-        "H1": _mk_df(10, start, 60, 1.0),
-        "M15": _mk_df(10, start, 15, 1.0),
-    }
-    rb.generate_runtime_signals(symbol="USDJPY", frames_by_tf=frames, cfg=_cfg("v2_shadow"))
-    row = build_candle_audit_row(
-        rb.snapshot_blueprint_diagnostics(),
-        bar_time=frames["M15"]["time"].iat[-1].isoformat(),
-        symbol="USDJPY",
-    )
-    assert row["engine_version"] == "v2_shadow"
-    assert row["shadow_v1_state"] == "EXECUTE_READY"
-    assert row["shadow_v2_state"] == "SETUP_READY"
-    assert row["shadow_accepted_changed"] is True
-    assert "RR_BELOW_FLOOR" in row["shadow_diff_json"]
 
 
 def test_actual_module_results_cache_reuses_itee_and_wall(monkeypatch):

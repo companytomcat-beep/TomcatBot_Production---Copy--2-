@@ -274,7 +274,7 @@ class WallHunterConfig(BaseModel):
 class StrategyBlueprintConfig(BaseModel):
     enabled: bool = False
     shadow_mode: bool = True
-    engine_version: str = "v1"
+    engine_version: str = "v2_active"
     dump_json: bool = True
     candle_audit_enabled: bool = True
     dump_path: str = "backtest/output"

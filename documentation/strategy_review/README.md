@@ -47,8 +47,8 @@
 4. `AVANDRA` تله نقدینگی، امتیاز ستاپ و ناحیه ورود را می‌سازد.
 5. `Wall Hunter` نقشه نقدینگی و اهداف سطح بالا را می‌دهد.
 6. `Ghost SL` حد ضرر مناسب را پیدا می‌کند.
-7. `orchestrator` همه این خروجی‌ها را یکی می‌کند.
-8. `runtime_bridge` خروجی را به سیگنال اجرایی تبدیل می‌کند.
+7. `strategy_blueprint_v2/fusion` خروجی ماژول‌ها را یکی می‌کند.
+8. `runtime_bridge` مسیر v2 را صدا می‌زند و خروجی را به سیگنال اجرایی تبدیل می‌کند.
 9. فیلترهای ریسک، کیفیت نسبت سود به زیان، اسپرد و سبد معاملاتی اعمال می‌شوند.
 10. اگر همه چیز خوب باشد، معامله باز می‌شود.
 11. بعد از باز شدن، مدیریت معامله فعال می‌شود: سر‌به‌سر، حد ضرر دنباله‌دار، برداشت بخشی از سود و مدیریت زمانی.
@@ -57,10 +57,10 @@
 - `config/config.yaml`
 - `main.py`
 - `core/mtf_utils.py`
-- `core/strategy_blueprint/orchestrator.py`
 - `core/strategy_blueprint/runtime_bridge.py`
-- `core/strategy_blueprint/conflict_rules.py`
-- `core/strategy_blueprint/state_machine.py`
+- `core/strategy_blueprint/data_bundle.py`
+- `core/strategy_blueprint_v2/runtime.py`
+- `core/strategy_blueprint_v2/fusion.py`
 - `core/order_validation.py`
 - `core/position_sizing.py`
 - `core/portfolio_risk.py`

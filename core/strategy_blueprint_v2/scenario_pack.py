@@ -294,7 +294,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "healthy_bearish_trend_sell": SyntheticFusionScenario(
@@ -313,7 +313,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="SELL",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_SSL",
             expected_reasons=[],
         ),
         "valid_pullback_entry": SyntheticFusionScenario(
@@ -323,7 +323,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "range_probe_entry": SyntheticFusionScenario(
@@ -333,7 +333,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "itee_avandra_direction_conflict": SyntheticFusionScenario(
@@ -351,7 +351,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "ghost_fallback_h1": SyntheticFusionScenario(
@@ -361,7 +361,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_H1",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "ghost_fallback_h4": SyntheticFusionScenario(
@@ -371,7 +371,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_H4",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "ghost_data_error_blocks_trade": SyntheticFusionScenario(
@@ -389,7 +389,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "avandra_sweep_without_displacement": SyntheticFusionScenario(
@@ -415,7 +415,7 @@ def build_required_scenarios() -> Dict[str, SyntheticFusionScenario]:
             expected_status="EXECUTE_READY",
             expected_side="BUY",
             expected_sl_source="GHOST_M15",
-            expected_tp_source="WALL_PROJECTED_PATH",
+            expected_tp_source="WALL_POOL_BSL",
             expected_reasons=[],
         ),
         "missing_delta_blocks_trade": SyntheticFusionScenario(

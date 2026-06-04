@@ -38,9 +38,6 @@ def _full_v2_diagnostics_enabled(cfg: Dict[str, Any]) -> bool:
     bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
     if not isinstance(bp_cfg, dict):
         return True
-    engine_version = str(bp_cfg.get("engine_version", "v1") or "v1").strip().lower()
-    if engine_version == "v2_shadow":
-        return True
     return bool(bp_cfg.get("candle_audit_enabled", True))
 
 
@@ -504,7 +501,7 @@ def generate_blueprint_signals_v2(
     logger: Optional[logging.Logger] = None,
     bar_time: Optional[Any] = None,
 ) -> Tuple[List[Signal], FusionSetup, Dict[str, Any]]:
-    from core.strategy_blueprint.runtime_bridge import build_data_bundle
+    from core.strategy_blueprint.data_bundle import build_data_bundle
 
     lg = logger or logging.getLogger(__name__)
     bp_cfg = cfg.get("strategy_blueprint", {}) if isinstance(cfg, dict) else {}
