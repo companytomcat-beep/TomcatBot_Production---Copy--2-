@@ -18,21 +18,15 @@
      - ورود: `entry_tf`
    - اگر خاموش باشد: رفتار تک‌تایم‌فریم حفظ می‌شود.
 
-3. **ساخت سیگنال**
-   - فایل: `signal_layers/signal_generator.py`
-   - تابع کلیدی: `generate_signals(symbol, df)`
+3. **ساخت سیگنال (blueprint v2)**
+   - ورودی: `core/strategy_blueprint/runtime_bridge.py` → `generate_runtime_signals`
+   - موتور: `core/strategy_blueprint/fusion_runtime.py` → `generate_blueprint_signals_v2`
    - ترتیب عملیاتی فعلی:
-     - فیلتر خبر
-     - فیلتر زمان
-     - پیش‌گیت MTF
-     - تحلیل ساختار (`identify_swings`, `detect_structure`)
-     - تحلیل نقدینگی (`find_equal_levels`)
-     - تحلیل FVG (در صورت فعال بودن)
-     - جمع‌آوری کاندید سویپ
-     - امتیازدهی محلی + زمینه
-     - ساخت SL/TP
-     - ساخت خروجی Scoring V2
-     - انتخاب V2 (در صورت فعال بودن)
+     - باندل داده چندتایم‌فریم (`data_bundle.py`)
+     - ماژول‌ها: ITEE، Avandra، Wall Hunter، Ghost SL
+     - آداپتور + فیوژن (`adapters.py`, `fusion.py`)
+     - گیت‌های MTF در `core/mtf_utils.py` (سوینگ / سویپ نقدینگی از `market_structure`, `liquidity_*`)
+     - فیلتر خبر در config موجود است ولی در `main.py` سیم‌کشی نشده (`news_filter_enabled: false` در پیش‌فرض)
 
 4. **گیت‌های قبل از اجرا**
    - MTF trend gate: `core/mtf_utils.py::filter_signals_by_trend`
