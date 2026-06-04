@@ -3,7 +3,7 @@ from typing import List, Dict, Any, Optional
 import logging
 import math
 import pandas as pd
-from analytic_layers.structure_analyzer import identify_swings
+from core.strategy_blueprint.market_structure import identify_swings
 from core.state_manager import get_state_manager
 from execution_layer.time_management import evaluate_trade_time_state
 

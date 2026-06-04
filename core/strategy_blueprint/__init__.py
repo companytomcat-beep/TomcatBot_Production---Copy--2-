@@ -1,4 +1,4 @@
-"""Strategy Blueprint package exports (v2 runtime)."""
+"""Strategy Blueprint package (v2 fusion runtime)."""
 
 from .contracts import (
     AvandraResultStub,
@@ -17,15 +17,16 @@ from .data_bundle import (
     slice_frames_to_time,
     snapshot_blueprint_diagnostics,
 )
+
 __all__ = [
-    "Candle",
-    "DataBundleMeta",
-    "DataBundle",
-    "ITEEResultStub",
     "AvandraResultStub",
+    "Candle",
+    "DataBundle",
+    "DataBundleMeta",
     "GhostSLResultStub",
-    "WallHunterResultStub",
+    "ITEEResultStub",
     "UnifiedSetup",
+    "WallHunterResultStub",
     "build_data_bundle",
     "is_primary_strategy_enabled",
     "signal_effective_risk_percent",

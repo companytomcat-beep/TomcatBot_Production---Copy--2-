@@ -1,9 +1,9 @@
 import os, sys
 sys.path.insert(0, os.getcwd())
 import pandas as pd
-from analytic_layers.structure_analyzer import identify_swings, detect_structure
-from analytic_layers.liquidity_finder import find_equal_levels
-from signal_layers.sweep_detector import check_liquidity_sweep
+from core.strategy_blueprint.market_structure import identify_swings, detect_structure
+from core.strategy_blueprint.liquidity_levels import find_equal_levels
+from core.strategy_blueprint.liquidity_sweep import check_liquidity_sweep
 
 recs = [
     {'open': 0.98, 'high': 1.05, 'low': 0.97, 'close': 1.02, 'volume': 100},

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from .contracts import EntryZone, FusionContext, FusionSetup, WallTarget
+from .fusion_contracts import EntryZone, FusionContext, FusionSetup, WallTarget
 
 
 def _compute_rr(side: str, entry: float, sl: float, tp1: float) -> Optional[float]:

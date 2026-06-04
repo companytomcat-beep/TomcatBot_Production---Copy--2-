@@ -8,12 +8,12 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from analytic_layers.liquidity_finder import find_equal_levels
-from analytic_layers.structure_analyzer import identify_swings
+from core.strategy_blueprint.liquidity_levels import find_equal_levels
+from core.strategy_blueprint.market_structure import identify_swings
 from core import config_loader
 from core.colored_logger import emit_signal_event, install_signal_console_coloring, level_from_name
 from core.exception_hygiene import record_exception
-from signal_layers.sweep_detector import check_liquidity_sweep
+from core.strategy_blueprint.liquidity_sweep import check_liquidity_sweep
 
 
 def _safe_int(value: Any, default: int) -> int:

@@ -1,5 +1,5 @@
 import pandas as pd
-from analytic_layers.structure_analyzer import identify_swings, detect_structure
+from core.strategy_blueprint.market_structure import identify_swings, detect_structure
 
 
 def make_candles(records):

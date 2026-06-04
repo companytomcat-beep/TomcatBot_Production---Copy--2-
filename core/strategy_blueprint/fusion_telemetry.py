@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .contracts import FusionDiagnostics, FusionSetup
+from .fusion_contracts import FusionDiagnostics, FusionSetup
 
 
 def build_emitted_signal_snapshot(signal: Optional[Any]) -> Dict[str, Any]:

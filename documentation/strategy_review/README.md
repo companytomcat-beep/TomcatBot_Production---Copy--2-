@@ -18,7 +18,7 @@
 1. `00-active-config-map.md`
 2. `01-overview-and-current-strategy.md`
 3. `02-data-timeframes-and-flow.md`
-4. `03-blueprint-orchestrator-and-state-machine.md`
+4. `03-blueprint-fusion-runtime.md` (مسیر فعال؛ سند قدیمی orchestrator فقط تاریخی)
 5. `04-itee-and-avandra.md`
 6. `05-ghost-and-wall-hunter.md`
 7. `06-filters-risk-execution-and-trade-management.md`

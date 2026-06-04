@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
 from core.exception_hygiene import record_exception
-from core.strategy_blueprint_v2.runtime import generate_blueprint_signals_v2
+from core.strategy_blueprint.fusion_runtime import generate_blueprint_signals_v2
 
 from .data_bundle import (
     LAST_BLUEPRINT_DIAGNOSTICS,

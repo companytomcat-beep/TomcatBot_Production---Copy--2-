@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from core.sl_finder_ghost.models import AnchorCandidate, Candle, GhostStatusCode
 from core.sl_finder_ghost import protocol as ghost_protocol
 from core.sl_finder_ghost.protocol import run_ghost_protocol
-from core.strategy_blueprint_v2.adapters import adapt_ghost
+from core.strategy_blueprint.adapters import adapt_ghost
 
 
 def _gen_bullish(n: int, step: int, start_ts: int, start_price: float) -> list[Candle]:

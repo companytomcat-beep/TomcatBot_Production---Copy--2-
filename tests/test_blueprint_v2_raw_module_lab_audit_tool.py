@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 
-from core.strategy_blueprint_v2.raw_scenario_pack import build_raw_module_scenarios
-from core.strategy_blueprint_v2.scenario_pack import build_required_scenarios
+from core.strategy_blueprint.raw_scenario_pack import build_raw_module_scenarios
+from core.strategy_blueprint.scenario_pack import build_required_scenarios
 from tools.blueprint_v2_raw_module_lab_audit import evaluate_raw_lab, write_outputs
 
 

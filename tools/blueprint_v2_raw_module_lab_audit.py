@@ -18,8 +18,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from core.avandra_v9.engine import analyze_avandra
 from core.itee.engine import analyze_itee
 from core.sl_finder_ghost.protocol import run_ghost_protocol
-from core.strategy_blueprint_v2.adapters import adapt_avandra, adapt_ghost, adapt_itee, adapt_wall
-from core.strategy_blueprint_v2.raw_scenario_pack import RawModuleScenario, build_raw_module_scenarios
+from core.strategy_blueprint.adapters import adapt_avandra, adapt_ghost, adapt_itee, adapt_wall
+from core.strategy_blueprint.raw_scenario_pack import RawModuleScenario, build_raw_module_scenarios
 from core.wall_hunter.engine import analyze_4h_context
 
 

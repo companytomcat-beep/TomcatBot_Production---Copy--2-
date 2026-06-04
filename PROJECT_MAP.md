@@ -1,6 +1,6 @@
 # Project map (TomcatBot)
 
-Quick orientation on branch `cursor`. **Production path uses blueprint v2 only** (`config/config.yaml` → `strategy_blueprint.engine_version: v2_active`). Legacy `v1` / `v2_shadow` engine versions are rejected at runtime.
+Quick orientation on branch `cursor`. **Production uses blueprint v2 only** (`config/config.yaml` → `strategy_blueprint.engine_version: v2_active`).
 
 ## Active runtime
 
@@ -9,8 +9,7 @@ Quick orientation on branch `cursor`. **Production path uses blueprint v2 only**
 | [main.py](main.py) | Live bot entry |
 | [core/orchestrator.py](core/orchestrator.py) | Scan + open-trade loops |
 | [core/data_engine.py](core/data_engine.py) | MT5 data, ticks, news filter |
-| [core/strategy_blueprint/](core/strategy_blueprint/) | Contracts, data bundle, runtime bridge (v2 entry) |
-| [core/strategy_blueprint_v2/](core/strategy_blueprint_v2/) | Fusion engine (ITEE + Avandra + Ghost + Wall) |
+| [core/strategy_blueprint/](core/strategy_blueprint/) | Fusion engine, runtime bridge, MTF helpers |
 | [core/itee/](core/itee/) | Market bias / regime |
 | [core/avandra_v9/](core/avandra_v9/) | Setup / liquidity trap |
 | [core/sl_finder_ghost/](core/sl_finder_ghost/) | Dynamic stop |
@@ -21,26 +20,36 @@ Quick orientation on branch `cursor`. **Production path uses blueprint v2 only**
 | [config/config.yaml](config/config.yaml) | Active settings |
 | [config/profiles/](config/profiles/) | Named profiles (see [config/README.md](config/README.md)) |
 
-## Shared helpers (still imported)
+### Inside `core/strategy_blueprint/`
+
+| Module | Role |
+|--------|------|
+| `runtime_bridge.py` | Live/backtest entry → v2 |
+| `fusion_runtime.py` | Module orchestration + signal emit |
+| `fusion.py` / `adapters.py` / `fusion_contracts.py` | Decision fusion |
+| `data_bundle.py` | Multi-TF candle bundle |
+| `market_structure.py` | Swings / BOS (MTF + guardian) |
+| `liquidity_levels.py` / `liquidity_sweep.py` | EQ levels + sweep checks (MTF) |
+
+## Removed (2026-06)
+
+- `core/strategy_blueprint_v2/` — merged into `core/strategy_blueprint/`
+- `signal_layers/` — logic moved into blueprint helpers where still needed
+- `analytic_layers/` — same
+
+## Archive
 
 | Path | Role |
 |------|------|
-| [signal_layers/](signal_layers/) | Sweep / entry helpers (used by mtf_utils) |
-| [analytic_layers/](analytic_layers/) | Swings, liquidity, FVG (used by guardian + mtf) |
-
-## Archive / non-production
-
-| Path | Role |
-|------|------|
-| [config/archive/](config/archive/) | Old configs, v1-era profiles, tuning YAML |
-| [tools/archive/](tools/archive/) | Retired audit tools (e.g. v1 vs v2 shadow gap) |
+| [config/archive/](config/archive/) | Old configs and experiment profiles |
+| [tools/archive/](tools/archive/) | Retired audit tools |
 
 ## Documentation
 
 | Path | Role |
 |------|------|
 | [documentation/strategy_review/](documentation/strategy_review/) | **Main** strategy docs (Persian) |
-| [documentation/README.md](documentation/README.md) | Doc index |
+| [documentation/strategy_review/03-blueprint-fusion-runtime.md](documentation/strategy_review/03-blueprint-fusion-runtime.md) | Current fusion path |
 | [docs/](docs/) | Gates, baselines, operational runbooks |
 | [task_manager/index.md](task_manager/index.md) | Task history + open work |
 

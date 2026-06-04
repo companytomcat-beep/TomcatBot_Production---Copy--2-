@@ -9,7 +9,7 @@ from core.itee.models import ITEEResult
 from core.sl_finder_ghost.models import GhostSLResult
 from core.wall_hunter.models import WallHunterResult
 
-from .contracts import (
+from .fusion_contracts import (
     AvandraContext,
     EntryZone,
     GhostContext,

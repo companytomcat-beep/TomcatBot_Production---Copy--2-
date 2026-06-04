@@ -8,8 +8,8 @@ from core.signal_models import Signal
 from core.strategy_blueprint.contracts import Candle, DataBundle, DataBundleMeta
 from core.strategy_blueprint import runtime_bridge as rb
 from core.strategy_blueprint.telemetry import build_candle_audit_row
-from core.strategy_blueprint_v2.contracts import EntryZone, FusionSetup
-from core.strategy_blueprint_v2.telemetry import build_emitted_signal_snapshot
+from core.strategy_blueprint.fusion_contracts import EntryZone, FusionSetup
+from core.strategy_blueprint.fusion_telemetry import build_emitted_signal_snapshot
 
 
 def _mk_df(rows: int, start: datetime, step_minutes: int, base: float) -> pd.DataFrame:
@@ -67,7 +67,7 @@ def _cfg(version: str, *, candle_audit_enabled: bool = True) -> dict:
 
 
 def test_runtime_maps_removed_engine_versions_to_v2_active(monkeypatch):
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     def fake_v2(**kwargs):
         return [], None, {"engine_version": "v2"}
@@ -115,7 +115,7 @@ def test_runtime_active_returns_v2_signal(monkeypatch):
         )
         return [signal], setup, {"engine_version": "v2"}
 
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
@@ -163,7 +163,7 @@ def test_runtime_active_fast_mode_uses_slim_diagnostics(monkeypatch):
         )
         return [signal], setup, {"engine_version": "v2"}
 
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
@@ -242,7 +242,7 @@ def test_active_candle_audit_row_reads_v2_setup_shape(monkeypatch):
         }
         return [signal], setup, diag
 
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     monkeypatch.setattr(rb, "generate_blueprint_signals_v2", fake_v2)
 
@@ -281,7 +281,7 @@ def test_build_emitted_signal_snapshot_keeps_none_tp_targets():
 
 
 def test_v2_emit_signal_assigns_stable_rearm_and_setup_family_keys():
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     setup = FusionSetup(
         status="EXECUTE_READY",
@@ -362,7 +362,7 @@ def test_build_emitted_signal_snapshot_includes_rearm_identity_fields():
 
 def test_actual_module_results_cache_reuses_itee_and_wall(monkeypatch):
     import logging
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     v2_runtime._MODULE_DICT_CACHE.clear()
     v2_runtime._ITEE_RESULT_CACHE.clear()
@@ -409,7 +409,7 @@ def test_actual_module_results_cache_reuses_itee_and_wall(monkeypatch):
 
 def test_actual_module_results_excludes_open_higher_tf_candle_for_itee_and_wall(monkeypatch):
     import logging
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     v2_runtime._MODULE_DICT_CACHE.clear()
     v2_runtime._ITEE_RESULT_CACHE.clear()
@@ -455,7 +455,7 @@ def test_actual_module_results_excludes_open_higher_tf_candle_for_itee_and_wall(
 
 def test_actual_module_results_respects_avandra_threshold_from_config(monkeypatch):
     import logging
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     captured: dict[str, object] = {}
 
@@ -495,7 +495,7 @@ def test_actual_module_results_respects_avandra_threshold_from_config(monkeypatc
 
 def test_actual_module_results_passes_itee_direction_hint_to_avandra(monkeypatch):
     import logging
-    import core.strategy_blueprint_v2.runtime as v2_runtime
+    import core.strategy_blueprint.fusion_runtime as v2_runtime
 
     v2_runtime._MODULE_DICT_CACHE.clear()
     v2_runtime._ITEE_RESULT_CACHE.clear()

@@ -3,11 +3,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import pandas as pd
-from analytic_layers.structure_analyzer import identify_swings, detect_structure
-from analytic_layers.liquidity_finder import find_equal_levels
-from analytic_layers import gap_engine
-from signal_layers.sweep_detector import check_liquidity_sweep
-from signal_layers.entry_validator import calculate_displacement_velocity
+from core.strategy_blueprint.market_structure import identify_swings, detect_structure
+from core.strategy_blueprint.liquidity_levels import find_equal_levels
+# gap_engine removed with analytic_layers
+from core.strategy_blueprint.liquidity_sweep import check_liquidity_sweep
+from core.strategy_blueprint.liquidity_sweep import calculate_displacement_velocity
 
 recs = [
     {'open': 1.02, 'high': 1.03, 'low': 1.00, 'close': 1.01, 'volume': 100},
@@ -27,12 +27,6 @@ print('structure:', struct)
 
 eq = find_equal_levels(df, swings)
 print('equal levels:', eq)
-
-try:
-    fvg = gap_engine.detect_fvg(df)
-except Exception as e:
-    fvg = []
-print('fvg:', fvg)
 
 for eql in eq.get('eql', []):
     indices = eql.get('indices') or []

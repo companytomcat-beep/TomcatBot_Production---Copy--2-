@@ -3,9 +3,8 @@
 Lightweight orchestrator delegating startup/shutdown to core.startup_manager.
 All core logic is modularized in:
   - core.orchestrator: async loops (scan_and_signal_loop + trade_management_loop)
-  - signal_layers: signal generation + DB persistence
+  - core.strategy_blueprint: blueprint v2 fusion runtime + MTF helpers
   - execution_layer: trade guardian + risk management
-  - analytic_layers: SMC structure + gaps + liquidity
   - core.volatility_analyzer: volatility regime helper
 """
 import os

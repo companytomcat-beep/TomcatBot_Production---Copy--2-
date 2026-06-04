@@ -15,7 +15,7 @@ PROJECT_ROOT = THIS_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.strategy_blueprint_v2.scenario_pack import (
+from core.strategy_blueprint.scenario_pack import (
     SyntheticFusionScenario,
     build_required_scenarios,
     generate_limited_variant,

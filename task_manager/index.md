@@ -191,8 +191,9 @@
 | TASK-0275 | Level 0 disk cleanup on cursor branch | done | high | [] | task_manager/done/TASK-0275-level0-disk-cleanup-2026-06-03_12-00-00.md |
 | TASK-0276 | Level 1 config and legacy docs archive | done | high | [TASK-0275] | task_manager/done/TASK-0276-level1-config-and-docs-archive-2026-06-03_12-30-00.md |
 
-Last Updated: 2026-06-03 22:53:41
+Last Updated: 2026-06-03 23:15:00
 
 | TASK-0277 | Close stale in_progress and obsolete todo tasks | done | medium | [TASK-0276] | task_manager/done/TASK-0277-close-stale-open-tasks-2026-06-03_18-35-00.md |
 | TASK-0278 | Level 2 repo structure cleanup | done | medium | [TASK-0277] | task_manager/done/TASK-0278-level2-repo-structure-cleanup-2026-06-04_05-40-00.md |
 | TASK-0279 | Remove blueprint v1, keep v2 only | done | critical | [TASK-0278] | task_manager/done/TASK-0279-remove-blueprint-v1-keep-v2-only-2026-06-03_22-53-41.md |
+| TASK-0280 | Merge v2 package; remove signal/analytic layers | done | critical | [TASK-0279] | task_manager/done/TASK-0280-merge-v2-package-remove-legacy-layers-2026-06-03_23-15-00.md |

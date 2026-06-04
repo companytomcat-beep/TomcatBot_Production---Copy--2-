@@ -22,9 +22,9 @@ from core.wall_hunter.engine import analyze_4h_context
 from core.wall_hunter.models import WallHunterResult
 
 from .adapters import adapt_avandra, adapt_ghost, adapt_itee, adapt_wall
-from .contracts import FusionContext, FusionDiagnostics, FusionSetup
+from .fusion_contracts import FusionContext, FusionDiagnostics, FusionSetup
 from .fusion import fuse_context
-from .telemetry import build_emitted_signal_snapshot
+from .fusion_telemetry import build_emitted_signal_snapshot
 
 _MODULE_DICT_CACHE: Dict[Tuple[Any, ...], Tuple[Dict[str, Any], ...]] = {}
 _MODULE_DICT_CACHE_MAX = 8192
@@ -314,7 +314,7 @@ def _actual_module_results(
                     itee_direction_hint = str(getattr(itee_ctx, "allowed_side", "NONE")).upper()
     except Exception:
         record_exception(
-            "core.strategy_blueprint_v2.runtime._actual_module_results",
+            "core.strategy_blueprint.fusion_runtime._actual_module_results",
             operation="analyze_itee",
             recoverable=True,
             logger=logger,
@@ -342,7 +342,7 @@ def _actual_module_results(
             )
     except Exception:
         record_exception(
-            "core.strategy_blueprint_v2.runtime._actual_module_results",
+            "core.strategy_blueprint.fusion_runtime._actual_module_results",
             operation="analyze_avandra",
             recoverable=True,
             logger=logger,
@@ -398,7 +398,7 @@ def _actual_module_results(
                 _cache_put(_WALL_RESULT_CACHE, wall_key, wall_actual, _WALL_RESULT_CACHE_MAX)
     except Exception:
         record_exception(
-            "core.strategy_blueprint_v2.runtime._actual_module_results",
+            "core.strategy_blueprint.fusion_runtime._actual_module_results",
             operation="analyze_wall_hunter",
             recoverable=True,
             logger=logger,
@@ -425,7 +425,7 @@ def _actual_module_results(
             )
     except Exception:
         record_exception(
-            "core.strategy_blueprint_v2.runtime._actual_module_results",
+            "core.strategy_blueprint.fusion_runtime._actual_module_results",
             operation="compute_ghost_sl",
             recoverable=True,
             logger=logger,

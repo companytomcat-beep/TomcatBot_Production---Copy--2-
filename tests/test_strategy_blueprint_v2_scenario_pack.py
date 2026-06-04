@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.strategy_blueprint_v2.scenario_pack import build_required_scenarios, generate_limited_variant
+from core.strategy_blueprint.scenario_pack import build_required_scenarios, generate_limited_variant
 
 
 def test_required_scenario_pack_covers_expected_cases():

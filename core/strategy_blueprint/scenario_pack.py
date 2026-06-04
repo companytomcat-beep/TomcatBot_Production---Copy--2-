@@ -11,7 +11,7 @@ from core.sl_finder_ghost.models import GhostSLResult, GhostTFResult
 from core.wall_hunter.models import LiquidityLevel, ProjectedPath, ReactionLogic, WallHunterResult
 
 from .adapters import adapt_avandra, adapt_ghost, adapt_itee, adapt_wall
-from .contracts import EntryZone, FusionContext, FusionSetup, GhostContext, GhostStopCandidate
+from .fusion_contracts import EntryZone, FusionContext, FusionSetup, GhostContext, GhostStopCandidate
 from .fusion import fuse_context
 
 
