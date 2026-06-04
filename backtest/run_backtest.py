@@ -3891,6 +3891,30 @@ def run_backtest(args: argparse.Namespace) -> Dict[str, Any]:
 
                 if idx < 50:
                     continue
+                entry_ts_key = str(bar.get("time", bar_time))
+                last_entry_ts_map = runtime_stats.setdefault("last_signal_entry_ts_by_symbol", {})
+                if last_entry_ts_map.get(symbol) == entry_ts_key:
+                    continue
+                last_entry_ts_map[symbol] = entry_ts_key
+
+                if bool(strategy_cfg_symbol.get("news_filter_enabled", False)) and not bool(
+                    strategy_cfg_symbol.get("backtest_disable_news_filter", True)
+                ):
+                    from core.news_filter import evaluate_news_filter
+
+                    news_status = evaluate_news_filter(
+                        symbol,
+                        window_minutes=int(strategy_cfg_symbol.get("news_filter_window_minutes", 30)),
+                        enabled=True,
+                        fail_mode=str(strategy_cfg_symbol.get("news_filter_fail_mode", "ALLOW")),
+                        at_time=bar_time if isinstance(bar_time, datetime) else None,
+                    )
+                    if bool(news_status.get("blocked")):
+                        runtime_stats["news_filter_blocks_count"] = int(
+                            runtime_stats.get("news_filter_blocks_count", 0) or 0
+                        ) + 1
+                        continue
+
                 symbol_frames_for_bar = {
                     tf_name: shared_tf_data.get(tf_name, {}).get(symbol)
                     for tf_name in ("D1", "H4", "H1", "M15")

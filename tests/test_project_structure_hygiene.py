@@ -176,6 +176,11 @@ def test_main_module_imports_without_legacy_layers():
     assert main is not None
 
 
+def test_news_filter_package_imports():
+    mod = importlib.import_module("core.news_filter")
+    assert hasattr(mod, "evaluate_news_filter")
+
+
 def test_no_utf8_bom_in_core_python_sources():
     """BOM at file start can break ast.parse and some tooling."""
     bom_files: list[str] = []

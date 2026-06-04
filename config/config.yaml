@@ -129,7 +129,6 @@ strategy:
 strategy_blueprint:
   enabled: true
   engine_version: v2_active
-  shadow_mode: false
   dump_json: true
   dump_path: backtest/output
   min_size_factor: 0.25

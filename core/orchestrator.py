@@ -79,15 +79,10 @@ async def _scan_and_signal_loop(
 
 async def _trade_management_loop(
     manage_active_trades_fn: Callable[..., None],
-    tg_manage_fn: Callable[..., List[Dict[str, Any]]],
     engine: Any,
-    active_trades: List[Dict[str, Any]],
-    config_loader: Any,
     stop_event: Any,
+    interval_sec: int = 1,
 ):
-    _ = tg_manage_fn
-    _ = active_trades
-    _ = config_loader
     loop = asyncio.get_running_loop()
     while not stop_event.is_set():
         try:
@@ -99,20 +94,30 @@ async def _trade_management_loop(
                 logger=logger,
                 recoverable=True,
             )
-        await asyncio.sleep(1)
+        remaining = max(1, int(interval_sec))
+        while remaining > 0 and not stop_event.is_set():
+            await asyncio.sleep(1)
+            remaining -= 1
+
+
+def _resolve_trade_mgmt_interval_sec(config_loader: Any, default: int = 1) -> int:
+    try:
+        cfg = config_loader.config.load() if config_loader is not None else {}
+        exec_cfg = cfg.get("execution", {}) if isinstance(cfg, dict) else {}
+        return max(1, int(exec_cfg.get("trade_management_interval_sec", default)))
+    except Exception:
+        return max(1, int(default))
 
 
 def run_orchestrator(
     run_cycle: Callable[..., int],
     manage_active_trades_fn: Callable[..., None],
-    tg_manage_fn: Callable[..., List[Dict[str, Any]]],
     engine: Any,
     symbols: List[str],
     args: Any,
-    active_trades: List[Dict[str, Any]],
-    config_loader: Any,
     log_path: str,
     trim_log_fn: Callable[[str, int], None],
+    config_loader: Any,
     stop_event: Any = None,
 ):
     """Start scan and trade-management loops and stop gracefully on shutdown."""
@@ -137,14 +142,13 @@ def run_orchestrator(
                 stop_evt,
             )
         )
+        mgmt_interval = _resolve_trade_mgmt_interval_sec(config_loader)
         task_b = asyncio.create_task(
             _trade_management_loop(
                 manage_active_trades_fn,
-                tg_manage_fn,
                 engine,
-                active_trades,
-                config_loader,
                 stop_evt,
+                interval_sec=mgmt_interval,
             )
         )
 

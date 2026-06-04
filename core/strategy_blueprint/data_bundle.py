@@ -469,7 +469,8 @@ def slice_frames_to_time(
         sliced = df.iloc[left_idx:right_idx]
         if sliced.empty:
             continue
-        out[tf_key] = sliced.reset_index(drop=True)
+        # Avoid reset_index copy in hot backtest path; consumers only need OHLCV rows.
+        out[tf_key] = sliced
     return out
 
 

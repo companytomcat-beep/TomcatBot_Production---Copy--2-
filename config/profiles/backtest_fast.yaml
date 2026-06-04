@@ -1,0 +1,28 @@
+mt5: {}
+risk: {}
+backtest:
+  post_backtest_analytics_enabled: false
+symbols:
+  - USDJPY
+strategy:
+  trend_tf: H4
+  confirm_tf: H1
+  entry_tf: M15
+  backtest_disable_news_filter: true
+  signal_dedup_enabled: true
+strategy_blueprint:
+  enabled: true
+  engine_version: v2_active
+  candle_audit_enabled: false
+  dump_json: false
+  stage_trace_enabled: false
+  runtime_profile_enabled: false
+modules:
+  itee:
+    enabled: true
+  avandra:
+    enabled: true
+  ghost_sl:
+    enabled: true
+  wall_hunter:
+    enabled: true

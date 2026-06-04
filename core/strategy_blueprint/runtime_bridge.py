@@ -94,6 +94,7 @@ def generate_runtime_signals(
         engine_version=engine_version,
         fusion=v2_diag,
         module_snapshots=(v2_diag or {}).get("context", {}),
+        fusion_setup_snapshot=(v2_diag or {}).get("setup", {}),
         orchestrator_snapshot=(v2_diag or {}).get("setup", {}),
         emitted_signal_snapshot=(v2_diag or {}).get("emitted_signal_snapshot", {}),
         final_decision_snapshot=(v2_diag or {}).get("setup", {}),

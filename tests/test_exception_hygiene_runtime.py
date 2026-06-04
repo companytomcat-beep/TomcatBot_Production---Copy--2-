@@ -68,7 +68,7 @@ def test_runtime_bridge_records_runner_exception(monkeypatch):
 
 def test_main_post_fill_stat_no_silent_swallow(monkeypatch):
     reset_exception_counters()
-    monkeypatch.setattr(main_mod, "_post_fill_stats", None, raising=True)
+    monkeypatch.setattr("live.state._post_fill_stats", None, raising=True)
     main_mod._bump_post_fill_stat("post_fill_reanchor_count", 1)
     snap = snapshot_exception_counters(reset=False)
     assert int(snap.get("exceptions_caught_count", 0)) >= 1

@@ -176,6 +176,40 @@ def prefetch_symbol_timeframes(
     return out
 
 
+def prefetch_all_symbols(
+    base_dir: str,
+    symbols: List[str],
+    engine: Any,
+    cfg: Dict[str, Any],
+    *,
+    symbol_cfg_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    requirements: Optional[Dict[str, int]] = None,
+    closed_only: bool = False,
+    incremental: Optional[bool] = None,
+) -> Dict[str, Dict[str, pd.DataFrame]]:
+    """Prefetch MTF frames for all symbols once per scan cycle."""
+    from core.symbol_profiles import apply_symbol_profile
+
+    req_map = requirements if isinstance(requirements, dict) else compute_unified_timeframe_requirements(cfg)
+    out: Dict[str, Dict[str, pd.DataFrame]] = {}
+    sym_map = symbol_cfg_map if isinstance(symbol_cfg_map, dict) else {}
+    for symbol in symbols:
+        sym_key = str(symbol).upper()
+        sym_cfg = sym_map.get(sym_key)
+        if not isinstance(sym_cfg, dict):
+            sym_cfg = apply_symbol_profile(cfg if isinstance(cfg, dict) else {}, str(symbol))
+        out[sym_key] = prefetch_symbol_timeframes(
+            base_dir,
+            symbol,
+            engine,
+            sym_cfg,
+            requirements=req_map,
+            closed_only=bool(closed_only),
+            incremental=incremental,
+        )
+    return out
+
+
 def _load_symbol_df(
     base_dir: str,
     symbol: str,
