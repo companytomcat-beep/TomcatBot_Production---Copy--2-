@@ -52,6 +52,7 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
             entry_reason="ITEE_MISSING",
             trend_phase="UNKNOWN",
             tes=100.0,
+            reversal_zones=[],
             raw=None,
         )
     flags = getattr(result, "flags", None)
@@ -88,9 +89,9 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
         permission_state = "BLOCKED"
         blocked_reason = "ITEE_SIDE_UNRESOLVED"
     elif bool(getattr(flags, "choppy", False)):
-        blocked = False
-        permission_state = "CONDITIONAL"
-        blocked_reason = entry_reason if entry_reason in specific_wait_reasons else "ITEE_CHOPPY"
+        blocked = True
+        permission_state = "BLOCKED"
+        blocked_reason = "ITEE_CHOPPY"
     elif bool(getattr(flags, "uncertain", False)):
         blocked = False
         permission_state = "CONDITIONAL"
@@ -107,6 +108,7 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
         blocked = True
         permission_state = "BLOCKED"
         blocked_reason = entry_reason or "ITEE_WAIT"
+    reversal_zones = list(getattr(result, "reversal_zones", None) or [])
     return ITEEContext(
         data_error=data_error,
         blocked=bool(blocked),
@@ -118,6 +120,7 @@ def adapt_itee(result: Optional[ITEEResult]) -> ITEEContext:
         entry_reason=str(entry_reason),
         trend_phase=str(getattr(result, "trend_phase", "UNKNOWN") or "UNKNOWN"),
         tes=float(getattr(result, "trend_exhaustion_score", 100.0) or 100.0),
+        reversal_zones=reversal_zones,
         raw=result,
     )
 

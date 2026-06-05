@@ -191,7 +191,7 @@
 | TASK-0275 | Level 0 disk cleanup on cursor branch | done | high | [] | task_manager/done/TASK-0275-level0-disk-cleanup-2026-06-03_12-00-00.md |
 | TASK-0276 | Level 1 config and legacy docs archive | done | high | [TASK-0275] | task_manager/done/TASK-0276-level1-config-and-docs-archive-2026-06-03_12-30-00.md |
 
-Last Updated: 2026-06-04 02:30:00
+Last Updated: 2026-06-03 14:30:00
 
 | TASK-0277 | Close stale in_progress and obsolete todo tasks | done | medium | [TASK-0276] | task_manager/done/TASK-0277-close-stale-open-tasks-2026-06-03_18-35-00.md |
 | TASK-0278 | Level 2 repo structure cleanup | done | medium | [TASK-0277] | task_manager/done/TASK-0278-level2-repo-structure-cleanup-2026-06-04_05-40-00.md |
@@ -202,3 +202,4 @@ Last Updated: 2026-06-04 02:30:00
 | TASK-0283 | Backtest engine split (broker/loader) + fusion test rename | done | high | [TASK-0282] | task_manager/done/TASK-0283-backtest-engine-split-phase4-5-2026-06-04_12-39-35.md |
 | TASK-0284 | Extract backtest bar simulation loop to bar_loop.py | done | high | [TASK-0283] | task_manager/done/TASK-0284-extract-backtest-bar-loop-2026-06-04_20-45-00.md |
 | TASK-0285 | Complete architecture plan remainder (reporting, docs, fixes) | done | high | [TASK-0284] | task_manager/done/TASK-0285-complete-architecture-plan-remainder-2026-06-04_21-10-00.md |
+| TASK-0286 | ITEE bug fix audit and repair (B1–B6, M1–M8) | done | critical | [TASK-0285] | task_manager/done/TASK-0286-itee-bugfix-audit-and-repair-2026-06-03_12-00-00.md |

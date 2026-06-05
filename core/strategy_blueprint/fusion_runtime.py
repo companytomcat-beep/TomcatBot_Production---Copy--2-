@@ -162,8 +162,39 @@ def _build_v2_rearm_key(
     )
 
 
-def _closed_only_candles(candles: List[Any]) -> List[Any]:
+_ITEE_HINT_READY_REASONS = frozenset(
+    {
+        "TREND_ALIGNED",
+        "H1_FLIP_CONFIRMED",
+        "D1_RANGE_H4_H1_BULLISH",
+        "D1_RANGE_H4_H1_BEARISH",
+        "D1_H1_BULLISH_H4_RANGE",
+        "D1_H1_BEARISH_H4_RANGE",
+    }
+)
+
+
+def _itee_direction_hint_allowed(itee_ctx: Any) -> bool:
+    permission = str(getattr(itee_ctx, "permission_state", "BLOCKED") or "BLOCKED").upper()
+    side = str(getattr(itee_ctx, "allowed_side", "NONE") or "NONE").upper()
+    if side not in {"BUY", "SELL"}:
+        return False
+    if permission == "ALLOWED":
+        return True
+    if permission != "CONDITIONAL":
+        return False
+    raw = getattr(itee_ctx, "raw", None)
+    mtf = getattr(raw, "mtf_bias", None) if raw is not None else None
+    if not bool(getattr(mtf, "entry_ready", False)):
+        return False
+    entry_reason = str(getattr(itee_ctx, "entry_reason", "") or "").strip().upper()
+    return entry_reason in _ITEE_HINT_READY_REASONS
+
+
+def _closed_only_candles(candles: List[Any], *, exclude_last: bool = True) -> List[Any]:
     seq = list(candles or [])
+    if not exclude_last:
+        return seq
     if len(seq) <= 1:
         return []
     return seq[:-1]
@@ -264,11 +295,12 @@ def _actual_module_results(
     h4_candles = list(bundle.timeframes.get("H4", []))
     h1_candles = list(bundle.timeframes.get("H1", []))
     m15_candles = list(bundle.timeframes.get("M15", []))
-    # ITEE و Wall Hunter باید فقط با شمع‌های بسته کار کنند.
-    itee_d1_candles = _closed_only_candles(d1_candles)
-    itee_h4_candles = _closed_only_candles(h4_candles)
-    itee_h1_candles = _closed_only_candles(h1_candles)
-    wall_h4_candles = _closed_only_candles(h4_candles)
+    itee_exclude_last = bool((itee_cfg or {}).get("exclude_last_candle", True))
+    # ITEE و Wall Hunter باید فقط با شمع‌های بسته کار کنند (وقتی exclude_last_candle فعال است).
+    itee_d1_candles = _closed_only_candles(d1_candles, exclude_last=itee_exclude_last)
+    itee_h4_candles = _closed_only_candles(h4_candles, exclude_last=itee_exclude_last)
+    itee_h1_candles = _closed_only_candles(h1_candles, exclude_last=itee_exclude_last)
+    wall_h4_candles = _closed_only_candles(h4_candles, exclude_last=True)
 
     d1 = _module_dicts(itee_d1_candles, cache_namespace="ITEE_D1_CLOSED")
     h4 = _module_dicts(itee_h4_candles, cache_namespace="ITEE_H4_CLOSED")
@@ -282,7 +314,14 @@ def _actual_module_results(
     itee_direction_hint = "NONE"
 
     itee_min_candles = max(200, int((itee_cfg or {}).get("min_candles", 200) or 200))
-    itee_analysis_window = max(500, int((itee_cfg or {}).get("recommended_candles", 500) or 500))
+    cfg_analysis_window = int((itee_cfg or {}).get("analysis_window", 0) or 0)
+    cfg_recommended = int((itee_cfg or {}).get("recommended_candles", 0) or 0)
+    if cfg_analysis_window > 0:
+        itee_analysis_window = max(itee_min_candles, cfg_analysis_window)
+    elif cfg_recommended > 0:
+        itee_analysis_window = max(itee_min_candles, cfg_recommended)
+    else:
+        itee_analysis_window = max(itee_min_candles, 500)
 
     try:
         if d1 and h4 and h1:
@@ -307,10 +346,7 @@ def _actual_module_results(
                 _cache_put(_ITEE_RESULT_CACHE, itee_key, itee_actual, _ITEE_RESULT_CACHE_MAX)
             if itee_actual is not None:
                 itee_ctx = adapt_itee(itee_actual)
-                if (
-                    str(getattr(itee_ctx, "permission_state", "BLOCKED")).upper() in {"ALLOWED", "CONDITIONAL"}
-                    and str(getattr(itee_ctx, "allowed_side", "NONE")).upper() in {"BUY", "SELL"}
-                ):
+                if _itee_direction_hint_allowed(itee_ctx):
                     itee_direction_hint = str(getattr(itee_ctx, "allowed_side", "NONE")).upper()
     except Exception:
         record_exception(

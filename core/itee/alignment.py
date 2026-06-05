@@ -58,7 +58,9 @@ def _drop_last(candles: List[Candle], *, exclude_last_candle: bool) -> List[Cand
     if not exclude_last_candle:
         return list(candles)
     if len(candles) <= 1:
-        return []
+        raise ITEEDataError(
+            f"Insufficient candles after excluding open bar: need >1, got {len(candles)}"
+        )
     return list(candles[:-1])
 
 
@@ -152,6 +154,7 @@ def _fill_small_gaps(candles: List[Candle], tf_seconds: int, *, analysis_window:
                     low=prev_close,
                     close=prev_close,
                     volume=0.0,
+                    synthetic=True,
                 )
                 out.append(synth)
             out.append(cur)
@@ -202,9 +205,35 @@ def normalize_timeframe(
     return candles
 
 
+def _resolve_bucket_indices(
+    candles: Sequence[Candle],
+    target_ts: Sequence[int],
+    *,
+    step: int,
+) -> Tuple[List[int], List[int]]:
+    by_ts = {int(c.timestamp): i for i, c in enumerate(candles)}
+    ts_sorted = sorted(by_ts.keys())
+    half_step = max(1, int(step) // 2)
+    indices: List[int] = []
+    missing: List[int] = []
+    for ts in target_ts:
+        ts_i = int(ts)
+        if ts_i in by_ts:
+            indices.append(by_ts[ts_i])
+            continue
+        nearest: int | None = None
+        for cand in ts_sorted:
+            if abs(int(cand) - ts_i) <= half_step:
+                nearest = int(cand)
+                break
+        if nearest is not None:
+            indices.append(by_ts[nearest])
+        else:
+            missing.append(ts_i)
+    return indices, missing
+
+
 def build_topdown_mapping(d1: Sequence[Candle], h4: Sequence[Candle], h1: Sequence[Candle]) -> List[Dict[str, Any]]:
-    h4_by_ts = {int(c.timestamp): i for i, c in enumerate(h4)}
-    h1_by_ts = {int(c.timestamp): i for i, c in enumerate(h1)}
     map_rows: List[Dict[str, Any]] = []
     validated = 0
 
@@ -212,10 +241,8 @@ def build_topdown_mapping(d1: Sequence[Candle], h4: Sequence[Candle], h1: Sequen
         start = int(d.timestamp)
         h4_ts = [start + (k * TF_SECONDS["H4"]) for k in range(6)]
         h1_ts = [start + (k * TF_SECONDS["H1"]) for k in range(24)]
-        h4_idx = [h4_by_ts[ts] for ts in h4_ts if ts in h4_by_ts]
-        h1_idx = [h1_by_ts[ts] for ts in h1_ts if ts in h1_by_ts]
-        missing_h4 = [ts for ts in h4_ts if ts not in h4_by_ts]
-        missing_h1 = [ts for ts in h1_ts if ts not in h1_by_ts]
+        h4_idx, missing_h4 = _resolve_bucket_indices(h4, h4_ts, step=TF_SECONDS["H4"])
+        h1_idx, missing_h1 = _resolve_bucket_indices(h1, h1_ts, step=TF_SECONDS["H1"])
         row = {"d1_index": i, "d1_timestamp": start, "h4_indices": h4_idx, "h1_indices": h1_idx}
         map_rows.append(row)
 

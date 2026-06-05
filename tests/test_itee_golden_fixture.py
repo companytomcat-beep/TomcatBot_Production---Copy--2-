@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 import core.itee.engine as itee_engine
 from core.itee.engine import analyze_itee
 from core.itee.models import Candle, ITEEFlags, ITEEResult, IndicatorSnapshot, MTFBiasResult, TFResult
@@ -79,7 +81,7 @@ def test_itee_golden_fixture_target_band():
     assert 20.0 <= float(base["STEM"]) <= 35.0
     assert 18.0 <= float(base["VRSD"]) <= 30.0
     assert float(base["MSE"]) == 70.0
-    assert 58.0 <= float(result.trend_exhaustion_score) <= 67.0
+    assert 45.0 <= float(result.trend_exhaustion_score) <= 55.0
 
     assert result.trend_phase in ("Near Exhaustion", "Exhausted", "Weakening")
     assert result.flags.data_error is False
@@ -120,7 +122,7 @@ def test_itee_golden_fixture_incremental_stability_on_same_closed_endpoint():
     )
 
     assert float(result_a.base_engines["MSE"]) == float(result_b.base_engines["MSE"])
-    assert float(result_a.trend_exhaustion_score) == float(result_b.trend_exhaustion_score)
+    assert float(result_a.trend_exhaustion_score) == pytest.approx(float(result_b.trend_exhaustion_score), rel=0.0, abs=1e-9)
 
 
 def test_itee_analysis_window_is_applied_to_tf_compute(monkeypatch):

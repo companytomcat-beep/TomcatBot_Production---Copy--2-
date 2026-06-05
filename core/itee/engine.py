@@ -33,17 +33,37 @@ def _trend_phase(tes: float) -> str:
     return "Exhausted"
 
 
+def _blend_tf_tes_component(scores: Dict[str, float]) -> float:
+    return (
+        float(scores.get("MID", 0.0)) * 0.40
+        + float(scores.get("VRSD", 0.0)) * 0.20
+        + float(scores.get("VEFF", 0.0)) * 0.20
+        + float(scores.get("MSE", 0.0)) * 0.10
+        + float(scores.get("STEM", 0.0)) * 0.10
+    )
+
+
+def _compute_tes(d1_scores: Dict[str, float], h4_scores: Dict[str, float], h1_scores: Dict[str, float]) -> float:
+    tes = (
+        _blend_tf_tes_component(d1_scores) * 0.40
+        + _blend_tf_tes_component(h4_scores) * 0.40
+        + _blend_tf_tes_component(h1_scores) * 0.20
+    )
+    return max(0.0, min(100.0, float(tes)))
+
+
 def _detect_choppy_5(candles: Sequence[Any]) -> bool:
     if len(candles) < 5:
         return False
     tail = candles[-5:]
+    choppy_count = 0
     for c in tail:
         body = abs(float(c.close) - float(c.open))
         wick = max(0.0, (float(c.high) - float(c.low)) - body)
         ratio = 1.0 if wick <= 0 else body / (wick + 1e-9)
-        if ratio >= 0.3:
-            return False
-    return True
+        if ratio < 0.3:
+            choppy_count += 1
+    return choppy_count >= 4
 
 
 def _snapshot_from_frame(frame) -> IndicatorSnapshot:
@@ -80,7 +100,11 @@ def _tf_compute(candles: Sequence[Any]) -> Tuple[TFResult, Dict[str, Any]]:
     close_last = float(frame["close"].iloc[-1]) if not frame.empty else 0.0
     sma_atr50_last = float(frame["sma_atr50"].iloc[-1]) if not frame.empty else 0.0
 
-    mid: MIDResult = compute_mid(frame["ema20"], atr14_last, trend_context=trend_ctx)
+    if "synthetic" in frame.columns:
+        ema_for_mid = frame.loc[~frame["synthetic"].astype(bool), "ema20"]
+    else:
+        ema_for_mid = frame["ema20"]
+    mid: MIDResult = compute_mid(ema_for_mid, atr14_last, trend_context=trend_ctx)
     veff: VEFFResult = compute_veff(frame["z_vol"], major, trend_context=trend_ctx)
     stem: STEMResult = compute_stem(close_last=close_last, sma_close50_last=sma_close50_last, atr14_last=atr14_last)
     vrsd: VRSDResult = compute_vrsd(atr14_last=atr14_last, sma_atr50_last=sma_atr50_last)
@@ -178,18 +202,13 @@ def analyze_itee(
     h4_result, h4_extra = _tf_compute(h4_tail)
     h1_result, _ = _tf_compute(h1_tail)
 
+    d1_scores = d1_result.engine_scores
     h4_scores = h4_result.engine_scores
-    tes = (
-        float(h4_scores.get("MID", 0.0)) * 0.40
-        + float(h4_scores.get("VRSD", 0.0)) * 0.20
-        + float(h4_scores.get("VEFF", 0.0)) * 0.20
-        + float(h4_scores.get("MSE", 0.0)) * 0.10
-        + float(h4_scores.get("STEM", 0.0)) * 0.10
-    )
-    tes = max(0.0, min(100.0, float(tes)))
+    h1_scores = h1_result.engine_scores
+    tes = _compute_tes(d1_scores, h4_scores, h1_scores)
     uncertain = 50.0 <= tes <= 70.0
     choppy = _detect_choppy_5(h4_tail)
-    no_trade = bool(choppy)
+    no_trade = bool(choppy or uncertain)
     reason = "OK"
     if choppy:
         reason = "CHOPPY_H4_5_BODY_WICK"
@@ -204,11 +223,9 @@ def analyze_itee(
     )
     current_side = str(getattr(mtf_bias, "direction_side", "NONE") or "NONE").upper()
     current_bias = str(getattr(mtf_bias, "combined_bias", "UNKNOWN") or "UNKNOWN").upper()
-    if fallback_side in {"BUY", "SELL"}:
+    is_pullback = current_bias in {"BULLISH_PULLBACK", "BEARISH_PULLBACK"}
+    if fallback_side in {"BUY", "SELL"} and not is_pullback:
         if current_side not in {"BUY", "SELL"}:
-            mtf_bias.direction_side = str(fallback_side)
-            mtf_bias.direction_reason = str(fallback_reason)
-        elif current_side != fallback_side and current_bias in {"BULLISH_PULLBACK", "BEARISH_PULLBACK"}:
             mtf_bias.direction_side = str(fallback_side)
             mtf_bias.direction_reason = str(fallback_reason)
     low, high = last_major_bounds(h4_extra["major"])

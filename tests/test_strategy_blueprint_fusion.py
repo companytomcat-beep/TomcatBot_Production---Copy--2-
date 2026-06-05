@@ -143,6 +143,14 @@ def test_adapt_itee_prefers_explicit_direction_side_over_bias_text():
     assert ctx.regime_class == "pullback"
 
 
+def test_adapt_itee_blocks_choppy_market():
+    raw = _itee_conditional(side="BUY", reason="ITEE_CHOPPY", regime="range_probe")
+    ctx = adapt_itee(raw)
+    assert ctx.permission_state == "BLOCKED"
+    assert ctx.blocking_reason == "ITEE_CHOPPY"
+    assert ctx.blocked is True
+
+
 def test_adapt_itee_keeps_specific_wait_reason_even_when_uncertain():
     raw = ITEEResult(
         per_tf={"D1": _tf("DOWN"), "H4": _tf("UP"), "H1": _tf("RANGE")},
@@ -773,7 +781,7 @@ def test_v2_fusion_allows_pullback_when_wall_path_conflicts_but_local_pool_suppo
     assert setup.tp_sources[0] == "WALL_POOL_BSL"
 
 
-def test_v2_fusion_degrades_even_valid_setup_when_itee_permission_is_conditional():
+def test_v2_fusion_blocks_when_itee_is_choppy():
     ctx = FusionContext(
         symbol="USDJPY",
         ts_utc=1_700_000_000,
@@ -783,10 +791,8 @@ def test_v2_fusion_degrades_even_valid_setup_when_itee_permission_is_conditional
         wall=adapt_wall(_wall(projected=1.1040, strong_path=True)),
     )
     setup = fuse_context(ctx, rr_floor=1.0)
-    assert setup.status == "SETUP_READY"
-    assert setup.sl_source == "GHOST_M15"
-    assert setup.tp_sources[0] == "WALL_POOL_BSL"
-    assert "ITEE_CONDITIONAL_PERMISSION" in setup.reasons
+    assert setup.status == "NO_TRADE"
+    assert "ITEE_BLOCKED" in setup.reasons or "ITEE_CHOPPY" in setup.reasons
 
 
 def test_v2_fusion_degrades_even_valid_setup_when_wall_path_is_weak():

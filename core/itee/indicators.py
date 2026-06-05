@@ -18,6 +18,7 @@ def candles_to_frame(candles: Sequence[Candle]) -> pd.DataFrame:
             "low": float(c.low),
             "close": float(c.close),
             "volume": float(c.volume),
+            "synthetic": bool(getattr(c, "synthetic", False)),
         }
         for c in candles
     ]

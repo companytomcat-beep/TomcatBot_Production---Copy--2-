@@ -36,6 +36,7 @@ class ITEEContext:
     entry_reason: str
     trend_phase: str
     tes: float
+    reversal_zones: List[Dict[str, Any]] = field(default_factory=list)
     raw: Optional[Any] = None
 
     def to_dict(self) -> Dict[str, Any]:

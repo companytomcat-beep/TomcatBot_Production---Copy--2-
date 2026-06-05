@@ -83,28 +83,49 @@ def label_from_mse_mid(*, mse_score: float, slope_norm: float) -> str:
     return "RANGE"
 
 
-def resolve_direction_side(d1_label: str, h4_label: str, h1_label: str) -> tuple[str, str]:
+def resolve_direction_side(
+    d1_label: str,
+    h4_label: str,
+    h1_label: str,
+    *,
+    combined_bias: str = "",
+) -> tuple[str, str]:
     d1 = str(d1_label or "RANGE").upper()
     h4 = str(h4_label or "RANGE").upper()
     h1 = str(h1_label or "RANGE").upper()
+    combined_key = str(combined_bias or "").strip().upper()
 
-    if h1 in {"UP", "DOWN"}:
-        side = _label_to_side(h1)
-        if h4 == h1:
-            return side, f"H1_H4_ALIGNED_{h1}"
-        if h4 == "RANGE":
-            return side, f"H1_PRIMARY_H4_RANGE_{h1}"
-        if d1 == h1:
-            return side, f"H1_PRIMARY_D1_ALIGNED_{h1}"
-        return side, f"H1_COUNTER_HIGHER_TF_{h1}"
+    if combined_key == "BULLISH_PULLBACK":
+        return "BUY", "PULLBACK_TREND_DIRECTION_BUY"
+    if combined_key == "BEARISH_PULLBACK":
+        return "SELL", "PULLBACK_TREND_DIRECTION_SELL"
+
+    if combined_key == "BULLISH_TREND":
+        return "BUY", "D1_H4_TREND_ALIGNED_BUY"
+    if combined_key == "BEARISH_TREND":
+        return "SELL", "D1_H4_TREND_ALIGNED_SELL"
+
+    if combined_key in {"RANGE_BULLISH_PROBE", "BULLISH_TREND_PROBE"}:
+        return "BUY", f"PROBE_{combined_key}"
+    if combined_key in {"RANGE_BEARISH_PROBE", "BEARISH_TREND_PROBE"}:
+        return "SELL", f"PROBE_{combined_key}"
+
+    if combined_key in {"CHOPPY_WAIT", "CONFLICT"} and d1 == "RANGE":
+        if h4 == "UP" and h1 == "UP":
+            return "BUY", "RANGE_PROBE_ALIGNED_BUY"
+        if h4 == "DOWN" and h1 == "DOWN":
+            return "SELL", "RANGE_PROBE_ALIGNED_SELL"
+        return "NONE", "RANGE_WAIT_NO_ALIGNMENT"
 
     if h4 in {"UP", "DOWN"}:
         side = _label_to_side(h4)
-        if d1 == h4:
-            return side, f"H4_PRIMARY_D1_ALIGNED_{h4}"
-        if d1 == "RANGE":
-            return side, f"H4_PRIMARY_D1_RANGE_{h4}"
-        return side, f"H4_COUNTER_D1_{h4}"
+        if d1 in {"RANGE", h4}:
+            return side, f"H4_PRIMARY_{h4}"
+        if h1 == h4:
+            return side, f"H4_H1_ALIGNED_{h4}"
+
+    if h1 in {"UP", "DOWN"} and h4 == "RANGE":
+        return _label_to_side(h1), f"H1_PRIMARY_H4_RANGE_{h1}"
 
     return "NONE", "NO_DIRECTION"
 
@@ -202,7 +223,7 @@ def build_mtf_bias(d1_label: str, h4_label: str, h1_label: str) -> MTFBiasResult
             entry_ready = False
             reason = "MTF_CONFLICT"
 
-    direction_side, direction_reason = resolve_direction_side(d1, h4, h1)
+    direction_side, direction_reason = resolve_direction_side(d1, h4, h1, combined_bias=combined)
 
     return MTFBiasResult(
         D1=d1,

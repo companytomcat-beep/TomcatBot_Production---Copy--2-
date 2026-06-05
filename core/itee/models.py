@@ -19,6 +19,7 @@ class Candle:
     low: float
     close: float
     volume: float
+    synthetic: bool = False
 
     @classmethod
     def from_obj(cls, raw: Any) -> "Candle":

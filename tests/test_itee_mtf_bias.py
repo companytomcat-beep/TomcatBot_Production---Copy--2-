@@ -31,9 +31,12 @@ def test_h1_gating_for_pullbacks():
     assert bull_wait.combined_bias == "Bullish_Pullback"
     assert bull_wait.entry_ready is False
     assert bull_wait.entry_reason == "WAIT_H1_BEARISH_FLIP"
+    assert bull_wait.direction_side == "BUY"
+    assert bull_wait.direction_reason == "PULLBACK_TREND_DIRECTION_BUY"
 
     bull_ready = build_mtf_bias("UP", "DOWN", "DOWN")
     assert bull_ready.entry_ready is True
+    assert bull_ready.direction_side == "BUY"
 
     bear_wait = build_mtf_bias("DOWN", "UP", "DOWN")
     assert bear_wait.combined_bias == "Bearish_Pullback"
@@ -60,7 +63,8 @@ def test_range_day_allows_probe_when_h4_h1_align():
     wait_probe = build_mtf_bias("RANGE", "UP", "DOWN")
     assert wait_probe.combined_bias == "Choppy_Wait"
     assert wait_probe.entry_ready is False
-    assert wait_probe.direction_side == "SELL"
+    assert wait_probe.direction_side == "NONE"
+    assert wait_probe.direction_reason == "RANGE_WAIT_NO_ALIGNMENT"
 
 
 def test_directional_day_allows_probe_when_h1_aligns_and_h4_is_range():
@@ -83,11 +87,11 @@ def test_directional_day_allows_probe_when_h1_aligns_and_h4_is_range():
     assert wait_probe.direction_side == "NONE"
 
 
-def test_direction_side_prefers_h1_when_it_resolves_current_flow():
+def test_direction_side_follows_d1_h4_trend_not_countertrend_h1():
     countertrend = build_mtf_bias("DOWN", "DOWN", "UP")
     assert countertrend.combined_bias == "Bearish_Trend"
-    assert countertrend.direction_side == "BUY"
-    assert countertrend.direction_reason == "H1_COUNTER_HIGHER_TF_UP"
+    assert countertrend.direction_side == "SELL"
+    assert countertrend.direction_reason == "D1_H4_TREND_ALIGNED_SELL"
 
 
 def _tf_result(label: str, directions: list[str]) -> TFResult:
@@ -149,4 +153,14 @@ def test_analyze_itee_uses_structure_side_when_pullback_labels_conflict(monkeypa
 
     assert res.mtf_bias.combined_bias == "Bearish_Pullback"
     assert res.mtf_bias.direction_side == "SELL"
-    assert res.mtf_bias.direction_reason == "H1_STRUCT_H4_STRUCT_ALIGNED_SELL"
+    assert res.mtf_bias.direction_reason == "PULLBACK_TREND_DIRECTION_SELL"
+
+
+def test_compute_tes_blends_all_timeframes(monkeypatch):
+    from core.itee.engine import _compute_tes
+
+    d1 = {"MID": 10.0, "VRSD": 10.0, "VEFF": 10.0, "MSE": 10.0, "STEM": 10.0}
+    h4 = {"MID": 100.0, "VRSD": 100.0, "VEFF": 100.0, "MSE": 100.0, "STEM": 100.0}
+    h1 = {"MID": 50.0, "VRSD": 50.0, "VEFF": 50.0, "MSE": 50.0, "STEM": 50.0}
+    tes = _compute_tes(d1, h4, h1)
+    assert 50.0 < tes < 100.0
